@@ -18,10 +18,10 @@ pub use allsync::{
 };
 pub use contracts::{
     BoxFuture, CloudFolderProvider, CloudFolderProviderV2, CloudProviderCapabilities,
-    CloudProviderCredentialBroker, CloudProviderCredentialRequest, CloudProviderDescriptor,
-    CloudProviderExecutionMode, CloudProviderHealthDefinition, CloudProviderHost,
-    CloudProviderLoadContext, CloudProviderV2, CredentialRequest, DownloadCredential,
-    ProgressCallback, ProviderLoad,
+    CloudProviderCredentialRequest, CloudProviderDescriptor, CloudProviderExecutionMode,
+    CloudProviderHealthDefinition, CloudProviderHost, CloudProviderLoadContext, CloudProviderV2,
+    CredentialBroker, CredentialKind, CredentialPrompt, CredentialRequest, Credentials,
+    DownloadCredential, ProgressCallback, ProviderLoad,
 };
 pub use error::ProviderError;
 pub use mega::{

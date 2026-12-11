@@ -3,6 +3,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use cfb_accounts::{CloudAccountProfile, CloudAccountProvider};
 use cfb_model::CloudFolder;
 use cfb_net::{CloudflareSession, DownloadLinkResolver, NetworkConfiguration};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -89,24 +90,37 @@ impl CloudProviderHealthDefinition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CloudProviderCredentialRequest {
-    pub provider_id: String,
-    pub provider_display_name: String,
-    pub share_id: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialKind {
+    Password,
+    Login,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialPrompt {
+    pub provider: String,
+    pub share: String,
+    pub kind: CredentialKind,
     pub attempt: u32,
     pub saved_credential_rejected: bool,
 }
 
-pub type CredentialRequest = CloudProviderCredentialRequest;
-
-pub trait CloudProviderCredentialBroker: Send + Sync {
-    fn request_password<'a>(
-        &'a self,
-        request: &'a CloudProviderCredentialRequest,
-        cancellation: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<Option<String>, ProviderError>>;
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+    pub remember: bool,
 }
+
+pub trait CredentialBroker: Send + Sync {
+    fn request<'a>(&'a self, prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>>;
+}
+
+pub type CloudProviderCredentialRequest = CredentialPrompt;
+pub type CredentialRequest = CredentialPrompt;
 
 pub trait CloudProviderHost: Send + Sync {
     fn load_host_integrated<'a>(
@@ -121,7 +135,7 @@ pub trait CloudProviderHost: Send + Sync {
 #[derive(Clone, Default)]
 pub struct CloudProviderLoadContext {
     host: Option<Arc<dyn CloudProviderHost>>,
-    credential_broker: Option<Arc<dyn CloudProviderCredentialBroker>>,
+    credential_broker: Option<Arc<dyn CredentialBroker>>,
     network: NetworkConfiguration,
     http_client: Option<reqwest::Client>,
     mega_session: Option<mega_client::SessionToken>,
@@ -150,10 +164,7 @@ impl CloudProviderLoadContext {
         }
     }
 
-    pub fn with_credential_broker(
-        mut self,
-        broker: Arc<dyn CloudProviderCredentialBroker>,
-    ) -> Self {
+    pub fn with_credential_broker(mut self, broker: Arc<dyn CredentialBroker>) -> Self {
         self.credential_broker = Some(broker);
         self
     }
@@ -201,7 +212,7 @@ impl CloudProviderLoadContext {
             .map(|(endpoint, timeout)| (endpoint.as_str(), timeout))
     }
 
-    pub fn credential_broker(&self) -> Option<&Arc<dyn CloudProviderCredentialBroker>> {
+    pub fn credential_broker(&self) -> Option<&Arc<dyn CredentialBroker>> {
         self.credential_broker.as_ref()
     }
 

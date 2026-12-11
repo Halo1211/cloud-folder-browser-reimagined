@@ -424,6 +424,7 @@ dependencies = [
  "mega-client",
  "reqwest",
  "ring",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

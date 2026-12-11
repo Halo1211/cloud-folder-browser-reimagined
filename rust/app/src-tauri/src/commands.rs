@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use cfb_providers::Credentials;
 use tauri::{AppHandle, State};
 
 use crate::{
     backend::AppState,
+    credential_broker::TauriCredentialBroker,
     error::AppError,
     model::{
         Account, BackupPreview, CloudImportPreview, CloudImportResult, ComparisonRow,
@@ -58,9 +60,19 @@ pub async fn delete_share(
 #[tauri::command]
 pub async fn select_share(
     state: State<'_, Arc<AppState>>,
+    broker: State<'_, Arc<TauriCredentialBroker>>,
     id: String,
 ) -> Result<Snapshot, AppError> {
-    state.select_share(&id).await
+    state.select_share(&id, broker.inner().clone()).await
+}
+
+#[tauri::command]
+pub fn answer_credential_request(
+    broker: State<'_, Arc<TauriCredentialBroker>>,
+    id: String,
+    credentials: Option<Credentials>,
+) -> bool {
+    broker.answer(&id, credentials)
 }
 
 #[tauri::command]

@@ -293,6 +293,51 @@ impl CloudAccountStore {
         Ok(())
     }
 
+    /// Builds the account store contents produced by upserting these profiles,
+    /// without writing them to disk. Secrets are protected in memory as part
+    /// of preparing the import transaction.
+    pub fn prepare_upserts_json(
+        &self,
+        profiles: &[CloudAccountProfile],
+    ) -> Result<Vec<u8>, AccountError> {
+        let _state = self.lock()?;
+        let mut accounts = self.read_persisted_without_recovery();
+        for profile in profiles {
+            if profile.display_name.trim().is_empty() {
+                return Err(AccountError::DisplayNameRequired);
+            }
+            if profile.is_active {
+                for account in accounts
+                    .iter_mut()
+                    .filter(|account| account.provider == profile.provider)
+                {
+                    account.is_active = false;
+                }
+            }
+            let existing = accounts.iter().find(|account| account.id == profile.id);
+            let mut persisted = self.persist_profile(
+                profile,
+                existing.map(|account| account.protected_secret.as_str()),
+            )?;
+            persisted.is_active = profile.is_active;
+            persisted.updated_utc = Utc::now();
+            match accounts.iter().position(|account| account.id == profile.id) {
+                Some(index) => accounts[index] = persisted,
+                None => accounts.push(persisted),
+            }
+        }
+        serde_json::to_vec_pretty(&accounts).map_err(AccountError::from)
+    }
+
+    fn read_persisted_without_recovery(&self) -> Vec<PersistedAccount> {
+        let Ok(json) = std::fs::read_to_string(&self.file_path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<Option<PersistedAccount>>>(&json)
+            .map(|accounts| accounts.into_iter().flatten().collect())
+            .unwrap_or_default()
+    }
+
     /// Activates the account `id` for `provider`.
     pub fn set_active(&self, provider: CloudAccountProvider, id: Uuid) -> Result<(), AccountError> {
         let mut state = self.lock()?;

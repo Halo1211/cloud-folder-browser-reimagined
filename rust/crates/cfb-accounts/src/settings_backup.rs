@@ -548,12 +548,36 @@ impl SettingsBackupService {
         codec: &ShareCredentialCacheCodec,
         protector: &dyn SecretProtector,
     ) -> Result<(), SettingsBackupError> {
+        let prepared = Self::prepare_settings(document, codec, protector)?;
+        *settings = prepared;
+
+        for account in &document.accounts {
+            if account.id == Uuid::nil()
+                || !account.provider.is_known()
+                || account.display_name.trim().is_empty()
+            {
+                continue;
+            }
+            let mut account = account.clone();
+            let make_active = account.is_active;
+            accounts.upsert(&mut account, make_active)?;
+        }
+        Ok(())
+    }
+
+    /// Decrypts and validates the complete payload into memory without
+    /// changing the account store. The caller can stage the returned settings
+    /// and account JSON in a coordinated file transaction.
+    pub fn prepare_settings(
+        document: &SettingsBackupDocument,
+        codec: &ShareCredentialCacheCodec,
+        protector: &dyn SecretProtector,
+    ) -> Result<AppSettings, SettingsBackupError> {
         validate_document(document, codec)?;
 
         let source = &document.settings;
         let protected_share_credentials =
             codec.serialize(&codec.deserialize(Some(&source.saved_passwords_json))?)?;
-
         let mut values = source.clone();
         values.saved_passwords_json = protected_share_credentials;
         values.overwrite_mode = source.overwrite_mode.clamp(0, 3);
@@ -579,12 +603,9 @@ impl SettingsBackupService {
         values.proxy_mode = ProxyMode::from_i32(source.proxy_mode)
             .unwrap_or(ProxyMode::System)
             .raw();
-        values.archive_password = String::new();
-        values.proxy_password = String::new();
+        values.archive_password.clear();
+        values.proxy_password.clear();
 
-        // ProviderProxyRuleStore.Save groups by route key
-        // (OrdinalIgnoreCase), keeps the last rule per group and sorts by
-        // route key; a hand-edited or foreign backup may contain duplicates.
         let mut deduped: Vec<&PortableProxyRule> =
             Vec::with_capacity(document.provider_proxy_rules.len());
         for source_rule in &document.provider_proxy_rules {
@@ -602,7 +623,6 @@ impl SettingsBackupService {
                 .to_lowercase()
                 .cmp(&right.route_key.to_lowercase())
         });
-
         let mut rules = Vec::with_capacity(deduped.len());
         for source_rule in deduped {
             let mut rule = ProviderProxyRule {
@@ -616,29 +636,17 @@ impl SettingsBackupService {
             rule.set_password(&source_rule.password, protector)?;
             rules.push(rule);
         }
-
         let protected_archive_password =
             protect_to_base64(protector, PROXY_SECRET_PURPOSE, &source.archive_password)?;
         let protected_proxy_password =
             protect_to_base64(protector, PROXY_SECRET_PURPOSE, &source.proxy_password)?;
 
-        settings.values = values;
-        settings.protected_archive_password = protected_archive_password;
-        settings.protected_proxy_password = protected_proxy_password;
-        settings.provider_proxy_rules = rules;
-
-        for account in &document.accounts {
-            if account.id == Uuid::nil()
-                || !account.provider.is_known()
-                || account.display_name.trim().is_empty()
-            {
-                continue;
-            }
-            let mut account = account.clone();
-            let make_active = account.is_active;
-            accounts.upsert(&mut account, make_active)?;
-        }
-        Ok(())
+        Ok(AppSettings {
+            values,
+            protected_archive_password,
+            protected_proxy_password,
+            provider_proxy_rules: rules,
+        })
     }
 
     /// Encrypts `document` into the portable backup envelope.

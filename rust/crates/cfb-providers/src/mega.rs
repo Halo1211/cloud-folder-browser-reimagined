@@ -66,19 +66,30 @@ pub trait MegaPublicLinkSource: Send + Sync {
 #[derive(Clone)]
 struct BlockingTransport {
     client: reqwest::blocking::Client,
+    cancellation: CancellationToken,
 }
 
 impl BlockingTransport {
-    fn from_network(network: &NetworkConfiguration) -> Self {
+    fn from_network(network: &NetworkConfiguration, cancellation: CancellationToken) -> Self {
         Self {
             client: crate::contracts::build_blocking_client(network)
                 .unwrap_or_else(|_| reqwest::blocking::Client::new()),
+            cancellation,
+        }
+    }
+
+    fn check_cancelled(&self) -> Result<(), mega_client::MegaError> {
+        if self.cancellation.is_cancelled() {
+            Err(mega_client::MegaError::new("request was cancelled"))
+        } else {
+            Ok(())
         }
     }
 }
 
 impl MegaTransport for BlockingTransport {
     fn post_json(&self, url: &str, body: &str) -> Result<String, mega_client::MegaError> {
+        self.check_cancelled()?;
         self.client
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -92,6 +103,7 @@ impl MegaTransport for BlockingTransport {
     }
 
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, mega_client::MegaError> {
+        self.check_cancelled()?;
         self.client
             .get(url)
             .send()
@@ -110,10 +122,14 @@ struct NativeMegaSource {
 }
 
 impl NativeMegaSource {
-    fn new(session: Option<SessionToken>, network: &NetworkConfiguration) -> Self {
+    fn new(
+        session: Option<SessionToken>,
+        network: &NetworkConfiguration,
+        cancellation: CancellationToken,
+    ) -> Self {
         Self {
             session,
-            transport: BlockingTransport::from_network(network),
+            transport: BlockingTransport::from_network(network, cancellation),
         }
     }
 }
@@ -361,15 +377,17 @@ impl CloudFolderProviderV2 for MegaPublicFolderProvider {
                     Arc::new(NativeMegaSource::new(
                         context.mega_session().cloned(),
                         context.network(),
+                        cancellation.clone(),
                     ))
                 });
             let lookup = normalized.clone();
-            let nodes = tokio::task::spawn_blocking(move || {
-                let nodes = loader.load_public_nodes(&lookup)?;
-                Ok::<_, ProviderError>(nodes)
-            })
-            .await
-            .map_err(|error| ProviderError::Request(error.to_string()))??;
+            let load = tokio::task::spawn_blocking(move || loader.load_public_nodes(&lookup));
+            let nodes = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                result = load => result
+                    .map_err(|error| ProviderError::Request(error.to_string()))??,
+            };
             if nodes.is_empty() {
                 return Err(ProviderError::invalid_data(
                     "The MEGA share did not return any nodes.",
@@ -635,7 +653,10 @@ fn escape_component(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex, mpsc},
+        time::Duration,
+    };
 
     use super::*;
 
@@ -726,5 +747,60 @@ mod tests {
             error.to_string().contains("anonymous login failed"),
             "{error}"
         );
+    }
+
+    struct NeverRespondingMegaSource {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl MegaPublicLinkSource for NeverRespondingMegaSource {
+        fn load_public_nodes(&self, _url: &str) -> Result<Vec<MegaPublicNode>, ProviderError> {
+            let _ = self.entered.send(());
+            if let Ok(receiver) = self.release.lock() {
+                let _ = receiver.recv();
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn mega_browse_cancellation_returns_immediately_for_unresponsive_transport() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let provider = Arc::new(MegaPublicFolderProvider::with_loader(Arc::new(
+            NeverRespondingMegaSource {
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+            },
+        )));
+        let cancellation = CancellationToken::new();
+        let context = CloudProviderLoadContext::default();
+        let load_cancellation = cancellation.clone();
+        let load = tokio::spawn(async move {
+            provider
+                .load(
+                    &context,
+                    "https://mega.nz/folder/share#key",
+                    None,
+                    &load_cancellation,
+                )
+                .await
+        });
+
+        let started = tokio::task::spawn_blocking(move || entered_rx.recv())
+            .await
+            .unwrap_or_else(|error| panic!("wait for fake transport: {error}"));
+        assert!(started.is_ok(), "fake transport did not start");
+        let began = std::time::Instant::now();
+        cancellation.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), load)
+            .await
+            .unwrap_or_else(|_| panic!("MEGA browsing did not cancel within one second"))
+            .unwrap_or_else(|error| panic!("MEGA browse task failed: {error}"));
+        let _ = release_tx.send(());
+
+        assert!(matches!(result, Err(ProviderError::Cancelled)));
+        assert!(began.elapsed() < Duration::from_secs(1));
     }
 }

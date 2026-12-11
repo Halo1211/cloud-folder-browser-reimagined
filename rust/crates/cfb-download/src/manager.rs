@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     DownloadConfig, DownloadEvent, DownloadFailure, DownloadHistoryError, DownloadHistoryStore,
-    DownloadJob, DownloadReport, DownloadSource, DownloadStatus, PostProcessingError,
+    DownloadJob, DownloadReport, DownloadSource, DownloadStatus, GlobalLimits, PostProcessingError,
     process_download,
 };
 
@@ -106,6 +106,7 @@ pub struct DownloadManager {
     link_resolver: Option<Arc<dyn DownloadLinkResolver>>,
     client: Client,
     bandwidth: BandwidthLimiter,
+    global_limits: Option<Arc<GlobalLimits>>,
     control: DownloadControl,
     run_started: AtomicBool,
     overwrite_prompt: Option<OverwritePrompt>,
@@ -116,6 +117,32 @@ type OverwritePrompt =
 type DownloadTaskResult = (DownloadJob, Result<DownloadStatus, DownloadError>);
 type JoinedDownloadTaskResult =
     Result<(tokio::task::Id, DownloadTaskResult), tokio::task::JoinError>;
+
+async fn acquire_global_permit(
+    limits: &GlobalLimits,
+    host: &str,
+    cancellation: &CancellationToken,
+    paused: &mut watch::Receiver<bool>,
+) -> Result<Option<crate::limits::GlobalLimitPermit>, DownloadError> {
+    loop {
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        if *paused.borrow() && wait_until_active(cancellation, paused).await.is_err() {
+            return Ok(None);
+        }
+        match limits.acquire(host, cancellation, paused).await {
+            Ok(Some(permit)) => return Ok(Some(permit)),
+            Ok(None) if cancellation.is_cancelled() => return Ok(None),
+            Ok(None) => {}
+            Err(_) => {
+                return Err(DownloadError::Request(
+                    "global download limits are unavailable".into(),
+                ));
+            }
+        }
+    }
+}
 
 impl DownloadManager {
     pub fn new(
@@ -133,6 +160,7 @@ impl DownloadManager {
             link_resolver: None,
             client: Client::new(),
             bandwidth,
+            global_limits: None,
             control: DownloadControl {
                 cancellation: CancellationToken::new(),
                 paused,
@@ -144,6 +172,13 @@ impl DownloadManager {
 
     pub fn with_history_store(mut self, history: Arc<DownloadHistoryStore>) -> Self {
         self.history = Some(history);
+        self
+    }
+
+    /// Shares app-wide concurrency, per-host, and bandwidth limits with other managers.
+    pub fn with_global_limits(mut self, limits: Arc<GlobalLimits>) -> Self {
+        self.bandwidth = limits.bandwidth_limiter();
+        self.global_limits = Some(limits);
         self
     }
 
@@ -247,6 +282,7 @@ impl DownloadManager {
                 let client = self.client.clone();
                 let config = self.config.clone();
                 let bandwidth = self.bandwidth.clone();
+                let global_limits = self.global_limits.clone();
                 let history = self.history.clone();
                 let manifest = self.checksum_manifest.clone();
                 let resolver = self.link_resolver.clone();
@@ -261,6 +297,7 @@ impl DownloadManager {
                         &client,
                         &config,
                         &bandwidth,
+                        global_limits.as_deref(),
                         history.as_deref(),
                         manifest,
                         resolver.as_deref(),
@@ -705,6 +742,7 @@ async fn execute_job(
     client: &Client,
     config: &DownloadConfig,
     bandwidth: &BandwidthLimiter,
+    global_limits: Option<&GlobalLimits>,
     history: Option<&DownloadHistoryStore>,
     manifest: Option<Arc<ChecksumManifestStore>>,
     resolver: Option<&dyn DownloadLinkResolver>,
@@ -714,6 +752,19 @@ async fn execute_job(
     cancellation: CancellationToken,
     mut paused: watch::Receiver<bool>,
 ) -> Result<DownloadStatus, DownloadError> {
+    let host = host_key(job.source_url())?;
+    let mut global_permit = if let Some(limits) = global_limits {
+        match acquire_global_permit(limits, &host, &cancellation, &mut paused).await? {
+            Some(permit) => Some(permit),
+            None => {
+                update_history_with(history, &job, DownloadStatus::Paused, "").await;
+                emit_status(&events, &job.id, DownloadStatus::Paused).await;
+                return Ok(DownloadStatus::Paused);
+            }
+        }
+    } else {
+        None
+    };
     emit(&events, DownloadEvent::Started { id: job.id.clone() });
     update_history_with(history, &job, DownloadStatus::Downloading, "").await;
     let mut attempt = 0;
@@ -872,10 +923,19 @@ async fn execute_job(
                 let history_job = job_for_history(&job, &active_job);
                 update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
                 emit_status(&events, &job.id, DownloadStatus::Paused).await;
+                drop(global_permit.take());
                 if wait_until_active(&cancellation, &mut paused).await.is_err() {
                     update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
                     return Ok(DownloadStatus::Paused);
                 }
+                global_permit = if let Some(limits) = global_limits {
+                    match acquire_global_permit(limits, &host, &cancellation, &mut paused).await? {
+                        Some(permit) => Some(permit),
+                        None => return Ok(DownloadStatus::Paused),
+                    }
+                } else {
+                    None
+                };
                 update_history_with(history, &history_job, DownloadStatus::Downloading, "").await;
                 emit_status(&events, &job.id, DownloadStatus::Downloading).await;
                 continue;

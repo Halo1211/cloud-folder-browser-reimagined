@@ -1,5 +1,6 @@
 mod history;
 mod job;
+mod limits;
 mod manager;
 mod post_process;
 
@@ -10,6 +11,7 @@ pub use job::{
     DownloadConfig, DownloadEvent, DownloadFailure, DownloadJob, DownloadProgressSnapshot,
     DownloadReport, DownloadSource, MegaDownloadSource, OverwriteMode,
 };
+pub use limits::GlobalLimits;
 pub use manager::{DownloadControl, DownloadError, DownloadManager};
 pub use post_process::{PostProcessingError, PostProcessingResult, find_par2, process_download};
 
@@ -28,7 +30,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::mpsc;
     use wiremock::{
-        Mock, MockServer, ResponseTemplate,
+        Mock, MockServer, Request, Respond, ResponseTemplate,
         matchers::{header, method, path},
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -603,6 +605,92 @@ mod tests {
             }
         }
         assert_eq!(started.first().map(String::as_str), Some("high"));
+    }
+
+    struct CountingResponder {
+        active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        maximum: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Respond for CountingResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            use std::sync::atomic::Ordering;
+
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.maximum.fetch_max(active, Ordering::SeqCst);
+            let counter = self.active.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                counter.fetch_sub(1, Ordering::SeqCst);
+            });
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(100))
+                .set_body_bytes(b"ok".to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn global_limits_bound_concurrent_downloads_across_managers() {
+        use std::sync::atomic::Ordering;
+
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let maximum = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(CountingResponder {
+                active: active.clone(),
+                maximum: maximum.clone(),
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let directory = TempDir::new().unwrap();
+        let limits = std::sync::Arc::new(GlobalLimits::new(1, 2, 0));
+        let config = DownloadConfig {
+            max_concurrent: 4,
+            max_concurrent_per_host: 4,
+            ..DownloadConfig::default()
+        };
+        let first_manager =
+            DownloadManager::new(config.clone(), None).with_global_limits(limits.clone());
+        let second_manager = DownloadManager::new(config, None).with_global_limits(limits);
+        let first_job = DownloadJob::http(
+            "global-first",
+            "first.bin",
+            format!("{}/first", server.uri()),
+            directory.path().join("first.bin"),
+            Some(2),
+        );
+        let second_job = DownloadJob::http(
+            "global-second",
+            "second.bin",
+            format!("{}/second", server.uri()),
+            directory.path().join("second.bin"),
+            Some(2),
+        );
+        let (first_events, first_receiver) = mpsc::channel(32);
+        let (second_events, second_receiver) = mpsc::channel(32);
+        let drain_first = tokio::spawn(async move {
+            let mut receiver = first_receiver;
+            while receiver.recv().await.is_some() {}
+        });
+        let drain_second = tokio::spawn(async move {
+            let mut receiver = second_receiver;
+            while receiver.recv().await.is_some() {}
+        });
+
+        let (first, second) = tokio::join!(
+            first_manager.run(vec![first_job], first_events),
+            second_manager.run(vec![second_job], second_events),
+        );
+
+        assert_eq!(first.unwrap().completed, 1);
+        assert_eq!(second.unwrap().completed, 1);
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+        drain_first.await.unwrap();
+        drain_second.await.unwrap();
+        server.verify().await;
     }
 
     #[tokio::test]

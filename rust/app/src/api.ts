@@ -46,6 +46,8 @@ export interface Api {
   saveShare(share: Share): Promise<Share[]>;
   deleteShare(id: string): Promise<Share[]>;
   selectShare(id: string): Promise<Snapshot>;
+  onCredentialRequest(handler: (request: CredentialPrompt) => void): Promise<() => void>;
+  answerCredentialRequest(id: string, credentials: Credentials | null): Promise<boolean>;
   selectLocalFolder(path: string): Promise<Snapshot>;
   compareFolders(selectedPaths?: string[]): Promise<ComparisonRow[]>;
   saveComparison(rows: ComparisonRow[]): Promise<ComparisonRow[]>;
@@ -81,6 +83,19 @@ export interface Api {
   exportFogLink(serverAddress: string, sourceUrl: string): Promise<string>;
 }
 
+export interface CredentialPrompt {
+  id: string;
+  provider: string;
+  share: string;
+  kind: "password" | "login";
+}
+
+export interface Credentials {
+  username: string;
+  password: string;
+  remember: boolean;
+}
+
 export interface DownloadProgress {
   jobId: string;
   status: TransferJob["status"];
@@ -100,7 +115,7 @@ export function isTauri(): boolean {
   );
 }
 
-class TauriApi implements Api {
+export class TauriApi implements Api {
   private readonly progressHandlers = new Set<(event: DownloadProgress) => void>();
 
   constructor() {
@@ -131,6 +146,12 @@ class TauriApi implements Api {
   }
   selectShare(id: string): Promise<Snapshot> {
     return invoke<Snapshot>("select_share", { id });
+  }
+  onCredentialRequest(handler: (request: CredentialPrompt) => void): Promise<() => void> {
+    return listen<CredentialPrompt>("credential-request", (event) => handler(event.payload));
+  }
+  answerCredentialRequest(id: string, credentials: Credentials | null): Promise<boolean> {
+    return invoke<boolean>("answer_credential_request", { id, credentials });
   }
   selectLocalFolder(path: string): Promise<Snapshot> {
     return invoke<Snapshot>("select_local_folder", { path });
@@ -394,6 +415,14 @@ class MockApi implements Api {
     }
     this.data.activeShareId = id;
     return this.snapshot();
+  }
+
+  async onCredentialRequest(_handler: (request: CredentialPrompt) => void): Promise<() => void> {
+    return () => undefined;
+  }
+
+  async answerCredentialRequest(_id: string, _credentials: Credentials | null): Promise<boolean> {
+    return true;
   }
 
   async selectLocalFolder(path: string): Promise<Snapshot> {

@@ -609,6 +609,7 @@ dependencies = [
  "mega-client",
  "reqwest 0.12.28",
  "ring",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod commands;
+pub mod credential_broker;
 pub mod error;
 pub mod model;
 pub mod paths;
@@ -46,6 +47,7 @@ Extract the portable ZIP into a writable folder (not Program Files or the ZIP pr
             };
             let (paths, state) = paths;
             app.manage(Arc::new(state));
+            app.manage(Arc::new(credential_broker::TauriCredentialBroker::new(app.handle().clone())));
             let config = app
                 .config()
                 .app
@@ -66,6 +68,7 @@ Extract the portable ZIP into a writable folder (not Program Files or the ZIP pr
             commands::save_share,
             commands::delete_share,
             commands::select_share,
+            commands::answer_credential_request,
             commands::select_local_folder,
             commands::compare_folders,
             commands::save_comparison,

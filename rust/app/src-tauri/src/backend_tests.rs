@@ -292,6 +292,70 @@ async fn encrypted_backup_round_trips_settings_and_proxy_rules()
     Ok(())
 }
 
+#[tokio::test]
+async fn failed_third_backup_rename_restores_all_files_without_secret_side_effects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source_directory = temporary_directory("backup-transaction-source")?;
+    let source = AppState::for_test(&source_directory)?;
+    source.save_account(
+        Account {
+            id: "00000000-0000-4000-8000-000000000013".into(),
+            provider: AccountProvider::Mega,
+            provider_name: "MEGA".into(),
+            display_name: "Imported account".into(),
+            user_name: "imported@example.test".into(),
+            server_url: String::new(),
+            is_active: true,
+        },
+        Some("imported-account-secret".into()),
+    )?;
+    let backup = source.export_settings_backup("backup-password").await?;
+
+    let target_directory = temporary_directory("backup-transaction-target")?;
+    let target = AppState::for_test(&target_directory)?;
+    let names = [
+        "accounts.json",
+        "settings.json",
+        "provider-proxy-rules.json",
+        "shares.json",
+        "share-credentials.json",
+    ];
+    let originals = [
+        b"[]".to_vec(),
+        serde_json::to_vec(&crate::model::Settings::default())?,
+        b"[]".to_vec(),
+        br#"{"activeShareId":"","shares":[]}"#.to_vec(),
+        b"{}".to_vec(),
+    ];
+    for (name, original) in names.iter().zip(&originals) {
+        std::fs::write(target_directory.join(name), original)?;
+    }
+    let keyring = target_directory.join("keyring-sentinel");
+    std::fs::write(&keyring, b"unchanged-keyring-secret")?;
+    let mut rename_count = 0;
+
+    assert!(
+        target
+            .import_settings_backup_with_rename(&backup, "backup-password", |source, target| {
+                rename_count += 1;
+                if rename_count == 3 {
+                    return Err(std::io::Error::other("injected third rename failure"));
+                }
+                std::fs::rename(source, target)
+            })
+            .await
+            .is_err()
+    );
+    for (name, original) in names.iter().zip(originals) {
+        assert_eq!(std::fs::read(target_directory.join(name))?, original);
+        assert!(!target_directory.join(format!("{name}.import-tmp")).exists());
+    }
+    assert_eq!(std::fs::read(keyring)?, b"unchanged-keyring-secret");
+    std::fs::remove_dir_all(source_directory)?;
+    std::fs::remove_dir_all(target_directory)?;
+    Ok(())
+}
+
 #[test]
 fn provider_health_targets_include_webdav_accounts_and_enabled_services() {
     let definitions = vec![cfb_providers::CloudProviderHealthDefinition::new(

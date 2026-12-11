@@ -10,6 +10,7 @@ import { errorMessage } from "./context";
 import { el } from "./dom";
 import type { Snapshot, ThemeMode } from "./types";
 import { renderMainWindow } from "./views/mainWindow";
+import { openCredentialRequestDialog } from "./views/smallDialogs";
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
   if (mode === "Dark") return "dark";
@@ -93,6 +94,9 @@ async function main(): Promise<void> {
     },
     refreshMain: async () => undefined,
   };
+  void api.onCredentialRequest((request) => openCredentialRequestDialog(shell, request)).catch((cause: unknown) => {
+    shell.toast(`Credential dialog subscription failed: ${errorMessage(cause)}`, true);
+  });
   window.addEventListener("cloud-folder-browser-api-error", (event) => {
     const cause = (event as CustomEvent<unknown>).detail;
     shell.toast(`Download progress subscription failed: ${errorMessage(cause)}`, true);

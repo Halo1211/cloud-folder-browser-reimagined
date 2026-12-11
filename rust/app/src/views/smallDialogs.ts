@@ -6,6 +6,57 @@
 
 import type { Shell } from "../context";
 import { button, el, openDialog, textInput } from "../dom";
+import type { Credentials, CredentialPrompt } from "../api";
+
+export function answerCredentialRequest(
+  shell: Shell,
+  id: string,
+  credentials: Credentials | null,
+): Promise<boolean> {
+  return shell.api.answerCredentialRequest(id, credentials);
+}
+
+export function openCredentialRequestDialog(shell: Shell, request: CredentialPrompt): void {
+  const login = request.kind === "login";
+  let hasAnswered = false;
+  openDialog(login ? `Login: ${request.provider}` : "Link may be protected by password", (body, close) => {
+    const usernameInput = textInput("");
+    usernameInput.autocomplete = "username";
+    const passwordInput = textInput("", { type: "password" });
+    passwordInput.autocomplete = "current-password";
+    const remember = el("input", { type: "checkbox" });
+    const status = el("div", { class: "muted" }, [`${request.provider} · ${request.share}`]);
+    const submit = (credentials: Credentials | null) => {
+      if (hasAnswered) return;
+      hasAnswered = true;
+      close();
+      void answerCredentialRequest(shell, request.id, credentials).catch((error: unknown) => {
+        shell.toast(error instanceof Error ? error.message : String(error), true);
+      });
+    };
+    body.append(
+      status,
+      ...(login ? [el("div", { class: "field-stack" }, [el("label", { class: "field-label" }, ["Username"]), usernameInput])] : []),
+      el("div", { class: "field-stack" }, [el("label", { class: "field-label" }, ["Password"]), passwordInput]),
+      el("label", { class: "field-row" }, [remember, " Remember me"]),
+      el("div", { class: "dialog-footer" }, [
+        el("span", { class: "spacer" }),
+        button("CANCEL", "subtle", () => submit(null)),
+        button("OK", "primary", () => submit({ username: usernameInput.value, password: passwordInput.value, remember: remember.checked })),
+      ]),
+    );
+    passwordInput.addEventListener("keydown", (event) => { if (event.key === "Enter") submit({ username: usernameInput.value, password: passwordInput.value, remember: remember.checked }); });
+  }, {
+    className: "small-dialog",
+    onClose: () => {
+      if (hasAnswered) return;
+      hasAnswered = true;
+      void answerCredentialRequest(shell, request.id, null).catch((error: unknown) => {
+        shell.toast(error instanceof Error ? error.message : String(error), true);
+      });
+    },
+  });
+}
 
 export function openFogLinkDialog(shell: Shell): void {
   openDialog("FogLink", (body, close) => {

@@ -18,14 +18,14 @@ use cfb_model::CloudFolder;
 use cfb_providers::web_index;
 use cfb_providers::{
     AllsyncAuthenticationService, AllsyncLoadResult, AllsyncPublicShareProvider, BoxFuture,
-    CloudFolderProvider, CloudFolderProviderV2, CloudProviderCapabilities,
-    CloudProviderCredentialBroker, CloudProviderCredentialRequest, CloudProviderDescriptor,
+    CloudFolderProvider, CloudFolderProviderV2, CloudProviderCapabilities, CloudProviderDescriptor,
     CloudProviderExecutionMode, CloudProviderHost, CloudProviderLoadContext, CloudProviderRegistry,
-    CloudProviderV2, CloudServiceType, DropboxPublicFileProvider, GenericHttpFileProvider,
-    GoogleDrivePublicFileProvider, H5AiIndexProvider, MegaPublicFolderProvider,
-    MegaPublicLinkSource, MegaPublicNode, MegaPublicNodeKind, ProviderError, ProviderLoad,
-    PublicFileProvider, TeraBoxPublicShareProvider, YandexPublicFolderProvider,
-    is_exact_byte_count, is_within_root, parse_allsync_address, parse_size_to_bytes,
+    CloudProviderV2, CloudServiceType, CredentialBroker, CredentialKind, CredentialPrompt,
+    Credentials, DropboxPublicFileProvider, GenericHttpFileProvider, GoogleDrivePublicFileProvider,
+    H5AiIndexProvider, MegaPublicFolderProvider, MegaPublicLinkSource, MegaPublicNode,
+    MegaPublicNodeKind, ProviderError, ProviderLoad, PublicFileProvider,
+    TeraBoxPublicShareProvider, YandexPublicFolderProvider, is_exact_byte_count, is_within_root,
+    parse_allsync_address, parse_size_to_bytes,
 };
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -249,7 +249,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<LoopbackRequest> {
 #[derive(Clone)]
 struct RecordingBroker {
     passwords: Arc<Mutex<VecDeque<Option<String>>>>,
-    requests: Arc<Mutex<Vec<CloudProviderCredentialRequest>>>,
+    requests: Arc<Mutex<Vec<CredentialPrompt>>>,
 }
 
 impl RecordingBroker {
@@ -259,26 +259,30 @@ impl RecordingBroker {
             requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
-    fn requests(&self) -> Vec<CloudProviderCredentialRequest> {
+    fn requests(&self) -> Vec<CredentialPrompt> {
         self.requests
             .lock()
             .map_or_else(|_| Vec::new(), |r| r.clone())
     }
 }
 
-impl CloudProviderCredentialBroker for RecordingBroker {
-    fn request_password<'a>(
-        &'a self,
-        request: &'a CloudProviderCredentialRequest,
-        _cancellation: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<Option<String>, ProviderError>> {
+impl CredentialBroker for RecordingBroker {
+    fn request<'a>(&'a self, prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>> {
         if let Ok(mut recorded) = self.requests.lock() {
-            recorded.push(request.clone());
+            recorded.push(prompt);
         }
         let queue = Arc::clone(&self.passwords);
         Box::pin(async move {
-            let next = queue.lock().ok().and_then(|mut q| q.pop_front());
-            Ok(next.flatten())
+            queue
+                .lock()
+                .ok()
+                .and_then(|mut q| q.pop_front())
+                .flatten()
+                .map(|password| Credentials {
+                    password,
+                    remember: true,
+                    ..Credentials::default()
+                })
         })
     }
 }
@@ -894,7 +898,8 @@ async fn rejected_saved_password_is_challenged_and_retried_outside_the_ui() {
     assert_eq!(passwords, ["stale-password", "correct-password"]);
     let requests = broker.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].share_id, "share-id");
+    assert_eq!(requests[0].share, "share-id");
+    assert_eq!(requests[0].kind, CredentialKind::Password);
     assert_eq!(requests[0].attempt, 1);
     assert!(requests[0].saved_credential_rejected);
 }
@@ -1054,7 +1059,7 @@ async fn portable_provider_challenges_for_password_and_builds_tree_without_main_
         "public_url: {public_url}"
     );
     assert_eq!(broker.requests().len(), 1);
-    assert_eq!(broker.requests()[0].share_id, "share-id");
+    assert_eq!(broker.requests()[0].share, "share-id");
     assert_eq!(server.request_count(), 2);
 }
 

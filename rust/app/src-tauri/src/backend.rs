@@ -20,7 +20,7 @@ use cfb_accounts::{
 };
 use cfb_download::{
     DownloadConfig, DownloadControl, DownloadEvent, DownloadHistoryEntry, DownloadHistoryStore,
-    DownloadJob, DownloadManager, DownloadStatus, MegaDownloadSource, OverwriteMode,
+    DownloadJob, DownloadManager, DownloadStatus, GlobalLimits, MegaDownloadSource, OverwriteMode,
 };
 use cfb_export::{FogLinkServer, create_archive, create_jd_export_link};
 use cfb_model::{
@@ -34,7 +34,8 @@ use cfb_net::{
     route_ids,
 };
 use cfb_providers::{
-    CloudProviderLoadContext, CloudProviderRegistry, MegaPublicNode, MegaPublicNodeKind,
+    CloudProviderLoadContext, CloudProviderRegistry, CredentialBroker, MegaPublicNode,
+    MegaPublicNodeKind,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -104,6 +105,7 @@ pub struct AppState {
     history: Arc<DownloadHistoryStore>,
     protector: Arc<dyn SecretProtector>,
     providers: CloudProviderRegistry,
+    global_limits: std::sync::RwLock<Arc<GlobalLimits>>,
     share_load_cancellation: Mutex<CancellationToken>,
 }
 
@@ -156,31 +158,18 @@ impl AppState {
             &settings.protected_archive_password,
         );
         let theme_mode = settings.theme_mode;
+        let global_limits = Arc::new(global_limits_from_settings(&settings));
         let provider_proxy_rules = read_json_or_default::<Vec<StoredProxyRule>>(
             &data_directory.join("provider-proxy-rules.json"),
         )?;
         let credential_path = data_directory.join("share-credentials.json");
-        let credentials = Arc::new(std::sync::Mutex::new(read_json_or_default::<
-            HashMap<String, String>,
-        >(&credential_path)?));
-        let credentials_for_load = Arc::clone(&credentials);
-        let credentials_for_save = Arc::clone(&credentials);
-        let credential_path_for_save = credential_path.clone();
+        let credential_path_for_load = credential_path.clone();
+        let credential_path_for_save = credential_path;
         let providers = CloudProviderRegistry::create_default_with_encrypted_allsync_password_store(
             ShareCredentialCacheCodec::new(protector.clone()),
-            Arc::new(move || {
-                credentials_for_load
-                    .lock()
-                    .ok()
-                    .and_then(|value| serde_json::to_string(&*value).ok())
-            }),
+            Arc::new(move || fs::read_to_string(&credential_path_for_load).ok()),
             Arc::new(move |serialized| {
-                if let Ok(mut value) = credentials_for_save.lock()
-                    && let Ok(parsed) = serde_json::from_str(&serialized)
-                {
-                    *value = parsed;
-                    let _ = write_json(&credential_path_for_save, &*value);
-                }
+                let _ = fs::write(&credential_path_for_save, serialized);
             }),
         );
         Ok(Self {
@@ -208,6 +197,7 @@ impl AppState {
             history,
             protector,
             providers,
+            global_limits: std::sync::RwLock::new(global_limits),
             share_load_cancellation: Mutex::new(CancellationToken::new()),
         })
     }
@@ -365,7 +355,11 @@ impl AppState {
         Ok(state.shares.shares.clone())
     }
 
-    pub async fn select_share(&self, id: &str) -> Result<Snapshot, AppError> {
+    pub async fn select_share(
+        &self,
+        id: &str,
+        credential_broker: Arc<dyn CredentialBroker>,
+    ) -> Result<Snapshot, AppError> {
         let share = {
             let state = self.backend.lock().await;
             state
@@ -377,7 +371,8 @@ impl AppState {
                 .ok_or_else(|| AppError::NotFound(format!("share {id}")))?
         };
         let settings = self.get_settings().await;
-        let context = provider_load_context(&settings, self.network_configuration(&settings).await);
+        let context = provider_load_context(&settings, self.network_configuration(&settings).await)
+            .with_credential_broker(credential_broker);
         let cancellation = {
             let mut active = self.share_load_cancellation.lock().await;
             active.cancel();
@@ -576,6 +571,7 @@ impl AppState {
                 self.data_directory.join("checksums.json"),
             ));
             let manager = DownloadManager::new(config.clone(), Some(checksum_store))
+                .with_global_limits(self.global_limits())
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = if job.requires_link_resolver {
@@ -696,6 +692,7 @@ impl AppState {
                 self.data_directory.join("checksums.json"),
             ));
             let manager = DownloadManager::new(config, Some(checksum_store))
+                .with_global_limits(self.global_limits())
                 .with_http_client(client)
                 .with_history_store(self.history.clone());
             let manager = if job.requires_link_resolver {
@@ -890,7 +887,17 @@ impl AppState {
         let mut state = self.backend.lock().await;
         state.theme_mode = settings.theme_mode;
         state.settings = settings.clone();
+        if let Ok(mut limits) = self.global_limits.write() {
+            *limits = Arc::new(global_limits_from_settings(&settings));
+        }
         Ok(settings)
+    }
+
+    fn global_limits(&self) -> Arc<GlobalLimits> {
+        self.global_limits
+            .read()
+            .map(|limits| Arc::clone(&limits))
+            .unwrap_or_else(|poisoned| Arc::clone(&poisoned.into_inner()))
     }
 
     async fn network_configuration(&self, settings: &Settings) -> NetworkConfiguration {
@@ -1294,6 +1301,29 @@ impl AppState {
         data: &[u8],
         password: &str,
     ) -> Result<Snapshot, AppError> {
+        self.import_settings_backup_using(data, password, |source, target| {
+            fs::rename(source, target)
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn import_settings_backup_with_rename(
+        &self,
+        data: &[u8],
+        password: &str,
+        rename: impl FnMut(&Path, &Path) -> std::io::Result<()> + Send,
+    ) -> Result<Snapshot, AppError> {
+        self.import_settings_backup_using(data, password, rename)
+            .await
+    }
+
+    async fn import_settings_backup_using(
+        &self,
+        data: &[u8],
+        password: &str,
+        rename: impl FnMut(&Path, &Path) -> std::io::Result<()> + Send,
+    ) -> Result<Snapshot, AppError> {
         let codec = ShareCredentialCacheCodec::new(self.protector.clone());
         let document =
             SettingsBackupService::decrypt(data, password, &codec).map_err(backend_error)?;
@@ -1305,15 +1335,23 @@ impl AppState {
                     .map_err(backend_error)?,
             )
         };
-        let mut app_settings = AppSettings::default();
-        SettingsBackupService::apply(
-            &document,
-            &mut app_settings,
-            &self.accounts,
-            &codec,
-            self.protector.as_ref(),
-        )
-        .map_err(backend_error)?;
+        let app_settings =
+            SettingsBackupService::prepare_settings(&document, &codec, self.protector.as_ref())
+                .map_err(backend_error)?;
+        let accounts: Vec<_> = document
+            .accounts
+            .iter()
+            .filter(|account| {
+                account.id != uuid::Uuid::nil()
+                    && account.provider.is_known()
+                    && !account.display_name.trim().is_empty()
+            })
+            .cloned()
+            .collect();
+        let accounts_json = self
+            .accounts
+            .prepare_upserts_json(&accounts)
+            .map_err(backend_error)?;
         let mut settings = ui_settings(&app_settings.values);
         settings.archive_password = cfb_accounts::unprotect_or_empty(
             self.protector.as_ref(),
@@ -1325,30 +1363,66 @@ impl AppState {
             cfb_accounts::PROXY_SECRET_PURPOSE,
             &app_settings.protected_proxy_password,
         );
-        self.save_settings(settings).await?;
+        settings.theme_mode = match document.settings.theme_mode {
+            1 => ThemeMode::Light,
+            2 => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        validate_settings(&settings)?;
         let stored_rules: Vec<StoredProxyRule> = app_settings
             .provider_proxy_rules
             .iter()
             .map(accounts_to_stored)
             .collect();
-        write_json(
-            &self.data_directory.join("provider-proxy-rules.json"),
-            &stored_rules,
-        )?;
-        self.backend
-            .lock()
-            .await
-            .provider_proxy_rules
-            .clone_from(&stored_rules);
-        self.backend.lock().await.theme_mode = match document.settings.theme_mode {
-            1 => ThemeMode::Light,
-            2 => ThemeMode::Dark,
-            _ => ThemeMode::System,
-        };
-        if let Some(shares) = imported_shares {
-            write_json(&self.data_directory.join("shares.json"), &shares)?;
-            self.backend.lock().await.shares = shares;
+        let shares = imported_shares.unwrap_or_else(|| {
+            fs::read(self.data_directory.join("shares.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        });
+        let saved_credentials = codec
+            .serialize(
+                &codec
+                    .deserialize(Some(&document.settings.saved_passwords_json))
+                    .map_err(backend_error)?,
+            )
+            .map_err(backend_error)?;
+        let mut persisted_settings = settings.clone();
+        persisted_settings.proxy_password.clear();
+        persisted_settings.archive_password.clear();
+        let files = [
+            ImportFile {
+                target: self.data_directory.join("accounts.json"),
+                contents: accounts_json,
+            },
+            ImportFile {
+                target: self.data_directory.join("settings.json"),
+                contents: serde_json::to_vec_pretty(&persisted_settings).map_err(backend_error)?,
+            },
+            ImportFile {
+                target: self.data_directory.join("provider-proxy-rules.json"),
+                contents: serde_json::to_vec_pretty(&stored_rules).map_err(backend_error)?,
+            },
+            ImportFile {
+                target: self.data_directory.join("shares.json"),
+                contents: serde_json::to_vec_pretty(&shares).map_err(backend_error)?,
+            },
+            ImportFile {
+                target: self.data_directory.join("share-credentials.json"),
+                contents: saved_credentials.into_bytes(),
+            },
+        ];
+        commit_import_files_with(&files, rename)?;
+
+        let mut state = self.backend.lock().await;
+        state.settings = settings;
+        state.theme_mode = state.settings.theme_mode;
+        state.provider_proxy_rules = stored_rules;
+        state.shares = shares;
+        if let Ok(mut limits) = self.global_limits.write() {
+            *limits = Arc::new(global_limits_from_settings(&state.settings));
         }
+        drop(state);
         self.snapshot().await
     }
 
@@ -1999,6 +2073,95 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AppError> {
             let _ = fs::remove_file(temporary);
             Err(backend_error(error))
         }
+    }
+}
+
+struct ImportFile {
+    target: PathBuf,
+    contents: Vec<u8>,
+}
+
+fn commit_import_files_with(
+    files: &[ImportFile],
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    let mut temporaries = Vec::with_capacity(files.len());
+    let mut backups = Vec::with_capacity(files.len());
+    for file in files {
+        let temporary = suffixed_path(&file.target, ".import-tmp");
+        let backup = suffixed_path(&file.target, ".import-bak");
+        if let Some(parent) = file.target.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            cleanup_import_files(&temporaries);
+            return Err(backend_error(error));
+        }
+        if let Err(error) = fs::write(&temporary, &file.contents) {
+            cleanup_import_files(&temporaries);
+            return Err(backend_error(error));
+        }
+        temporaries.push(temporary);
+        backups.push((file.target.clone(), backup));
+    }
+
+    for (target, backup) in &backups {
+        if target.exists() {
+            if let Err(error) = fs::copy(target, backup) {
+                cleanup_import_files(&temporaries);
+                return Err(backend_error(error));
+            }
+        } else if backup.exists()
+            && let Err(error) = fs::remove_file(backup)
+        {
+            cleanup_import_files(&temporaries);
+            return Err(backend_error(error));
+        }
+    }
+
+    for (index, file) in files.iter().enumerate() {
+        if let Err(error) = rename(&temporaries[index], &file.target) {
+            let rollback_error = restore_import_files(&backups).err();
+            cleanup_import_files(&temporaries);
+            let message = rollback_error.map_or_else(
+                || error.to_string(),
+                |rollback| format!("{error}; rollback failed: {rollback}"),
+            );
+            return Err(AppError::Backend(message));
+        }
+    }
+    Ok(())
+}
+
+fn suffixed_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+fn restore_import_files(backups: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    let mut first_error = None;
+    for (target, backup) in backups {
+        let result = if backup.exists() {
+            fs::copy(backup, target).map(|_| ())
+        } else {
+            match fs::remove_file(target) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        };
+        if let Err(error) = result
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+fn cleanup_import_files(temporaries: &[PathBuf]) {
+    for temporary in temporaries {
+        let _ = fs::remove_file(temporary);
     }
 }
 
@@ -2653,6 +2816,14 @@ fn download_configuration(settings: &Settings) -> DownloadConfig {
     }
 }
 
+fn global_limits_from_settings(settings: &Settings) -> GlobalLimits {
+    GlobalLimits::new(
+        settings.maximum_downloads as usize,
+        settings.maximum_downloads_per_host as usize,
+        u64::from(settings.bandwidth_limit_kib_per_second),
+    )
+}
+
 fn is_debrid_provider(provider: CloudAccountProvider) -> bool {
     matches!(
         provider,
@@ -2941,6 +3112,29 @@ mod tests {
     #[test]
     fn settings_defaults_are_accepted_by_the_backend_validator() {
         assert!(validate_settings(&Settings::default()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn saving_settings_rebuilds_shared_download_limits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!(
+            "cloud-folder-browser-global-limits-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = AppState::for_test(&directory)?;
+        let previous = state.global_limits();
+        let settings = Settings {
+            maximum_downloads: 3,
+            maximum_downloads_per_host: 1,
+            bandwidth_limit_kib_per_second: 12,
+            ..Settings::default()
+        };
+
+        state.save_settings(settings).await?;
+
+        assert!(!Arc::ptr_eq(&previous, &state.global_limits()));
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
     #[test]

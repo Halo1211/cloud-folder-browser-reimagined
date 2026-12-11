@@ -8,9 +8,9 @@ use url::Url;
 use webdav_client::{Client as WebDavClient, Item};
 
 use crate::{
-    BoxFuture, CloudFolderProviderV2, CloudProviderCapabilities, CloudProviderCredentialBroker,
-    CloudProviderCredentialRequest, CloudProviderDescriptor, CloudProviderExecutionMode,
-    CloudProviderHealthDefinition, CloudProviderLoadContext, CloudProviderV2, CloudServiceType,
+    BoxFuture, CloudFolderProviderV2, CloudProviderCapabilities, CloudProviderDescriptor,
+    CloudProviderExecutionMode, CloudProviderHealthDefinition, CloudProviderLoadContext,
+    CloudProviderV2, CloudServiceType, CredentialBroker, CredentialKind, CredentialPrompt,
     DownloadCredential, ProgressCallback, ProviderError, ProviderLoad,
 };
 
@@ -94,7 +94,7 @@ impl AllsyncAuthenticationService {
         &self,
         url: &str,
         only_check: bool,
-        broker: &dyn CloudProviderCredentialBroker,
+        broker: &dyn CredentialBroker,
         progress: Option<ProgressCallback>,
         cancellation: &CancellationToken,
     ) -> Result<AllsyncLoadResult, ProviderError> {
@@ -126,17 +126,17 @@ impl AllsyncAuthenticationService {
                     "AllSync password rejected for {share_id}; requesting credential attempt {attempt}."
                 ));
             }
-            let request = CloudProviderCredentialRequest {
-                provider_id: "allsync".to_owned(),
-                provider_display_name: "AllSync / Qloud".to_owned(),
-                share_id: share_id.clone(),
+            let prompt = CredentialPrompt {
+                provider: "AllSync / Qloud".to_owned(),
+                share: share_id.clone(),
+                kind: CredentialKind::Password,
                 attempt,
                 saved_credential_rejected: saved_rejected,
             };
             password = broker
-                .request_password(&request, cancellation)
-                .await?
-                .unwrap_or_default();
+                .request(prompt)
+                .await
+                .map_or_else(String::new, |credentials| credentials.password);
             if password.is_empty() {
                 return Ok(AllsyncLoadResult::aborted());
             }
@@ -354,6 +354,9 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
             let scope = ShareCredentialCacheCodec::scope_key(&share.source, &share.share_id);
             let mut passwords = (self.load_passwords)();
             let mut password = passwords.get(&scope).cloned().unwrap_or_default();
+            // Existing values may be migrated from the legacy plaintext cache;
+            // preserve the previous successful-login write-through behavior.
+            let mut remember_password = !password.is_empty();
             let mut attempt = 0_u32;
             let http = self.http_client(context);
             loop {
@@ -402,7 +405,7 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
                         if cancellation.is_cancelled() {
                             return Err(ProviderError::Cancelled);
                         }
-                        if !password.is_empty() {
+                        if !password.is_empty() && remember_password {
                             passwords.insert(scope.clone(), password.clone());
                             (self.save_passwords)(&passwords)?;
                         }
@@ -434,18 +437,21 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
                                 "This AllSync share requires a password and no credential broker was supplied.".to_owned(),
                             ));
                         };
-                        let request = CloudProviderCredentialRequest {
-                            provider_id: self.id().to_owned(),
-                            provider_display_name: self.display_name().to_owned(),
-                            share_id: share.share_id.clone(),
+                        let prompt = CredentialPrompt {
+                            provider: self.display_name().to_owned(),
+                            share: share.share_id.clone(),
+                            kind: CredentialKind::Password,
                             attempt,
                             saved_credential_rejected: attempt == 1 && !password.is_empty(),
                         };
-                        password = broker
-                            .request_password(&request, cancellation)
-                            .await?
-                            .filter(|value| !value.is_empty())
-                            .ok_or(ProviderError::CredentialCancelled)?;
+                        let Some(credentials) = broker.request(prompt).await else {
+                            return Err(ProviderError::CredentialCancelled);
+                        };
+                        remember_password = credentials.remember;
+                        password = credentials.password;
+                        if password.is_empty() {
+                            return Err(ProviderError::CredentialCancelled);
+                        }
                     }
                     Err(error) => return Err(ProviderError::from(error)),
                 }
