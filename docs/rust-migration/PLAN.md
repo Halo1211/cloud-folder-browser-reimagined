@@ -23,8 +23,8 @@ rust/
 - [ ] `net`: HTTP client factory, proxy HTTP/SOCKS, DNS kustom/DoH/DoT, bandwidth limiter, FlareSolverr, debrid
 - [ ] `providers`: kontrak + registry + MEGA/Allsync/publik/portable
 - [ ] `download`: resume, segmented adaptif, antrean per host, prioritas, riwayat, checksum, post-process (ekstrak/PAR2)
-- [ ] `sync`: perbandingan folder (Download/Overwrite/Skip/Rename)
-- [ ] `export`: JDownloader, FogLink
+- [x] `sync`: perbandingan folder (Download/Overwrite/Skip/Rename)
+- [x] `export`: JDownloader, FogLink
 
 ## Fase 3 — Aplikasi Tauri
 - [ ] Scaffold Tauri v2. Buat command tipis yang memanggil `cfb-core`
