@@ -1,4 +1,4 @@
-//! Error type shared by the stub commands.
+//! Error type shared by the Tauri command adapters.
 //!
 //! Tauri commands must return a `Serialize` error value; the shell renders the
 //! message directly, so the error serialises to its display string.
@@ -12,10 +12,8 @@ pub enum AppError {
     Validation(String),
     #[error("not found: {0}")]
     NotFound(String),
-    #[error("mock data is unavailable: {0}")]
-    Mock(String),
-    #[error("shared state is poisoned")]
-    Poisoned,
+    #[error("{0}")]
+    Backend(String),
 }
 
 impl Serialize for AppError {

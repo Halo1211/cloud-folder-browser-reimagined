@@ -133,6 +133,14 @@ export class FileTreeView {
     return { files, bytes };
   }
 
+  checkedFilePaths(): string[] {
+    const paths: string[] = [];
+    walk(this.data, (node) => {
+      if (node.kind === "file" && node.checkState === "checked") paths.push(node.id);
+    });
+    return paths;
+  }
+
   private emitCheckChanged(): void {
     if (!this.options.onCheckChanged) return;
     const totals = this.checkedTotals();

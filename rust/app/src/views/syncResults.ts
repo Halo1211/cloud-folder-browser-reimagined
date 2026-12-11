@@ -147,17 +147,10 @@ export function openSyncResultsDialog(shell: Shell): void {
         el("div", { class: "section-label" }, ["Download route"]),
         routeSelect,
         button("Export JDownloader links", "subtle", () => {
-          const links = queue.map(
-            (job) => `${job.cloudPath}\t${job.savePath}`,
-          );
-          const blob = new Blob([links.join("\n")], { type: "text/plain" });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "jdownloader-links.txt";
-          link.click();
-          URL.revokeObjectURL(url);
-          shell.toast("JDownloader links exported.");
+          void shell.api
+            .exportJDownloader()
+            .then((path) => shell.toast(`JDownloader archive saved: ${path}`))
+            .catch((error: unknown) => shell.toast(errorMessage(error), true));
         }),
         button("Import to cloud storage", "subtle", () => {
           shell.toast("Import to cloud storage is not available in the shell stub yet.");
@@ -298,6 +291,23 @@ export function openSyncResultsDialog(shell: Shell): void {
         table.append(head, tbody);
         gridWrap.replaceChildren(table);
       };
+
+      let stopProgress = (): void => undefined;
+      stopProgress = shell.api.onDownloadProgress((event) => {
+        if (!body.isConnected) {
+          stopProgress();
+          return;
+        }
+        const job = queue.find((item) => item.id === event.jobId);
+        if (!job) return;
+        job.status = event.status;
+        job.bytesDownloaded = event.bytesTransferred;
+        job.totalBytes = event.totalBytes ?? job.totalBytes;
+        job.bytesPerSecond = event.bytesPerSecond;
+        job.etaSeconds = event.etaSeconds ?? 0;
+        job.error = event.error;
+        renderQueue();
+      });
       renderQueue();
     }, { wide: true, className: "sync-results-dialog" });
   })();

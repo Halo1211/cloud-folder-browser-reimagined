@@ -17,11 +17,25 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+cfb-accounts = { path = "../../crates/cfb-accounts", features = ["keyring"] }
+cfb-download = { path = "../../crates/cfb-download" }
+cfb-export = { path = "../../crates/cfb-export" }
+cfb-model = { path = "../../crates/cfb-model" }
+cfb-net = { path = "../../crates/cfb-net" }
+cfb-providers = { path = "../../crates/cfb-providers" }
+chrono = { version = "0.4", features = ["serde"] }
+mega-client = { path = "../../crates/mega-client" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
+webdav-client = { path = "../../crates/webdav-client" }
+yandex-disk = { path = "../../crates/yandex-disk" }
 
 [lints.rust]
 unsafe_code = "forbid"

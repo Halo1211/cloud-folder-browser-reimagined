@@ -2,14 +2,15 @@
 //
 // The UI only ever talks to the `Api` interface. Two implementations exist:
 //
-//  * `TauriApi` — thin wrappers over the `#[tauri::command]` stubs in
+//  * `TauriApi` — thin wrappers over the real `#[tauri::command]` adapters in
 //    src-tauri/src/commands.rs (used inside the desktop app).
 //  * `MockApi` — the same semantics implemented in TypeScript over the
 //    bundled `mock-data.json`, so the shell can be previewed in a plain
 //    browser (`npm run dev`). Validation messages and state rules mirror
-//    src-tauri/src/mock.rs on purpose; keep them in sync.
+//    the browser-only fixture. Keep its shapes aligned with the Api contract.
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import mockJson from "../mock-data.json";
 import type {
@@ -36,7 +37,7 @@ export interface Api {
   deleteShare(id: string): Promise<Share[]>;
   selectShare(id: string): Promise<Snapshot>;
   selectLocalFolder(path: string): Promise<Snapshot>;
-  compareFolders(): Promise<ComparisonRow[]>;
+  compareFolders(selectedPaths?: string[]): Promise<ComparisonRow[]>;
   saveComparison(rows: ComparisonRow[]): Promise<ComparisonRow[]>;
   startTransfers(): Promise<TransferJob[]>;
   listQueue(): Promise<TransferJob[]>;
@@ -45,21 +46,48 @@ export interface Api {
   clearCompletedHistory(): Promise<HistoryEntry[]>;
   retryHistory(ids: string[]): Promise<TransferJob[]>;
   listAccounts(): Promise<Account[]>;
-  saveAccount(account: Account): Promise<Account[]>;
+  saveAccount(account: Account, secret?: string): Promise<Account[]>;
   activateAccount(id: string): Promise<Account[]>;
   removeAccount(id: string): Promise<Account[]>;
   listRoutes(): Promise<RouteOption[]>;
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<Settings>;
   runNetworkTest(): Promise<NetworkTestResult>;
+  onDownloadProgress(handler: (event: DownloadProgress) => void): () => void;
+  exportSettingsBackup(password: string): Promise<number[]>;
+  importSettingsBackup(data: number[], password: string): Promise<Snapshot>;
+  exportJDownloader(): Promise<string>;
+  exportFogLink(serverAddress: string, sourceUrl: string): Promise<string>;
+}
+
+export interface DownloadProgress {
+  jobId: string;
+  status: TransferJob["status"];
+  bytesTransferred: number;
+  totalBytes: number | null;
+  percent: number | null;
+  bytesPerSecond: number;
+  etaSeconds: number | null;
+  error: string;
 }
 
 /** True when running inside the Tauri webview (commands are available). */
 export function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return (
+    typeof window !== "undefined" &&
+    (window.__TAURI__ !== undefined || "__TAURI_INTERNALS__" in window)
+  );
 }
 
 class TauriApi implements Api {
+  private readonly progressHandlers = new Set<(event: DownloadProgress) => void>();
+
+  constructor() {
+    void listen<DownloadProgress>("download-progress", (event) => {
+      for (const handler of this.progressHandlers) handler(event.payload);
+    });
+  }
+
   getSnapshot(): Promise<Snapshot> {
     return invoke<Snapshot>("get_snapshot");
   }
@@ -84,8 +112,8 @@ class TauriApi implements Api {
   selectLocalFolder(path: string): Promise<Snapshot> {
     return invoke<Snapshot>("select_local_folder", { path });
   }
-  compareFolders(): Promise<ComparisonRow[]> {
-    return invoke<ComparisonRow[]>("compare_folders");
+  compareFolders(selectedPaths: string[] = []): Promise<ComparisonRow[]> {
+    return invoke<ComparisonRow[]>("compare_folders", { selectedPaths });
   }
   saveComparison(rows: ComparisonRow[]): Promise<ComparisonRow[]> {
     return invoke<ComparisonRow[]>("save_comparison", { rows });
@@ -111,8 +139,8 @@ class TauriApi implements Api {
   listAccounts(): Promise<Account[]> {
     return invoke<Account[]>("list_accounts");
   }
-  saveAccount(account: Account): Promise<Account[]> {
-    return invoke<Account[]>("save_account", { account });
+  saveAccount(account: Account, secret?: string): Promise<Account[]> {
+    return invoke<Account[]>("save_account", { account, secret: secret ?? null });
   }
   activateAccount(id: string): Promise<Account[]> {
     return invoke<Account[]>("activate_account", { id });
@@ -132,10 +160,26 @@ class TauriApi implements Api {
   runNetworkTest(): Promise<NetworkTestResult> {
     return invoke<NetworkTestResult>("run_network_test");
   }
+  onDownloadProgress(handler: (event: DownloadProgress) => void): () => void {
+    this.progressHandlers.add(handler);
+    return () => this.progressHandlers.delete(handler);
+  }
+  exportSettingsBackup(password: string): Promise<number[]> {
+    return invoke<number[]>("export_settings_backup", { password });
+  }
+  importSettingsBackup(data: number[], password: string): Promise<Snapshot> {
+    return invoke<Snapshot>("import_settings_backup", { data, password });
+  }
+  exportJDownloader(): Promise<string> {
+    return invoke<string>("export_jdownloader");
+  }
+  exportFogLink(serverAddress: string, sourceUrl: string): Promise<string> {
+    return invoke<string>("export_foglink", { serverAddress, sourceUrl });
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Mock implementation (browser preview). Rules mirror src-tauri/src/mock.rs.
+// Mock implementation (browser preview).
 // ---------------------------------------------------------------------------
 
 const PROVIDER_NAMES: Record<AccountProvider, string> = {
@@ -259,7 +303,7 @@ class MockApi implements Api {
     return this.snapshot();
   }
 
-  async compareFolders(): Promise<ComparisonRow[]> {
+  async compareFolders(_selectedPaths: string[] = []): Promise<ComparisonRow[]> {
     return clone(this.data.comparison);
   }
 
@@ -383,7 +427,7 @@ class MockApi implements Api {
     }
   }
 
-  async saveAccount(account: Account): Promise<Account[]> {
+  async saveAccount(account: Account, _secret?: string): Promise<Account[]> {
     if (account.displayName.trim() === "") {
       throw new Error("invalid input: Enter an account name.");
     }
@@ -453,6 +497,23 @@ class MockApi implements Api {
     result.ok = true;
     result.message = `DNS and HTTPS reachable via ${dnsTransportLabel(this.data.settings.dnsTransport)} (${dnsProviderLabel(this.data.settings.dnsProvider)})`;
     return result;
+  }
+
+  onDownloadProgress(_handler: (event: DownloadProgress) => void): () => void {
+    return () => undefined;
+  }
+  async exportSettingsBackup(_password: string): Promise<number[]> {
+    throw new Error("Encrypted backups are only available in the desktop app.");
+  }
+  async importSettingsBackup(_data: number[], _password: string): Promise<Snapshot> {
+    throw new Error("Encrypted backups are only available in the desktop app.");
+  }
+  async exportJDownloader(): Promise<string> {
+    return "jdownloader-links.txt (browser preview)";
+  }
+  async exportFogLink(serverAddress: string, sourceUrl: string): Promise<string> {
+    const base = serverAddress.endsWith("/") ? serverAddress : `${serverAddress}/`;
+    return `${base}MegaPrivater/encode?url=${encodeURIComponent(sourceUrl)}`;
   }
 }
 

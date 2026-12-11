@@ -11,6 +11,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Pause, resume, or cancel one queued transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
 /// Which palette the shell requests. Mirrors `AppThemeMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
@@ -302,7 +311,7 @@ impl Settings {
 }
 
 /// Result of the "Run test" button on the DNS and proxy tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkTestResult {
     pub ok: bool,

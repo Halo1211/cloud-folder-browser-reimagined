@@ -1,147 +1,214 @@
-//! Thin `#[tauri::command]` wrappers around [`crate::mock::AppState`].
-//!
-//! Each command maps 1:1 to a method the future `cfb-core` adapter will provide,
-//! so wiring the real backend later only means swapping the state type.
+//! Thin Tauri command wrappers around the service-crate adapter.
 
-use tauri::State;
+use std::sync::Arc;
 
-use crate::error::AppError;
-use crate::mock::{AppState, TransferAction};
-use crate::model::{
-    Account, ComparisonRow, HistoryEntry, NetworkTestResult, RouteOption, Settings, Share,
-    Snapshot, ThemeMode, TransferJob,
+use tauri::{AppHandle, State};
+
+use crate::{
+    backend::AppState,
+    error::AppError,
+    model::{
+        Account, ComparisonRow, HistoryEntry, NetworkTestResult, RouteOption, Settings, Share,
+        Snapshot, ThemeMode, TransferAction, TransferJob,
+    },
 };
 
-/// First-frame view model for the main window.
 #[tauri::command]
-pub fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, AppError> {
-    state.snapshot()
+pub async fn get_snapshot(state: State<'_, Arc<AppState>>) -> Result<Snapshot, AppError> {
+    state.snapshot().await
 }
 
 #[tauri::command]
-pub fn get_theme_mode(state: State<'_, AppState>) -> Result<ThemeMode, AppError> {
-    state.theme_mode()
+pub async fn get_theme_mode(state: State<'_, Arc<AppState>>) -> Result<ThemeMode, AppError> {
+    Ok(state.theme_mode().await)
 }
 
 #[tauri::command]
-pub fn set_theme_mode(state: State<'_, AppState>, mode: ThemeMode) -> Result<ThemeMode, AppError> {
-    state.set_theme_mode(mode)
+pub async fn set_theme_mode(
+    state: State<'_, Arc<AppState>>,
+    mode: ThemeMode,
+) -> Result<ThemeMode, AppError> {
+    Ok(state.set_theme_mode(mode).await)
 }
 
 #[tauri::command]
-pub fn list_shares(state: State<'_, AppState>) -> Result<Vec<Share>, AppError> {
-    state.shares()
+pub async fn list_shares(state: State<'_, Arc<AppState>>) -> Result<Vec<Share>, AppError> {
+    Ok(state.shares().await)
 }
 
 #[tauri::command]
-pub fn save_share(state: State<'_, AppState>, share: Share) -> Result<Vec<Share>, AppError> {
-    state.save_share(share)
+pub async fn save_share(
+    state: State<'_, Arc<AppState>>,
+    share: Share,
+) -> Result<Vec<Share>, AppError> {
+    state.save_share(share).await
 }
 
 #[tauri::command]
-pub fn delete_share(state: State<'_, AppState>, id: String) -> Result<Vec<Share>, AppError> {
-    state.delete_share(&id)
+pub async fn delete_share(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Vec<Share>, AppError> {
+    state.delete_share(&id).await
 }
 
 #[tauri::command]
-pub fn select_share(state: State<'_, AppState>, id: String) -> Result<Snapshot, AppError> {
-    state.select_share(&id)
+pub async fn select_share(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Snapshot, AppError> {
+    state.select_share(&id).await
 }
 
 #[tauri::command]
-pub fn select_local_folder(state: State<'_, AppState>, path: String) -> Result<Snapshot, AppError> {
-    state.select_local_folder(&path)
+pub async fn select_local_folder(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<Snapshot, AppError> {
+    state.select_local_folder(&path).await
 }
 
 #[tauri::command]
-pub fn compare_folders(state: State<'_, AppState>) -> Result<Vec<ComparisonRow>, AppError> {
-    state.compare_folders()
+pub async fn compare_folders(
+    state: State<'_, Arc<AppState>>,
+    selected_paths: Vec<String>,
+) -> Result<Vec<ComparisonRow>, AppError> {
+    state.compare_folders(&selected_paths).await
 }
 
 #[tauri::command]
-pub fn save_comparison(
-    state: State<'_, AppState>,
+pub async fn save_comparison(
+    state: State<'_, Arc<AppState>>,
     rows: Vec<ComparisonRow>,
 ) -> Result<Vec<ComparisonRow>, AppError> {
-    state.save_comparison(rows)
+    state.save_comparison(rows).await
 }
 
 #[tauri::command]
-pub fn start_transfers(state: State<'_, AppState>) -> Result<Vec<TransferJob>, AppError> {
-    state.start_transfers()
+pub async fn start_transfers(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<Vec<TransferJob>, AppError> {
+    state.inner().start_transfers(app).await
 }
 
 #[tauri::command]
-pub fn list_queue(state: State<'_, AppState>) -> Result<Vec<TransferJob>, AppError> {
-    state.queue()
+pub async fn list_queue(state: State<'_, Arc<AppState>>) -> Result<Vec<TransferJob>, AppError> {
+    Ok(state.queue().await)
 }
 
 #[tauri::command]
-pub fn control_transfer(
-    state: State<'_, AppState>,
+pub async fn control_transfer(
+    state: State<'_, Arc<AppState>>,
     id: String,
     action: TransferAction,
 ) -> Result<Vec<TransferJob>, AppError> {
-    state.control_transfer(&id, action)
+    state.control_transfer(&id, action).await
 }
 
 #[tauri::command]
-pub fn list_history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, AppError> {
-    state.history()
+pub async fn list_history(state: State<'_, Arc<AppState>>) -> Result<Vec<HistoryEntry>, AppError> {
+    state.history_entries().await
 }
 
 #[tauri::command]
-pub fn clear_completed_history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, AppError> {
-    state.clear_completed_history()
+pub async fn clear_completed_history(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<HistoryEntry>, AppError> {
+    state.clear_completed_history().await
 }
 
 #[tauri::command]
-pub fn retry_history(
-    state: State<'_, AppState>,
+pub async fn retry_history(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
     ids: Vec<String>,
 ) -> Result<Vec<TransferJob>, AppError> {
-    state.retry_history(&ids)
+    state.inner().retry_history(&ids, app).await
 }
 
 #[tauri::command]
-pub fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, AppError> {
+pub fn list_accounts(state: State<'_, Arc<AppState>>) -> Result<Vec<Account>, AppError> {
     state.accounts()
 }
 
 #[tauri::command]
 pub fn save_account(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     account: Account,
+    secret: Option<String>,
 ) -> Result<Vec<Account>, AppError> {
-    state.save_account(account)
+    state.save_account(account, secret)
 }
 
 #[tauri::command]
-pub fn activate_account(state: State<'_, AppState>, id: String) -> Result<Vec<Account>, AppError> {
+pub fn activate_account(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Vec<Account>, AppError> {
     state.activate_account(&id)
 }
 
 #[tauri::command]
-pub fn remove_account(state: State<'_, AppState>, id: String) -> Result<Vec<Account>, AppError> {
+pub fn remove_account(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Vec<Account>, AppError> {
     state.remove_account(&id)
 }
 
 #[tauri::command]
-pub fn list_routes(state: State<'_, AppState>) -> Result<Vec<RouteOption>, AppError> {
+pub fn list_routes(state: State<'_, Arc<AppState>>) -> Result<Vec<RouteOption>, AppError> {
     state.routes()
 }
 
 #[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, AppError> {
-    state.settings()
+pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, AppError> {
+    Ok(state.get_settings().await)
 }
 
 #[tauri::command]
-pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, AppError> {
-    state.save_settings(settings)
+pub async fn save_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: Settings,
+) -> Result<Settings, AppError> {
+    state.save_settings(settings).await
 }
 
 #[tauri::command]
-pub fn run_network_test(state: State<'_, AppState>) -> Result<NetworkTestResult, AppError> {
-    state.run_network_test()
+pub async fn run_network_test(
+    state: State<'_, Arc<AppState>>,
+) -> Result<NetworkTestResult, AppError> {
+    state.run_network_test().await
+}
+
+#[tauri::command]
+pub async fn export_settings_backup(
+    state: State<'_, Arc<AppState>>,
+    password: String,
+) -> Result<Vec<u8>, AppError> {
+    state.export_settings_backup(&password).await
+}
+
+#[tauri::command]
+pub async fn import_settings_backup(
+    state: State<'_, Arc<AppState>>,
+    data: Vec<u8>,
+    password: String,
+) -> Result<Snapshot, AppError> {
+    state.import_settings_backup(&data, &password).await
+}
+
+#[tauri::command]
+pub async fn export_jdownloader(state: State<'_, Arc<AppState>>) -> Result<String, AppError> {
+    state.export_jdownloader().await
+}
+
+#[tauri::command]
+pub async fn export_foglink(
+    state: State<'_, Arc<AppState>>,
+    server_address: String,
+    source_url: String,
+) -> Result<String, AppError> {
+    state.export_foglink(&server_address, &source_url).await
 }

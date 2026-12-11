@@ -234,6 +234,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         const next = await shell.api.selectShare(shareSelect.value);
         shell.setSnapshot(next);
         fillShares();
+        refreshTrees();
         shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`);
       } catch (error) {
         shell.toast(errorMessage(error), true);
@@ -565,7 +566,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         shell.setBusy(true, "Preparing comparison…");
         shell.setCompareStatus("Preparing comparison.", 0);
         try {
-          const rows = await shell.api.compareFolders();
+          const rows = await shell.api.compareFolders(cloudTree.checkedFilePaths());
           shell.setSnapshot({ ...shell.snapshot, comparison: rows });
           shell.setBusy(false);
           if (rows.length === 0) {

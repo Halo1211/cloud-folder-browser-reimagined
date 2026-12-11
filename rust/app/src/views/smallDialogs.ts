@@ -24,9 +24,16 @@ export function openFogLinkDialog(shell: Shell): void {
       el("div", { class: "dialog-footer" }, [
         el("span", { class: "spacer" }),
         button("encrypt", "subtle", () => {
-          result.textContent = urlInput.value.trim() === ""
-            ? "Enter a URL to encrypt."
-            : "Encryption is handled by the FogLink server (stub).";
+          void shell.api
+            .exportFogLink(serverInput.value.trim(), urlInput.value.trim())
+            .then((url) => {
+              result.textContent = urlInput.value.trim() === ""
+                ? "Enter a URL to encrypt."
+                : `Encrypted FogLink URL: ${url}`;
+            })
+            .catch((error: unknown) => {
+              result.textContent = error instanceof Error ? error.message : String(error);
+            });
         }),
         button("save", "primary", () => {
           shell.toast(`FogLink server saved: ${serverInput.value}`);

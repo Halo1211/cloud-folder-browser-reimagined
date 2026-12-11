@@ -27,9 +27,9 @@ rust/
 - [x] `export`: JDownloader, FogLink
 
 ## Fase 3 — Aplikasi Tauri
-- [ ] Scaffold Tauri v2. Buat command tipis yang memanggil `cfb-core`
+- [x] Scaffold Tauri v2. Buat command tipis yang memanggil `cfb-core`
 - [ ] Tampilan: tree folder remote, daftar perbandingan, antrean dan riwayat download, akun, pengaturan jaringan, tema
-- [ ] Event progres download ke frontend
+- [x] Event progres download ke frontend
 
 ## Fase 4 — Rilis
 - [ ] Paritas fitur sesuai README, uji manual, bundel installer Windows, SHA256SUMS

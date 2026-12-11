@@ -1,37 +1,32 @@
 //! Tauri v2 shell for Cloud Folder Browser Reimagined.
 //!
 //! The UI is a plain HTML/CSS/TypeScript application that replicates the
-//! WinForms layout. `cfb-core` is not ready yet, so the commands in
-//! [`commands`] answer from the bundled mock dataset in [`mock`].
+//! WinForms layout. Commands adapt the Rust service crates to its view models.
 
+pub mod backend;
 pub mod commands;
 pub mod error;
-pub mod mock;
 pub mod model;
 
 #[cfg(test)]
-#[path = "tests.rs"]
-mod tests_file;
+#[path = "backend_tests.rs"]
+mod backend_tests;
 
-use mock::AppState;
+use std::sync::Arc;
 
 /// Build and run the desktop application.
-///
-/// The mock state is loaded before the window is created. A load failure is
-/// reported on stderr instead of panicking, because the shell must stay usable
-/// (and testable) without the bundled dataset.
 pub fn run() {
-    let state = match AppState::load() {
+    let state = match backend::AppState::open_default() {
         Ok(state) => state,
         Err(error) => {
-            eprintln!("Unable to load the bundled mock dataset: {error}");
+            eprintln!("Unable to initialize the application backend: {error}");
             return;
         }
     };
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(state)
+        .manage(Arc::new(state))
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::get_theme_mode,
@@ -57,6 +52,10 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::run_network_test,
+            commands::export_settings_backup,
+            commands::import_settings_backup,
+            commands::export_jdownloader,
+            commands::export_foglink,
         ])
         .run(tauri::generate_context!());
 

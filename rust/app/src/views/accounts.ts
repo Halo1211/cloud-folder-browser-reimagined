@@ -1,12 +1,10 @@
 // AccountManagerForm ("Cloud accounts") + CloudAccountEditorForm
-// (Add/Edit cloud account). Secrets stay in the editor input only — the
-// stub Account model has no credential field, mirroring the encrypted
-// store which the real backend will own.
+// (Add/Edit cloud account). Secrets stay in the editor input and are sent
+// separately from the account view model to the encrypted account store.
 
 import { PROVIDER_NAMES } from "../api";
 import { errorMessage, type Shell } from "../context";
 import { button, el, openDialog, selectInput, textInput } from "../dom";
-import { newId } from "../format";
 import type { Account, AccountProvider } from "../types";
 
 const PROVIDERS: AccountProvider[] = [
@@ -161,7 +159,7 @@ function openAccountEditor(
           void (async () => {
             try {
               const account: Account = {
-                id: existing?.id ?? newId("acct"),
+                id: existing?.id ?? crypto.randomUUID(),
                 provider,
                 providerName: PROVIDER_NAMES[provider],
                 displayName,
@@ -169,7 +167,7 @@ function openAccountEditor(
                 serverUrl: serverInput.value.trim(),
                 isActive: existing?.isActive ?? true,
               };
-              await shell.api.saveAccount(account);
+              await shell.api.saveAccount(account, secretInput.value);
               close();
               onSaved(account.id);
               shell.toast(`Connected to ${account.providerName}.`);
