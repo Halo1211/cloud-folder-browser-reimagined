@@ -148,12 +148,12 @@ pub fn list_accounts(state: State<'_, Arc<AppState>>) -> Result<Vec<Account>, Ap
 }
 
 #[tauri::command]
-pub fn save_account(
+pub async fn save_account(
     state: State<'_, Arc<AppState>>,
     account: Account,
     secret: Option<String>,
 ) -> Result<Vec<Account>, AppError> {
-    state.save_account(account, secret)
+    state.save_account(account, secret).await
 }
 
 #[tauri::command]

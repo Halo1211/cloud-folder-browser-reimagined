@@ -96,6 +96,224 @@ async fn shares_are_saved_reloaded_and_last_share_cannot_be_deleted()
 }
 
 #[tokio::test]
+async fn changing_the_active_share_clears_loaded_remote_and_comparison_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("share-invalidation")?;
+    let state = AppState::for_test(&directory)?;
+    let mut folder = CloudFolder::new("old", min_datetime(), min_datetime(), 0);
+    folder.path = "/".into();
+    let mut file = CloudFile::new("old.txt", min_datetime(), min_datetime(), 1);
+    file.path = "/old.txt".into();
+    folder.files.push(file);
+    state.set_remote_folder_for_test(folder).await;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    state.select_local_folder(local.to_string_lossy().as_ref()).await?;
+    state.compare_folders(&["/old.txt".into()]).await?;
+    state.save_share(Share {
+        id: "new-share".into(),
+        name: "New share".into(),
+        provider: "MEGA".into(),
+        key: "https://mega.nz/folder/new#key".into(),
+        created_utc: "2026-01-01T00:00:00Z".into(),
+    }).await?;
+
+    let snapshot = state.snapshot().await?;
+    assert!(snapshot.cloud_tree.is_empty());
+    assert!(snapshot.comparison.is_empty());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn importing_backup_clears_the_previous_remote_folder_and_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source_directory = temporary_directory("backup-share-source")?;
+    let source = AppState::for_test(&source_directory)?;
+    source.save_share(Share {
+        id: "imported-share".into(),
+        name: "Imported".into(),
+        provider: "MEGA".into(),
+        key: "https://mega.nz/folder/imported#key".into(),
+        created_utc: "2026-01-01T00:00:00Z".into(),
+    }).await?;
+    let backup = source.export_settings_backup("backup-password").await?;
+
+    let target_directory = temporary_directory("backup-share-target")?;
+    let target = AppState::for_test(&target_directory)?;
+    let mut remote = CloudFolder::new("previous", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("old.txt", min_datetime(), min_datetime(), 1);
+    file.path = "/old.txt".into();
+    remote.files.push(file);
+    target.set_remote_folder_for_test(remote).await;
+    let local = target_directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    target.select_local_folder(local.to_string_lossy().as_ref()).await?;
+    target.compare_folders(&["/old.txt".into()]).await?;
+
+    let snapshot = target.import_settings_backup(&backup, "backup-password").await?;
+
+    assert!(snapshot.cloud_tree.is_empty());
+    assert!(snapshot.comparison.is_empty());
+    assert_eq!(snapshot.active_share_id, "imported-share");
+    std::fs::remove_dir_all(source_directory)?;
+    std::fs::remove_dir_all(target_directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_account_provider_requires_a_replacement_secret() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("account-provider-change")?;
+    let state = AppState::for_test(&directory)?;
+    let account = Account {
+        id: "00000000-0000-4000-8000-000000000003".into(),
+        provider: AccountProvider::Mega,
+        provider_name: "MEGA".into(),
+        display_name: "Account".into(),
+        user_name: "user@example.test".into(),
+        server_url: String::new(),
+        is_active: false,
+    };
+    state.save_account(account.clone(), Some("mega-secret".into())).await?;
+    let changed_provider = Account { provider: AccountProvider::YandexDisk, provider_name: "Yandex".into(), ..account };
+
+    let result = state
+        .save_account(changed_provider, Some("  ".into()))
+        .await;
+
+    assert!(result.is_err_and(|error| error.to_string().contains("Enter a new credential")));
+    let saved = state.accounts()?;
+    assert_eq!(saved[0].provider, AccountProvider::Mega);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_comparison_selection_preserves_the_existing_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("empty-comparison")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("report.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/report.bin".into();
+    remote.files.push(file);
+    state.set_remote_folder_for_test(remote).await;
+    state.select_local_folder(local.to_string_lossy().as_ref()).await?;
+    state.compare_folders(&["/report.bin".into()]).await?;
+
+    let result = state.compare_folders(&[]).await?;
+
+    assert!(result.is_empty());
+    assert_eq!(state.snapshot().await?.comparison.len(), 1);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_comparison_preview_cannot_replace_a_newer_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("stale-comparison")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("report.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/report.bin".into();
+    remote.files.push(file);
+    state.set_remote_folder_for_test(remote).await;
+    state.select_local_folder(local.to_string_lossy().as_ref()).await?;
+    let stale = state.compare_folders(&["/report.bin".into()]).await?;
+    state.compare_folders(&["/report.bin".into()]).await?;
+
+    let result = state.save_comparison(stale).await;
+
+    assert!(result.is_err_and(|error| error.to_string().contains("preview is stale")));
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_account_without_credentials_is_not_saved()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("account-validation")?;
+    let state = AppState::for_test(&directory)?;
+    let account = Account {
+        id: "00000000-0000-4000-8000-000000000004".into(),
+        provider: AccountProvider::Mega,
+        provider_name: "MEGA".into(),
+        display_name: "Missing credential".into(),
+        user_name: "user@example.test".into(),
+        server_url: String::new(),
+        is_active: true,
+    };
+
+    let result = state.save_account(account, None).await;
+
+    assert!(result.is_err_and(|error| error.to_string().contains("valid account credential")));
+    assert!(state.accounts()?.is_empty());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_webdav_credentials_are_rejected_before_activation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut request = [0; 2048];
+        let _ = stream.read(&mut request)?;
+        stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    });
+    let directory = temporary_directory("invalid-webdav-credentials")?;
+    let state = AppState::for_test(&directory)?;
+    let account = Account {
+        id: "00000000-0000-4000-8000-000000000005".into(),
+        provider: AccountProvider::WebDav,
+        provider_name: "WebDAV".into(),
+        display_name: "Rejected account".into(),
+        user_name: "user".into(),
+        server_url: format!("http://{address}/dav/"),
+        is_active: true,
+    };
+
+    let result = state
+        .save_account(account, Some("invalid-secret".into()))
+        .await;
+
+    server
+        .join()
+        .map_err(|_| std::io::Error::other("test WebDAV server panicked"))??;
+    assert!(result.is_err_and(|error| error.to_string().contains("rejected the account credentials")));
+    assert!(state.accounts()?.is_empty());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn comparison_work_runs_on_the_blocking_thread_pool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let caller = std::thread::current().id();
+    let worker = crate::backend::spawn_blocking_result(|| Ok::<_, std::io::Error>(std::thread::current().id())).await?;
+    assert_ne!(caller, worker);
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_work_runs_on_the_blocking_thread_pool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let caller = std::thread::current().id();
+    let worker = crate::backend::spawn_blocking_result(|| Ok::<_, std::io::Error>(std::thread::current().id())).await?;
+    assert_ne!(caller, worker);
+    Ok(())
+}
+
+#[tokio::test]
 async fn editing_account_without_secret_keeps_encrypted_saved_secret()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = temporary_directory("accounts")?;
@@ -110,10 +328,11 @@ async fn editing_account_without_secret_keeps_encrypted_saved_secret()
         is_active: true,
     };
 
-    state.save_account(account.clone(), Some("private-token".into()))?;
-    let mut edited = account;
+    let inactive_account = Account { is_active: false, ..account.clone() };
+    state.save_account(inactive_account.clone(), Some("private-token".into())).await?;
+    let mut edited = inactive_account;
     edited.display_name = "Renamed account".into();
-    state.save_account(edited, None)?;
+    state.save_account(edited, None).await?;
 
     let persisted = std::fs::read_to_string(directory.join("accounts.json"))?;
     assert!(!persisted.contains("private-token"));
@@ -305,10 +524,10 @@ async fn failed_third_backup_rename_restores_all_files_without_secret_side_effec
             display_name: "Imported account".into(),
             user_name: "imported@example.test".into(),
             server_url: String::new(),
-            is_active: true,
+            is_active: false,
         },
         Some("imported-account-secret".into()),
-    )?;
+    ).await?;
     let backup = source.export_settings_backup("backup-password").await?;
 
     let target_directory = temporary_directory("backup-transaction-target")?;

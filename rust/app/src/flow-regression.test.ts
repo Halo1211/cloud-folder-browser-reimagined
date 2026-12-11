@@ -16,4 +16,12 @@ describe("transfer and connection flows", () => {
     expect(connect).toMatch(/shareLoadRequests\.begin\(\)/);
     expect(connect).toMatch(/connectButton\.disabled = true/);
   });
+
+  it("Compare ignores empty selections and disables duplicate requests", async () => {
+    const source = await readFile(new URL("./views/mainWindow.ts", import.meta.url), "utf8");
+    expect(source).toMatch(/selectedPaths\.length === 0/);
+    expect(source).toMatch(/setCompareStatus\("No files selected"/);
+    expect(source).toMatch(/compareButton\.disabled = true/);
+    expect(source).toMatch(/comparisonRequests\.isCurrent\(generation\)/);
+  });
 });

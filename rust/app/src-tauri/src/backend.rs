@@ -107,6 +107,7 @@ pub struct AppState {
     providers: CloudProviderRegistry,
     global_limits: std::sync::RwLock<Arc<GlobalLimits>>,
     share_load_cancellation: Mutex<CancellationToken>,
+    comparison_requests: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,6 +200,7 @@ impl AppState {
             providers,
             global_limits: std::sync::RwLock::new(global_limits),
             share_load_cancellation: Mutex::new(CancellationToken::new()),
+            comparison_requests: AtomicU64::new(0),
         })
     }
 
@@ -311,6 +313,12 @@ impl AppState {
         if share.id.trim().is_empty() {
             return Err(AppError::Validation("The share needs an id.".into()));
         }
+        {
+            let mut active = self.share_load_cancellation.lock().await;
+            active.cancel();
+            let next = CancellationToken::new();
+            *active = next.clone();
+        }
         let mut state = self.backend.lock().await;
         match state
             .shares
@@ -324,11 +332,16 @@ impl AppState {
                 state.shares.shares.push(share);
             }
         }
+        state.remote_folder = None;
+        state.mega_nodes.clear();
+        state.comparison.clear();
+        state.plan.clear();
         write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         Ok(state.shares.shares.clone())
     }
 
     pub async fn delete_share(&self, id: &str) -> Result<Vec<Share>, AppError> {
+        self.share_load_cancellation.lock().await.cancel();
         let mut state = self.backend.lock().await;
         if state.shares.shares.len() <= 1 {
             return Err(AppError::Validation(
@@ -385,10 +398,23 @@ impl AppState {
             .load_async(&share.key, &context, None, &cancellation)
             .await
             .map_err(backend_error)?;
+        if cancellation.is_cancelled() {
+            return Err(AppError::Validation("Share loading was superseded.".into()));
+        }
         let mut folder = loaded.folder;
         let mega_nodes = loaded.mega_nodes;
         folder.calculate_folder_size();
         let mut state = self.backend.lock().await;
+        let current_share = state
+            .shares
+            .shares
+            .iter()
+            .find(|current| current.id == share.id);
+        if current_share.is_none_or(|current| {
+            current.key != share.key || current.provider != share.provider
+        }) {
+            return Err(AppError::Validation("Share loading was superseded.".into()));
+        }
         state.shares.active_share_id = share.id;
         state.remote_folder = Some(folder);
         state.mega_nodes = mega_nodes;
@@ -419,11 +445,9 @@ impl AppState {
         selected_paths: &[String],
     ) -> Result<Vec<ComparisonRow>, AppError> {
         if selected_paths.is_empty() {
-            let mut state = self.backend.lock().await;
-            state.comparison.clear();
-            state.plan.clear();
             return Ok(Vec::new());
         }
+        let request_id = self.comparison_requests.fetch_add(1, Ordering::Relaxed) + 1;
         let (remote, local_path, settings) = {
             let state = self.backend.lock().await;
             (
@@ -437,33 +461,46 @@ impl AppState {
                 state.settings.clone(),
             )
         };
-        let selected: std::collections::HashSet<&str> =
-            selected_paths.iter().map(String::as_str).collect();
-        let selected_folder = CloudFolder {
-            files: remote
-                .get_flat_files_list()
-                .into_iter()
-                .filter(|file| selected.contains(file.path.as_str()))
-                .collect(),
-            ..CloudFolder::default()
-        };
-        let mut progress = |_progress: SyncPlanProgress| {};
-        let checksum_store = ChecksumManifestStore::new(self.data_directory.join("checksums.json"));
-        let plan = build_sync_plan(
-            &[],
-            &[selected_folder],
-            &local_path,
-            true,
-            settings.verify_sha256,
-            SyncPlanBuilder {
-                checksum_store: settings.verify_sha256.then_some(&checksum_store),
-                progress: Some(&mut progress),
-                cancelled: None,
-            },
-        )
-        .map_err(backend_error)?;
-        let rows: Vec<ComparisonRow> = plan.iter().map(comparison_row).collect();
+        let selected_paths = selected_paths.to_vec();
+        let checksums_path = self.data_directory.join("checksums.json");
+        let plan = spawn_blocking_result(move || {
+            let selected: std::collections::HashSet<&str> =
+                selected_paths.iter().map(String::as_str).collect();
+            let selected_folder = CloudFolder {
+                files: remote
+                    .get_flat_files_list()
+                    .into_iter()
+                    .filter(|file| selected.contains(file.path.as_str()))
+                    .collect(),
+                ..CloudFolder::default()
+            };
+            let mut progress = |_progress: SyncPlanProgress| {};
+            let checksum_store = ChecksumManifestStore::new(checksums_path);
+            build_sync_plan(
+                &[],
+                &[selected_folder],
+                &local_path,
+                true,
+                settings.verify_sha256,
+                SyncPlanBuilder {
+                    checksum_store: settings.verify_sha256.then_some(&checksum_store),
+                    progress: Some(&mut progress),
+                    cancelled: None,
+                },
+            )
+        })
+        .await?;
+        if self.comparison_requests.load(Ordering::Relaxed) != request_id {
+            return Err(AppError::Validation("Comparison was superseded by a newer request.".into()));
+        }
+        let mut rows: Vec<ComparisonRow> = plan.iter().map(comparison_row).collect();
+        for row in &mut rows {
+            row.id = format!("{request_id}:{}", row.id);
+        }
         let mut state = self.backend.lock().await;
+        if self.comparison_requests.load(Ordering::Relaxed) != request_id {
+            return Err(AppError::Validation("Comparison was superseded by a newer request.".into()));
+        }
         state.comparison.clone_from(&rows);
         state.plan = plan;
         Ok(rows)
@@ -477,6 +514,17 @@ impl AppState {
             return Err(AppError::Validation("The comparison plan is empty.".into()));
         }
         let mut state = self.backend.lock().await;
+        if rows.iter().any(|row| {
+            state
+                .comparison
+                .iter()
+                .find(|current| current.cloud_path == row.cloud_path)
+                .is_none_or(|current| current.id != row.id)
+        }) {
+            return Err(AppError::Validation(
+                "This comparison preview is stale. Run Compare folders again.".into(),
+            ));
+        }
         for row in &rows {
             let item = state
                 .plan
@@ -769,7 +817,7 @@ impl AppState {
         Ok(routes)
     }
 
-    pub fn save_account(
+    pub async fn save_account(
         &self,
         account: Account,
         secret: Option<String>,
@@ -798,6 +846,15 @@ impl AppState {
             updated_utc: chrono::Utc::now(),
             legacy_dpapi_secret: false,
         });
+        if profile.provider != provider
+            && secret
+                .as_ref()
+                .is_none_or(|secret| secret.trim().is_empty())
+        {
+            return Err(AppError::Validation(
+                "Enter a new credential when changing the account provider.".into(),
+            ));
+        }
         profile.provider = provider;
         profile.display_name = account.display_name;
         profile.user_name = account.user_name;
@@ -806,10 +863,85 @@ impl AppState {
         if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
             profile.secret = secret;
         }
+        if account.is_active {
+            self.validate_account_credentials(&profile).await?;
+        }
         self.accounts
             .upsert(&mut profile, account.is_active)
             .map_err(backend_error)?;
         self.accounts()
+    }
+
+    async fn validate_account_credentials(
+        &self,
+        profile: &CloudAccountProfile,
+    ) -> Result<(), AppError> {
+        if profile.secret.trim().is_empty() {
+            return Err(AppError::Validation("Enter a valid account credential.".into()));
+        }
+        match profile.provider {
+            CloudAccountProvider::MEGA => {
+                let user_name = profile.user_name.clone();
+                let password = profile.secret.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut client = mega_client::MegaClient::new(
+                        mega_client::ReqwestTransport::default(),
+                    );
+                    client.login_with_password(&user_name, &password)
+                })
+                .await
+                .map_err(backend_error)?
+                .map_err(backend_error)?;
+            }
+            CloudAccountProvider::YANDEX_DISK => {
+                let settings = self.get_settings().await;
+                let client = self.configured_http_client(&settings).await?;
+                let client = yandex_disk::RestClient::with_http_client(
+                    client,
+                    Some(profile.secret.clone()),
+                    "https://cloud-api.yandex.net/",
+                )
+                .map_err(backend_error)?;
+                client.get_disk(None).await.map_err(backend_error)?;
+            }
+            CloudAccountProvider::WEB_DAV => {
+                let settings = self.get_settings().await;
+                let client = self.configured_http_client(&settings).await?;
+                let request = client
+                    .request(reqwest::Method::from_bytes(b"PROPFIND").map_err(backend_error)?, &profile.server_url)
+                    .basic_auth(&profile.user_name, Some(&profile.secret))
+                    .header("Depth", "0")
+                    .send()
+                    .await
+                    .map_err(backend_error)?;
+                if !(request.status().is_success() || request.status().as_u16() == 207) {
+                    return Err(AppError::Validation("WebDAV rejected the account credentials.".into()));
+                }
+            }
+            CloudAccountProvider::DROPBOX | CloudAccountProvider::GOOGLE_DRIVE => {
+                let settings = self.get_settings().await;
+                let client = self.configured_http_client(&settings).await?;
+                let request = match profile.provider {
+                    CloudAccountProvider::DROPBOX => client
+                        .post("https://api.dropboxapi.com/2/users/get_current_account"),
+                    _ => client.get("https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)"),
+                }
+                .bearer_auth(&profile.secret)
+                .send()
+                .await
+                .map_err(backend_error)?;
+                if !request.status().is_success() {
+                    return Err(AppError::Validation("The provider rejected the account credential.".into()));
+                }
+            }
+            _ => {
+                self.providers
+                    .validate_account(profile, &CancellationToken::new())
+                    .await
+                    .map_err(backend_error)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn activate_account(&self, id: &str) -> Result<Vec<Account>, AppError> {
@@ -1414,42 +1546,49 @@ impl AppState {
         ];
         commit_import_files_with(&files, rename)?;
 
+        let mut active_load = self.share_load_cancellation.lock().await;
+        active_load.cancel();
+        *active_load = CancellationToken::new();
         let mut state = self.backend.lock().await;
         state.settings = settings;
         state.theme_mode = state.settings.theme_mode;
         state.provider_proxy_rules = stored_rules;
         state.shares = shares;
+        state.remote_folder = None;
+        state.mega_nodes.clear();
+        state.comparison.clear();
+        state.plan.clear();
         if let Ok(mut limits) = self.global_limits.write() {
             *limits = Arc::new(global_limits_from_settings(&state.settings));
         }
         drop(state);
+        drop(active_load);
         self.snapshot().await
     }
 
     pub async fn export_jdownloader(&self) -> Result<String, AppError> {
-        let state = self.backend.lock().await;
-        if state.remote_folder.is_none() {
-            return Err(AppError::Validation(
-                "Connect to a cloud share first.".into(),
-            ));
-        }
-        let files: Vec<CloudFile> = state
-            .plan
-            .iter()
-            .filter(|item| item.action != SyncPlanAction::Skip)
-            .map(|item| item.file.clone())
-            .collect();
-        let folder_name = state
-            .remote_folder
-            .as_ref()
-            .map_or_else(String::new, |folder| folder.name.clone());
-        let path = create_archive(
-            &files,
-            &folder_name,
-            &self.data_directory,
-            create_jd_export_link,
-        )
-        .map_err(backend_error)?;
+        let (files, folder_name) = {
+            let state = self.backend.lock().await;
+            if state.remote_folder.is_none() {
+                return Err(AppError::Validation(
+                    "Connect to a cloud share first.".into(),
+                ));
+            }
+            let files: Vec<CloudFile> = state
+                .plan
+                .iter()
+                .filter(|item| item.action != SyncPlanAction::Skip)
+                .map(|item| item.file.clone())
+                .collect();
+            let folder_name = state.remote_folder.as_ref()
+                .map_or_else(String::new, |folder| folder.name.clone());
+            (files, folder_name)
+        };
+        let directory = self.data_directory.clone();
+        let path = spawn_blocking_result(move || {
+            create_archive(&files, &folder_name, &directory, create_jd_export_link)
+        })
+        .await?;
         Ok(path.to_string_lossy().into_owned())
     }
 
@@ -2167,6 +2306,18 @@ fn cleanup_import_files(temporaries: &[PathBuf]) {
 
 fn backend_error(error: impl std::fmt::Display) -> AppError {
     AppError::Backend(error.to_string())
+}
+
+pub(crate) async fn spawn_blocking_result<T, E, F>(operation: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(backend_error)?
+        .map_err(backend_error)
 }
 
 fn mega_public_node<'a>(

@@ -5,12 +5,13 @@
 
 import { isTauri } from "../api";
 import { FileTreeView } from "../components/tree";
+import { changedOnlyTree } from "../changedOnly";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LatestRequest } from "../latestRequest";
 import { errorMessage, type Shell } from "../context";
 import { button, el, labeledCheckbox, openDialog, textInput } from "../dom";
 import { formatSelected } from "../format";
-import type { ComparisonRow, FileNode, Share, ThemeMode } from "../types";
+import type { Share, ThemeMode } from "../types";
 import { APP_VERSION } from "../version";
 import { openAccountsDialog } from "./accounts";
 import { openDownloadHistoryDialog } from "./downloadHistory";
@@ -80,29 +81,6 @@ function createDateField(
     nativeInput,
   ]);
   return { element, getValue: validValue };
-}
-
-/** Files the comparison marked Skip/UpToDate — hidden by "Only changed files". */
-function changedOnlyTree(
-  nodes: FileNode[],
-  comparison: ComparisonRow[],
-  onlyChanged: boolean,
-): FileNode[] {
-  if (!onlyChanged) return nodes;
-  const unchanged = new Set(
-    comparison
-      .filter((row) => row.action === "Skip")
-      .map((row) => row.fileName.toLowerCase()),
-  );
-  const prune = (items: FileNode[]): FileNode[] =>
-    items
-      .filter((node) => node.kind === "folder" || !unchanged.has(node.name.toLowerCase()))
-      .map((node) =>
-        node.kind === "folder"
-          ? { ...node, children: prune(node.children ?? []) }
-          : node,
-      );
-  return prune(nodes);
 }
 
 export function renderMainWindow(shell: Shell): HTMLElement {
@@ -592,20 +570,21 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   }
   filterInput.addEventListener("input", refreshTrees);
 
-  const compareBar = el("div", { class: "compare-bar" }, [
-    statusLabel,
-    progressOverlayCheck,
-    onlyChangedCheck,
-    button("Download history", "primary", () =>
-      openDownloadHistoryDialog(shell),
-    ),
-    button("Open results", "subtle", () => openSyncResultsDialog(shell)),
-    button("Compare folders", "primary", () => {
+  const comparisonRequests = new LatestRequest();
+  const compareButton = button("Compare folders", "primary", () => {
+      const selectedPaths = cloudTree.checkedFilePaths();
+      if (selectedPaths.length === 0) {
+        shell.setCompareStatus("No files selected", 100);
+        return;
+      }
+      const generation = comparisonRequests.begin();
+      compareButton.disabled = true;
+      shell.setBusy(true, "Preparing comparison…");
+      shell.setCompareStatus("Preparing comparison.", 0);
       void (async () => {
-        shell.setBusy(true, "Preparing comparison…");
-        shell.setCompareStatus("Preparing comparison.", 0);
         try {
-          const rows = await shell.api.compareFolders(cloudTree.checkedFilePaths());
+          const rows = await shell.api.compareFolders(selectedPaths);
+          if (!comparisonRequests.isCurrent(generation)) return;
           shell.setSnapshot({ ...shell.snapshot, comparison: rows });
           shell.setBusy(false);
           if (rows.length === 0) {
@@ -623,11 +602,24 @@ export function renderMainWindow(shell: Shell): HTMLElement {
             openSyncResultsDialog(shell);
           });
         } catch (error) {
-          shell.setBusy(false);
-          shell.toast(errorMessage(error), true);
+          if (comparisonRequests.isCurrent(generation)) {
+            shell.setBusy(false);
+            shell.toast(errorMessage(error), true);
+          }
+        } finally {
+          if (comparisonRequests.isCurrent(generation)) compareButton.disabled = false;
         }
       })();
-    }),
+    });
+  const compareBar = el("div", { class: "compare-bar" }, [
+    statusLabel,
+    progressOverlayCheck,
+    onlyChangedCheck,
+    button("Download history", "primary", () =>
+      openDownloadHistoryDialog(shell),
+    ),
+    button("Open results", "subtle", () => openSyncResultsDialog(shell)),
+    compareButton,
     statusBar,
   ]);
   root.append(compareBar);
