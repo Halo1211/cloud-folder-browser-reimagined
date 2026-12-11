@@ -516,6 +516,7 @@ name = "cfb-accounts"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cfb-net",
  "chrono",
  "keyring",
  "percent-encoding",
