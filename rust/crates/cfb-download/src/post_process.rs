@@ -39,6 +39,13 @@ pub async fn process_download(
     config: &DownloadConfig,
     cancellation: &CancellationToken,
 ) -> Result<PostProcessingResult, PostProcessingError> {
+    if !config.archive_post_processing_enabled {
+        return Ok(PostProcessingResult {
+            processed: false,
+            message: String::new(),
+        });
+    }
+
     let mut repaired = false;
     let par2_tool = config.par2_tool.clone().or_else(|| find_in_path("par2"));
     if config.par2_repair_enabled
@@ -435,10 +442,31 @@ mod tests {
 
     use super::{
         PostProcessingError, extract_zip_safely, find_par2, par2_name_matches,
-        prepare_extraction_directory,
+        prepare_extraction_directory, process_download,
     };
+    use crate::DownloadConfig;
     use tokio_util::sync::CancellationToken;
     use zip::{AesMode, ZipWriter, unstable::write::FileOptionsExt, write::SimpleFileOptions};
+
+    #[tokio::test]
+    async fn disabled_post_processing_does_not_repair_or_extract() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let archive = directory.path().join("disabled.zip");
+        std::fs::write(&archive, b"not a zip archive")
+            .unwrap_or_else(|error| panic!("archive fixture should be written: {error}"));
+
+        let result = process_download(
+            &archive,
+            &DownloadConfig::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert!(!result.is_ok_and(|value| value.processed));
+        assert!(!directory.path().join("disabled").exists());
+    }
 
     #[test]
     fn par2_matching_accepts_primary_and_volume_files_only() {

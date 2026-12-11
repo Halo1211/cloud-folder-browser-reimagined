@@ -196,7 +196,7 @@ impl DownloadJob {
         entry.source_url = self.source_url().to_owned();
         entry.expected_size = self
             .expected_size
-            .and_then(|size| i64::try_from(size).ok())
+            .map(|size| i64::try_from(size).unwrap_or(i64::MAX))
             .unwrap_or_default();
         entry.has_known_size = self.expected_size.is_some();
         entry.requires_link_resolver = self.requires_link_resolver;
@@ -261,6 +261,27 @@ impl Default for DownloadConfig {
             archive_password: None,
             par2_tool: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_entry_saturates_expected_size_outside_signed_range() {
+        let job = DownloadJob::http(
+            "large",
+            "large.bin",
+            "https://files.example/large.bin",
+            std::env::temp_dir().join("large.bin"),
+            Some(u64::MAX),
+        );
+
+        let entry = job.history_entry();
+
+        assert_eq!(entry.expected_size, i64::MAX);
+        assert!(entry.has_known_size);
     }
 }
 

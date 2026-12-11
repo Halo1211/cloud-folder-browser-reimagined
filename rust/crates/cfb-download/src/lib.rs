@@ -16,11 +16,14 @@ pub use post_process::{PostProcessingError, PostProcessingResult, find_par2, pro
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use std::{path::PathBuf, time::Duration};
+    use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
     use cfb_accounts::{AesGcmSecretProtector, SecretProtector};
     use cfb_model::ChecksumManifestStore;
-    use cfb_net::{BandwidthLimiter, DebridLinkResolver, DebridProvider};
+    use cfb_net::{
+        BandwidthLimiter, DebridError, DebridLinkResolver, DebridProvider, DebridResolvedLink,
+        DownloadLinkResolver,
+    };
     use mega_client::download::encrypt_download_data;
     use tempfile::TempDir;
     use tokio::sync::mpsc;
@@ -51,6 +54,23 @@ mod tests {
             effective_route_id: String::new(),
             effective_route_name: String::new(),
             updated_utc: chrono::Utc::now(),
+        }
+    }
+
+    struct PanicLinkResolver;
+
+    impl DownloadLinkResolver for PanicLinkResolver {
+        fn display_name(&self) -> &str {
+            "panic fixture"
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            _source: &'a reqwest::Url,
+            _cancellation: &'a tokio_util::sync::CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<DebridResolvedLink, DebridError>> + Send + 'a>>
+        {
+            Box::pin(async { panic!("fixture resolver panic") })
         }
     }
 
@@ -241,7 +261,11 @@ mod tests {
             ..DownloadConfig::default()
         };
         let manager = DownloadManager::new(config, None);
-        let (events, _receiver) = mpsc::channel(32);
+        let (events, receiver) = mpsc::channel(32);
+        let drain_events = tokio::spawn(async move {
+            let mut receiver = receiver;
+            while receiver.recv().await.is_some() {}
+        });
         let job = DownloadJob::http(
             "large",
             "large.bin",
@@ -257,6 +281,7 @@ mod tests {
         assert_eq!(bytes.len(), SIZE);
         assert!(bytes[..SIZE / 2].iter().all(|byte| *byte == 1));
         assert!(bytes[SIZE / 2..].iter().all(|byte| *byte == 2));
+        drain_events.await.unwrap();
         server.verify().await;
     }
 
@@ -1341,5 +1366,180 @@ mod tests {
                 .any(|event| matches!(event, DownloadEvent::Retry { attempt: 1, .. }))
         );
         resolver_server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn panicked_worker_releases_host_slot_and_is_reported_as_failed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/next"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"next".to_vec()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let directory = TempDir::new().unwrap();
+        let panic_job = {
+            let mut job = DownloadJob::http(
+                "panicking",
+                "panic.bin",
+                format!("{}/share", server.uri()),
+                directory.path().join("panic.bin"),
+                None,
+            );
+            job.requires_link_resolver = true;
+            job
+        };
+        let next_job = DownloadJob::http(
+            "next",
+            "next.bin",
+            format!("{}/next", server.uri()),
+            directory.path().join("next.bin"),
+            Some(4),
+        );
+        let manager = DownloadManager::new(
+            DownloadConfig {
+                max_concurrent: 2,
+                max_concurrent_per_host: 1,
+                ..DownloadConfig::default()
+            },
+            None,
+        )
+        .with_link_resolver(std::sync::Arc::new(PanicLinkResolver));
+        let (events, _receiver) = mpsc::channel(16);
+
+        let report = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.run(vec![panic_job, next_job], events),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.completed, 1);
+        assert_eq!(report.failures[0].id, "panicking");
+        assert!(report.failures[0].message.contains("panicked"));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_status_event_waits_for_a_full_event_channel() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/terminal"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(50))
+                    .set_body_bytes(b"done".to_vec()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let directory = TempDir::new().unwrap();
+        let output = directory.path().join("terminal.bin");
+        let job = DownloadJob::http(
+            "terminal",
+            "terminal.bin",
+            format!("{}/terminal", server.uri()),
+            &output,
+            Some(4),
+        );
+        let manager = std::sync::Arc::new(DownloadManager::new(DownloadConfig::default(), None));
+        let control = manager.control();
+        control.pause();
+        let (events, mut receiver) = mpsc::channel(1);
+        let run_manager = manager.clone();
+        let run_events = events.clone();
+        let run = tokio::spawn(async move { run_manager.run(vec![job], run_events).await });
+
+        assert!(matches!(
+            receiver.recv().await,
+            Some(DownloadEvent::Queued { .. })
+        ));
+        events
+            .send(DownloadEvent::Progress {
+                id: "filler".to_owned(),
+                bytes_transferred: 0,
+                total_bytes: None,
+                percent: None,
+                bytes_per_second: 0.0,
+                eta: None,
+            })
+            .await
+            .unwrap();
+        control.resume();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !output.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            receiver.recv().await,
+            Some(DownloadEvent::Progress { id, .. }) if id == "filler"
+        ));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .unwrap(),
+            Some(DownloadEvent::StatusChanged {
+                id,
+                status: DownloadStatus::Completed
+            }) if id == "terminal"
+        ));
+        assert_eq!(run.await.unwrap().unwrap().completed, 1);
+    }
+
+    #[tokio::test]
+    async fn partial_content_rejects_clamped_and_mismatched_ranges() {
+        for (resource, content_range, payload) in [
+            ("/clamped", "bytes 0-3/5", b"four".to_vec()),
+            ("/length", "bytes 0-4/5", b"four".to_vec()),
+        ] {
+            let server = MockServer::start().await;
+            let content_length = payload.len().to_string();
+            Mock::given(method("GET"))
+                .and(path(resource))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .insert_header("content-range", content_range)
+                        .insert_header("content-length", content_length)
+                        .set_body_bytes(payload),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let directory = TempDir::new().unwrap();
+            let job = DownloadJob::http(
+                resource,
+                "range.bin",
+                format!("{}{}", server.uri(), resource),
+                directory.path().join("range.bin"),
+                Some(5),
+            );
+            let manager = DownloadManager::new(
+                DownloadConfig {
+                    max_retries: 0,
+                    ..DownloadConfig::default()
+                },
+                None,
+            );
+            let (events, _receiver) = mpsc::channel(16);
+
+            let report = manager.run(vec![job], events).await.unwrap();
+
+            assert_eq!(report.failed, 1);
+            assert!(
+                report.failures[0]
+                    .message
+                    .contains("inconsistent Content-Range"),
+                "{}",
+                report.failures[0].message
+            );
+            assert!(!directory.path().join("range.bin").exists());
+            server.verify().await;
+        }
     }
 }

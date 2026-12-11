@@ -34,15 +34,15 @@ impl DownloadStatus {
         }
     }
 
-    fn from_csharp_number(value: i32) -> Result<Self, String> {
+    fn from_csharp_number(value: i32) -> Self {
         match value {
-            0 => Ok(Self::Queued),
-            1 => Ok(Self::Downloading),
-            2 => Ok(Self::Paused),
-            3 => Ok(Self::Completed),
-            4 => Ok(Self::Skipped),
-            5 => Ok(Self::Failed),
-            _ => Err(format!("unknown download status {value}")),
+            0 => Self::Queued,
+            1 => Self::Downloading,
+            2 => Self::Paused,
+            3 => Self::Completed,
+            4 => Self::Skipped,
+            5 => Self::Failed,
+            _ => Self::Paused,
         }
     }
 }
@@ -62,7 +62,7 @@ impl<'de> Deserialize<'de> for DownloadStatus {
         D: Deserializer<'de>,
     {
         let value = i32::deserialize(deserializer)?;
-        Self::from_csharp_number(value).map_err(serde::de::Error::custom)
+        Ok(Self::from_csharp_number(value))
     }
 }
 
@@ -295,17 +295,25 @@ impl DownloadHistoryStore {
         Ok(entries)
     }
 
-    pub async fn upsert(&self, entry: &DownloadHistoryEntry) -> Result<(), DownloadHistoryError> {
-        self.upsert_many(std::slice::from_ref(entry)).await
+    pub async fn upsert(
+        &self,
+        entry: &DownloadHistoryEntry,
+    ) -> Result<DownloadHistoryEntry, DownloadHistoryError> {
+        let mut normalized = self.upsert_many(std::slice::from_ref(entry)).await?;
+        match normalized.pop() {
+            Some(entry) => Ok(entry),
+            None => Ok(entry.clone()),
+        }
     }
 
     pub async fn upsert_many(
         &self,
         entries: &[DownloadHistoryEntry],
-    ) -> Result<(), DownloadHistoryError> {
+    ) -> Result<Vec<DownloadHistoryEntry>, DownloadHistoryError> {
         let mut state = self.state.lock().await;
         self.ensure_loaded(&mut state).await?;
         let mut updated = state.entries.clone().unwrap_or_default();
+        let mut normalized = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut clone = entry.clone();
             if uuid::Uuid::parse_str(&clone.id).is_err() {
@@ -313,13 +321,14 @@ impl DownloadHistoryStore {
             }
             clone.updated_utc = Utc::now();
             match updated.iter_mut().find(|existing| existing.id == clone.id) {
-                Some(existing) => *existing = clone,
-                None => updated.push(clone),
+                Some(existing) => *existing = clone.clone(),
+                None => updated.push(clone.clone()),
             }
+            normalized.push(clone);
         }
         self.save(&updated).await?;
         state.entries = Some(updated);
-        Ok(())
+        Ok(normalized)
     }
 
     pub async fn remove_completed(&self) -> Result<(), DownloadHistoryError> {
@@ -497,28 +506,93 @@ impl DownloadHistoryStore {
 }
 
 async fn replace_file(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    if tokio::fs::try_exists(destination).await? {
-        let backup = PathBuf::from(format!("{}.old", destination.to_string_lossy()));
-        let _ = tokio::fs::remove_file(&backup).await;
-        tokio::fs::rename(destination, &backup).await?;
-        match tokio::fs::rename(source, destination).await {
-            Ok(()) => {
-                let _ = tokio::fs::remove_file(backup).await;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = tokio::fs::rename(backup, destination).await;
-                Err(error)
-            }
-        }
-    } else {
-        tokio::fs::rename(source, destination).await
-    }
+    tokio::fs::rename(source, destination).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unknown_status_does_not_discard_other_history_entries() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let path = directory.path().join("history.json");
+        std::fs::write(
+            &path,
+            r#"[{"Id":"00000000-0000-4000-8000-000000000001","FileName":"future.bin","Status":6},{"Id":"00000000-0000-4000-8000-000000000002","FileName":"known.bin","Status":3}]"#,
+        )
+        .unwrap_or_else(|error| panic!("history fixture should be written: {error}"));
+
+        let entries = DownloadHistoryStore::new(&path)
+            .get_all()
+            .await
+            .unwrap_or_else(|error| panic!("history should be loaded: {error}"));
+
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| {
+            entry.file_name == "future.bin" && entry.status == DownloadStatus::Paused
+        }));
+        assert!(entries.iter().any(|entry| {
+            entry.file_name == "known.bin" && entry.status == DownloadStatus::Completed
+        }));
+    }
+
+    #[tokio::test]
+    async fn upsert_many_returns_normalized_ids_for_retrying_callers() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let path = directory.path().join("history.json");
+        let store = DownloadHistoryStore::new(path);
+        let mut entries = [DownloadHistoryEntry::new("bad-id.bin", "bad-id.bin")];
+        entries[0].id = "not-a-guid".to_owned();
+        entries[0].updated_utc = DateTime::from_timestamp(0, 0)
+            .unwrap_or_else(|| panic!("epoch timestamp should be representable"));
+
+        let normalized = store
+            .upsert_many(&entries)
+            .await
+            .unwrap_or_else(|error| panic!("history should be saved: {error}"));
+
+        assert!(uuid::Uuid::parse_str(&normalized[0].id).is_ok());
+        assert!(normalized[0].updated_utc > entries[0].updated_utc);
+        store
+            .upsert_many(&normalized)
+            .await
+            .unwrap_or_else(|error| panic!("normalized entry should upsert: {error}"));
+        assert_eq!(
+            store
+                .get_all()
+                .await
+                .unwrap_or_else(|error| panic!("history should be loaded: {error}"))
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn history_replace_does_not_depend_on_a_stale_old_backup() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let source = directory.path().join("history.json.tmp");
+        let destination = directory.path().join("history.json");
+        let stale_backup = PathBuf::from(format!("{}.old", destination.to_string_lossy()));
+        std::fs::write(&source, b"new history")
+            .unwrap_or_else(|error| panic!("temporary history should be written: {error}"));
+        std::fs::write(&destination, b"old history")
+            .unwrap_or_else(|error| panic!("existing history should be written: {error}"));
+        std::fs::create_dir(&stale_backup)
+            .unwrap_or_else(|error| panic!("stale backup directory should be created: {error}"));
+
+        let result = replace_file(&source, &destination).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            std::fs::read(&destination)
+                .unwrap_or_else(|error| panic!("replaced history should be readable: {error}")),
+            b"new history"
+        );
+    }
 
     #[tokio::test]
     async fn history_without_a_protector_can_be_configured_to_redact_urls() {

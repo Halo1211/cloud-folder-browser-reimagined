@@ -113,6 +113,9 @@ pub struct DownloadManager {
 
 type OverwritePrompt =
     Arc<dyn Fn(DownloadJob) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+type DownloadTaskResult = (DownloadJob, Result<DownloadStatus, DownloadError>);
+type JoinedDownloadTaskResult =
+    Result<(tokio::task::Id, DownloadTaskResult), tokio::task::JoinError>;
 
 impl DownloadManager {
     pub fn new(
@@ -193,8 +196,8 @@ impl DownloadManager {
 
         let mut report = DownloadReport::default();
         let mut active_hosts: HashMap<String, usize> = HashMap::new();
-        let mut tasks: JoinSet<(DownloadJob, Result<DownloadStatus, DownloadError>)> =
-            JoinSet::new();
+        let mut tasks: JoinSet<DownloadTaskResult> = JoinSet::new();
+        let mut task_metadata: HashMap<tokio::task::Id, (String, String)> = HashMap::new();
         let mut paused = self.control.paused.subscribe();
         let max_concurrent = self.config.max_concurrent.clamp(1, 64);
         let per_host = self.config.max_concurrent_per_host.clamp(1, 32);
@@ -203,13 +206,7 @@ impl DownloadManager {
             if self.control.is_cancelled() {
                 for job in pending.drain(..) {
                     self.update_history(&job, DownloadStatus::Paused, "").await;
-                    emit(
-                        &events,
-                        DownloadEvent::StatusChanged {
-                            id: job.id,
-                            status: DownloadStatus::Paused,
-                        },
-                    );
+                    emit_status(&events, &job.id, DownloadStatus::Paused).await;
                     report.paused += 1;
                 }
             }
@@ -235,7 +232,9 @@ impl DownloadManager {
                 let cancellation = self.control.cancellation.clone();
                 let pause_rx = self.control.paused.subscribe();
                 let events = events.clone();
-                tasks.spawn(async move {
+                let task_id = job.id.clone();
+                let task_host = host.clone();
+                let abort_handle = tasks.spawn(async move {
                     let result = execute_job(
                         &client,
                         &config,
@@ -252,6 +251,7 @@ impl DownloadManager {
                     .await;
                     (job, result)
                 });
+                task_metadata.insert(abort_handle.id(), (task_id, task_host));
             }
 
             if tasks.is_empty() {
@@ -270,25 +270,9 @@ impl DownloadManager {
             }
 
             tokio::select! {
-                joined = tasks.join_next() => {
-                    if let Some(Ok((job, result))) = joined {
-                        if let Ok(host) = host_key(job.source_url()) {
-                            decrement_host(&mut active_hosts, &host);
-                        }
-                        match result {
-                            Ok(DownloadStatus::Completed) => report.completed += 1,
-                            Ok(DownloadStatus::Skipped) => report.skipped += 1,
-                            Ok(DownloadStatus::Paused) => report.paused += 1,
-                            Ok(DownloadStatus::Failed) => report.failed += 1,
-                            Ok(DownloadStatus::Queued | DownloadStatus::Downloading) => {}
-                            Err(error) => {
-                                report.failed += 1;
-                                report.failures.push(DownloadFailure {
-                                    id: job.id,
-                                    message: error.to_string(),
-                                });
-                            }
-                        }
+                joined = tasks.join_next_with_id() => {
+                    if let Some(joined) = joined {
+                        record_joined_task(joined, &mut task_metadata, &mut active_hosts, &mut report);
                     }
                 }
                 changed = paused.changed() => {
@@ -296,30 +280,13 @@ impl DownloadManager {
                         break;
                     }
                 }
-                _ = self.control.cancellation.cancelled() => {}
+                _ = self.control.cancellation.cancelled(),
+                    if cancellation_wait_enabled(&self.control.cancellation) => {}
             }
         }
 
-        while let Some(joined) = tasks.join_next().await {
-            if let Ok((job, result)) = joined {
-                if let Ok(host) = host_key(job.source_url()) {
-                    decrement_host(&mut active_hosts, &host);
-                }
-                match result {
-                    Ok(DownloadStatus::Completed) => report.completed += 1,
-                    Ok(DownloadStatus::Skipped) => report.skipped += 1,
-                    Ok(DownloadStatus::Paused) => report.paused += 1,
-                    Ok(DownloadStatus::Failed) => report.failed += 1,
-                    Ok(DownloadStatus::Queued | DownloadStatus::Downloading) => {}
-                    Err(error) => {
-                        report.failed += 1;
-                        report.failures.push(DownloadFailure {
-                            id: job.id,
-                            message: error.to_string(),
-                        });
-                    }
-                }
-            }
+        while let Some(joined) = tasks.join_next_with_id().await {
+            record_joined_task(joined, &mut task_metadata, &mut active_hosts, &mut report);
         }
         Ok(report)
     }
@@ -655,6 +622,54 @@ fn decrement_host(active_hosts: &mut HashMap<String, usize>, host: &str) {
     }
 }
 
+fn cancellation_wait_enabled(cancellation: &CancellationToken) -> bool {
+    !cancellation.is_cancelled()
+}
+
+fn record_joined_task(
+    joined: JoinedDownloadTaskResult,
+    task_metadata: &mut HashMap<tokio::task::Id, (String, String)>,
+    active_hosts: &mut HashMap<String, usize>,
+    report: &mut DownloadReport,
+) {
+    match joined {
+        Ok((task_id, (job, result))) => {
+            if let Some((_, host)) = task_metadata.remove(&task_id) {
+                decrement_host(active_hosts, &host);
+            } else if let Ok(host) = host_key(job.source_url()) {
+                decrement_host(active_hosts, &host);
+            }
+            match result {
+                Ok(DownloadStatus::Completed) => report.completed += 1,
+                Ok(DownloadStatus::Skipped) => report.skipped += 1,
+                Ok(DownloadStatus::Paused) => report.paused += 1,
+                Ok(DownloadStatus::Failed) => report.failed += 1,
+                Ok(DownloadStatus::Queued | DownloadStatus::Downloading) => {}
+                Err(error) => {
+                    report.failed += 1;
+                    report.failures.push(DownloadFailure {
+                        id: job.id,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+        Err(join_error) => {
+            let (id, host) = task_metadata
+                .remove(&join_error.id())
+                .unwrap_or_else(|| (format!("worker-{}", join_error.id()), String::new()));
+            if !host.is_empty() {
+                decrement_host(active_hosts, &host);
+            }
+            report.failed += 1;
+            report.failures.push(DownloadFailure {
+                id,
+                message: join_error.to_string(),
+            });
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_job(
     client: &Client,
@@ -678,14 +693,14 @@ async fn execute_job(
         let error =
             DownloadError::Request("a required download-link resolver is not configured".into());
         update_history_with(history, &job, DownloadStatus::Failed, &error.to_string()).await;
-        emit_status(&events, &job.id, DownloadStatus::Failed);
+        emit_status(&events, &job.id, DownloadStatus::Failed).await;
         return Err(error);
     }
     loop {
         if cancellation.is_cancelled() {
             let history_job = job_for_history(&job, &active_job);
             update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
-            emit_status(&events, &job.id, DownloadStatus::Paused);
+            emit_status(&events, &job.id, DownloadStatus::Paused).await;
             return Ok(DownloadStatus::Paused);
         }
         active_job = job.clone();
@@ -711,7 +726,7 @@ async fn execute_job(
                 Err(_) => {
                     if cancellation.is_cancelled() {
                         update_history_with(history, &job, DownloadStatus::Paused, "").await;
-                        emit_status(&events, &job.id, DownloadStatus::Paused);
+                        emit_status(&events, &job.id, DownloadStatus::Paused).await;
                         return Ok(DownloadStatus::Paused);
                     }
                     let error = DownloadError::Request("download link resolution failed".into());
@@ -744,7 +759,7 @@ async fn execute_job(
                         &error.to_string(),
                     )
                     .await;
-                    emit_status(&events, &job.id, DownloadStatus::Failed);
+                    emit_status(&events, &job.id, DownloadStatus::Failed).await;
                     return Err(error);
                 }
             }
@@ -766,7 +781,7 @@ async fn execute_job(
             Ok(TransferResult::Skipped) => {
                 let history_job = job_for_history(&job, &active_job);
                 update_history_with(history, &history_job, DownloadStatus::Skipped, "").await;
-                emit_status(&events, &job.id, DownloadStatus::Skipped);
+                emit_status(&events, &job.id, DownloadStatus::Skipped).await;
                 return Ok(DownloadStatus::Skipped);
             }
             Ok(TransferResult::Downloaded { size }) => {
@@ -787,7 +802,7 @@ async fn execute_job(
                             &error.to_string(),
                         )
                         .await;
-                        emit_status(&events, &job.id, DownloadStatus::Failed);
+                        emit_status(&events, &job.id, DownloadStatus::Failed).await;
                         return Err(error);
                     }
                 };
@@ -813,26 +828,26 @@ async fn execute_job(
                 if let Some(history) = history {
                     let _ = history.upsert(&entry).await;
                 }
-                emit_status(&events, &job.id, DownloadStatus::Completed);
+                emit_status(&events, &job.id, DownloadStatus::Completed).await;
                 return Ok(DownloadStatus::Completed);
             }
             Err(DownloadError::Cancelled) => {
                 cleanup_segment_sidecars(&job).await;
                 let history_job = job_for_history(&job, &active_job);
                 update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
-                emit_status(&events, &job.id, DownloadStatus::Paused);
+                emit_status(&events, &job.id, DownloadStatus::Paused).await;
                 return Ok(DownloadStatus::Paused);
             }
             Err(DownloadError::Paused) => {
                 let history_job = job_for_history(&job, &active_job);
                 update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
-                emit_status(&events, &job.id, DownloadStatus::Paused);
+                emit_status(&events, &job.id, DownloadStatus::Paused).await;
                 if wait_until_active(&cancellation, &mut paused).await.is_err() {
                     update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
                     return Ok(DownloadStatus::Paused);
                 }
                 update_history_with(history, &history_job, DownloadStatus::Downloading, "").await;
-                emit_status(&events, &job.id, DownloadStatus::Downloading);
+                emit_status(&events, &job.id, DownloadStatus::Downloading).await;
                 continue;
             }
             Err(error) if attempt < config.max_retries => {
@@ -861,7 +876,7 @@ async fn execute_job(
                 {
                     let history_job = job_for_history(&job, &active_job);
                     update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
-                    emit_status(&events, &job.id, DownloadStatus::Paused);
+                    emit_status(&events, &job.id, DownloadStatus::Paused).await;
                     return Ok(DownloadStatus::Paused);
                 }
             }
@@ -880,7 +895,7 @@ async fn execute_job(
                     &error.to_string(),
                 )
                 .await;
-                emit_status(&events, &job.id, DownloadStatus::Failed);
+                emit_status(&events, &job.id, DownloadStatus::Failed).await;
                 return Err(error);
             }
         }
@@ -1276,7 +1291,16 @@ async fn transfer_http(
             })?;
         let (from, to, total) = range;
         let expected_from = if append { existing } else { 0 };
-        if from != expected_from || to < from || total <= to {
+        let range_length = to
+            .checked_sub(from)
+            .and_then(|length| length.checked_add(1));
+        if from != expected_from
+            || range_length.is_none()
+            || to.checked_add(1) != Some(total)
+            || response
+                .content_length()
+                .is_some_and(|content_length| Some(content_length) != range_length)
+        {
             return Err(DownloadError::InvalidResponse(
                 "inconsistent Content-Range header".to_owned(),
             ));
@@ -1688,14 +1712,13 @@ fn emit(events: &mpsc::Sender<DownloadEvent>, event: DownloadEvent) {
     let _ = events.try_send(event);
 }
 
-fn emit_status(events: &mpsc::Sender<DownloadEvent>, id: &str, status: DownloadStatus) {
-    emit(
-        events,
-        DownloadEvent::StatusChanged {
+async fn emit_status(events: &mpsc::Sender<DownloadEvent>, id: &str, status: DownloadStatus) {
+    let _ = events
+        .send(DownloadEvent::StatusChanged {
             id: id.to_owned(),
             status,
-        },
-    );
+        })
+        .await;
 }
 
 fn partial_path(output: &Path) -> PathBuf {
@@ -1741,23 +1764,7 @@ fn suffix_path(path: &Path, suffix: &str) -> PathBuf {
 }
 
 async fn replace_download_file(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    if fs::try_exists(destination).await? {
-        let backup = suffix_path(destination, ".download-backup");
-        let _ = fs::remove_file(&backup).await;
-        fs::rename(destination, &backup).await?;
-        match fs::rename(source, destination).await {
-            Ok(()) => {
-                let _ = fs::remove_file(backup).await;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = fs::rename(backup, destination).await;
-                Err(error)
-            }
-        }
-    } else {
-        fs::rename(source, destination).await
-    }
+    fs::rename(source, destination).await
 }
 
 #[cfg(test)]
@@ -1989,5 +1996,39 @@ mod tests {
                 Err(DownloadError::InvalidJob(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn download_replace_does_not_depend_on_a_stale_backup() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let source = directory.path().join("file.part");
+        let destination = directory.path().join("file");
+        let stale_backup = suffix_path(&destination, ".download-backup");
+        std::fs::write(&source, b"new file")
+            .unwrap_or_else(|error| panic!("temporary download should be written: {error}"));
+        std::fs::write(&destination, b"old file")
+            .unwrap_or_else(|error| panic!("existing destination should be written: {error}"));
+        std::fs::create_dir(&stale_backup)
+            .unwrap_or_else(|error| panic!("stale backup directory should be created: {error}"));
+
+        let result = replace_download_file(&source, &destination).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            std::fs::read(&destination)
+                .unwrap_or_else(|error| panic!("replaced download should be readable: {error}")),
+            b"new file"
+        );
+    }
+
+    #[test]
+    fn cancellation_disables_the_ready_cancellation_select_branch() {
+        let cancellation = CancellationToken::new();
+        assert!(cancellation_wait_enabled(&cancellation));
+
+        cancellation.cancel();
+
+        assert!(!cancellation_wait_enabled(&cancellation));
     }
 }
