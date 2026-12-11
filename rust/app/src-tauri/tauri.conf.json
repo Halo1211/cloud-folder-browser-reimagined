@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Cloud Folder Browser Reimagined",
+  "version": "1.0.4",
+  "identifier": "com.halo1211.cloudfolderbrowser",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Cloud Folder Browser Reimagined",
+        "label": "main",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1060,
+        "minHeight": 700,
+        "resizable": true,
+        "center": true,
+        "theme": null,
+        "backgroundColor": "#f6f5f1"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "copyright": "GPL-3.0-only",
+    "category": "Utility",
+    "shortDescription": "Cloud folder browser and resumable downloader",
+    "longDescription": "Browse public cloud shares, compare them with a local folder, and run resumable downloads with a persistent history."
+  }
+}

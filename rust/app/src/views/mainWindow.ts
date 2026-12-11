@@ -1,0 +1,628 @@
+// MainForm (ModernUi layout): header bar, Cloud share / Local folder
+// source cards, filter bar, Cloud files / Local files panes and the
+// compare/status bar — in the same order and with the same labels as
+// MainForm.Designer.cs + MainForm.ModernUi.cs.
+
+import { isTauri } from "../api";
+import { FileTreeView } from "../components/tree";
+import { errorMessage, type Shell } from "../context";
+import { button, el, labeledCheckbox, openDialog, textInput } from "../dom";
+import { formatSelected } from "../format";
+import type { ComparisonRow, FileNode, Share, ThemeMode } from "../types";
+import { APP_VERSION } from "../version";
+import { openAccountsDialog } from "./accounts";
+import { openDownloadHistoryDialog } from "./downloadHistory";
+import { openFogLinkDialog } from "./smallDialogs";
+import { openSettingsDialog } from "./settings";
+import { openSyncPreviewDialog } from "./syncPreview";
+import { openSyncResultsDialog } from "./syncResults";
+
+function activeShare(snapshot: Shell["snapshot"]): Share | undefined {
+  return snapshot.shares.find((share) => share.id === snapshot.activeShareId);
+}
+
+/**
+ * WinForms DateTimePicker with CustomFormat "yyyy-MM-dd" (ModernUi
+ * BuildFilterBar): a white edit box always showing yyyy-MM-dd plus the
+ * drop-down calendar button. A native input[type=date] formats by the
+ * browser locale (MM/DD/YYYY in en-US), so the visible part is a text
+ * box and the native picker sits invisibly over the chevron button;
+ * both stay in sync and getValue() only reports valid yyyy-MM-dd text.
+ */
+function createDateField(
+  initialValue: string,
+  ariaLabel: string,
+  onCommit: () => void,
+): { element: HTMLElement; getValue: () => string } {
+  const textInput = el("input", {
+    type: "text",
+    class: "date-text",
+    "aria-label": ariaLabel,
+    autocomplete: "off",
+    spellcheck: "false",
+  }) as HTMLInputElement;
+  textInput.value = initialValue;
+  const nativeInput = el("input", {
+    type: "date",
+    class: "date-native",
+    "aria-label": `${ariaLabel} calendar`,
+    tabindex: "-1",
+  }) as HTMLInputElement;
+  nativeInput.value = initialValue;
+
+  const validValue = (): string => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(textInput.value.trim());
+    if (!match) return "";
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31
+      ? textInput.value.trim()
+      : "";
+  };
+  const syncFromText = (): void => {
+    const value = validValue();
+    if (value !== "") nativeInput.value = value;
+    onCommit();
+  };
+  textInput.addEventListener("input", syncFromText);
+  textInput.addEventListener("change", syncFromText);
+  nativeInput.addEventListener("change", () => {
+    textInput.value = nativeInput.value;
+    onCommit();
+  });
+
+  const element = el("div", { class: "date-field" }, [
+    textInput,
+    el("span", { class: "date-chevron", "aria-hidden": "true" }),
+    nativeInput,
+  ]);
+  return { element, getValue: validValue };
+}
+
+/** Files the comparison marked Skip/UpToDate — hidden by "Only changed files". */
+function changedOnlyTree(
+  nodes: FileNode[],
+  comparison: ComparisonRow[],
+  onlyChanged: boolean,
+): FileNode[] {
+  if (!onlyChanged) return nodes;
+  const unchanged = new Set(
+    comparison
+      .filter((row) => row.action === "Skip")
+      .map((row) => row.fileName.toLowerCase()),
+  );
+  const prune = (items: FileNode[]): FileNode[] =>
+    items
+      .filter((node) => node.kind === "folder" || !unchanged.has(node.name.toLowerCase()))
+      .map((node) =>
+        node.kind === "folder"
+          ? { ...node, children: prune(node.children ?? []) }
+          : node,
+      );
+  return prune(nodes);
+}
+
+export function renderMainWindow(shell: Shell): HTMLElement {
+  const snapshot = shell.snapshot;
+  const root = el("div", { class: "main-window" });
+
+  // ---- Header (BuildHeader): title, version, actions, theme combo ----
+  const header = el("div", { class: "app-header" });
+  header.append(el("div", { class: "app-title" }, ["Cloud Folder Browser"]));
+  const version = el(
+    "button",
+    { type: "button", class: "version-link", title: snapshot.repositoryUrl },
+    // package.json version (mirrors the C# csproj <Version>), never mock data.
+    [`v ${APP_VERSION}`],
+  );
+  version.addEventListener("click", () => {
+    window.open(snapshot.repositoryUrl, "_blank");
+  });
+  header.append(version);
+
+  const openListInput = el("input", { type: "file", hidden: "hidden" }) as HTMLInputElement;
+  openListInput.accept = ".txt,.json";
+  openListInput.addEventListener("change", () => {
+    void (async () => {
+      const file = openListInput.files?.[0];
+      openListInput.value = "";
+      if (!file) return;
+      try {
+        const content = await file.text();
+        // Shares file format (Save list): one "name<TAB>key" line per share.
+        // A JSON snapshot is accepted too and its shares are imported.
+        const shares: Share[] = [];
+        const trimmed = content.trim();
+        if (trimmed.startsWith("{")) {
+          const parsed = JSON.parse(trimmed) as { shares?: Share[] };
+          for (const share of parsed.shares ?? []) shares.push(share);
+        } else {
+          for (const line of trimmed.split(/\r?\n/)) {
+            if (line.trim() === "") continue;
+            const tab = line.indexOf("\t");
+            shares.push({
+              id: `share-${Date.now().toString(36)}-${shares.length}`,
+              name: tab >= 0 ? line.slice(0, tab) : line.trim(),
+              provider: "",
+              key: tab >= 0 ? line.slice(tab + 1).trim() : line.trim(),
+              createdUtc: new Date().toISOString(),
+            });
+          }
+        }
+        for (const share of shares) await shell.api.saveShare(share);
+        await shell.refreshMain();
+        shell.toast(`Opened list with ${shares.length} share(s).`);
+      } catch (error) {
+        shell.toast(errorMessage(error), true);
+      }
+    })();
+  });
+
+  header.append(
+    button("Open list", "ghost", () => openListInput.click(), "header-btn"),
+    button("Save list", "ghost", () => {
+      const lines = shell.snapshot.shares.map((share) => `${share.name}\t${share.key}`);
+      const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "cloud-folder-browser-shares.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+      shell.toast("Share list saved.");
+    }, "header-btn"),
+    button("FogLink", "ghost", () => openFogLinkDialog(shell), "header-btn"),
+    button("Settings", "ghost", () => openSettingsDialog(shell), "header-btn"),
+    button("Accounts", "primary", () => openAccountsDialog(shell), "accounts-btn"),
+  );
+
+  const themeSelect = el("select", {
+    class: "input select theme-select",
+    "aria-label": "Theme",
+  }) as HTMLSelectElement;
+  for (const mode of ["System", "Light", "Dark"] satisfies ThemeMode[]) {
+    const option = document.createElement("option");
+    option.value = mode;
+    option.textContent = mode;
+    if (mode === snapshot.themeMode) option.selected = true;
+    themeSelect.append(option);
+  }
+  themeSelect.addEventListener("change", () => {
+    const mode = themeSelect.value as ThemeMode;
+    shell.applyTheme(mode);
+    void shell.api.setThemeMode(mode).catch((error: unknown) => {
+      shell.toast(errorMessage(error), true);
+    });
+  });
+  header.append(themeSelect, openListInput);
+  root.append(header);
+
+  // ---- Source bar (BuildSourceBar) ----
+  const shareSelect = el("select", {
+    class: "input select",
+    "aria-label": "Saved cloud shares",
+  }) as HTMLSelectElement;
+  const keyInput = textInput("", { readonly: true });
+  keyInput.setAttribute("aria-label", "Public folder key");
+  // Assigned when the "Delete" button is built below; fillShares runs
+  // before that on first paint, hence the undefined guard.
+  let deleteShareButton: HTMLButtonElement | undefined;
+
+  const fillShares = (): void => {
+    shareSelect.replaceChildren();
+    for (const share of shell.snapshot.shares) {
+      const option = document.createElement("option");
+      option.value = share.id;
+      option.textContent = share.name;
+      if (share.id === shell.snapshot.activeShareId) option.selected = true;
+      shareSelect.append(option);
+    }
+    const active = activeShare(shell.snapshot);
+    keyInput.value = active?.key ?? "";
+    // MainForm.UpdatePublicFoldersSetting: Delete is disabled while only
+    // one share remains (the grey/disabled look in the original
+    // screenshot, where a single example share exists).
+    if (deleteShareButton) {
+      deleteShareButton.disabled = shell.snapshot.shares.length <= 1;
+    }
+  };
+  fillShares();
+
+  shareSelect.addEventListener("change", () => {
+    void (async () => {
+      try {
+        const next = await shell.api.selectShare(shareSelect.value);
+        shell.setSnapshot(next);
+        fillShares();
+        shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`);
+      } catch (error) {
+        shell.toast(errorMessage(error), true);
+      }
+    })();
+  });
+
+  const openShareEditor = (existing: Share | null): void => {
+    openDialog(existing ? "Edit link" : "Add link", (body, close) => {
+      const nameInput = textInput(existing?.name ?? "");
+      const urlInput = textInput(existing?.key ?? "");
+      body.append(
+        el("div", { class: "field-stack" }, [
+          el("label", { class: "field-label" }, ["Name"]),
+          nameInput,
+        ]),
+        el("div", { class: "field-stack" }, [
+          el("label", { class: "field-label" }, ["URL"]),
+          urlInput,
+        ]),
+      );
+      const save = button("Save", "primary", () => {
+        void (async () => {
+          try {
+            const share: Share = {
+              id: existing?.id ?? `share-${Date.now().toString(36)}`,
+              name: nameInput.value,
+              provider: existing?.provider ?? "",
+              key: urlInput.value,
+              createdUtc: existing?.createdUtc ?? new Date().toISOString(),
+            };
+            shell.setSnapshot({ ...shell.snapshot, shares: await shell.api.saveShare(share) });
+            const next = await shell.api.getSnapshot();
+            shell.setSnapshot(next);
+            fillShares();
+            close();
+          } catch (error) {
+            shell.toast(errorMessage(error), true);
+          }
+        })();
+      });
+      body.append(
+        el("div", { class: "dialog-footer" }, [
+          el("span", { class: "spacer" }),
+          button("Cancel", "subtle", close),
+          save,
+        ]),
+      );
+    }, { className: "small-dialog" });
+  };
+
+  // Grey subtle button like Add/Edit — and disabled (muted text) while
+  // a single share remains (fillShares / UpdatePublicFoldersSetting).
+  // In the original screenshot this is the disabled grey "Delete";
+  // it must not be the red danger-subtle of the dialogs.
+  deleteShareButton = button("Delete", "subtle", () => {
+    const active = activeShare(shell.snapshot);
+    if (!active) return;
+    openDialog("Delete share", (body, close) => {
+      body.append(el("p", {}, [
+        `Delete "${active.name}"? The saved public folder key will be removed.`,
+      ]));
+      body.append(
+        el("div", { class: "dialog-footer" }, [
+          el("span", { class: "spacer" }),
+          button("Cancel", "subtle", close),
+          button("Delete", "danger", () => {
+            void (async () => {
+              try {
+                shell.setSnapshot({
+                  ...shell.snapshot,
+                  shares: await shell.api.deleteShare(active.id),
+                });
+                const next = await shell.api.getSnapshot();
+                shell.setSnapshot(next);
+                fillShares();
+                close();
+              } catch (error) {
+                shell.toast(errorMessage(error), true);
+              }
+            })();
+          }),
+        ]),
+      );
+    }, { className: "small-dialog" });
+  });
+  deleteShareButton.disabled = shell.snapshot.shares.length <= 1;
+
+  const cloudSection = el("section", { class: "section" }, [
+    el("div", { class: "section-title" }, ["Cloud share"]),
+    el("div", { class: "section-body" }, [
+      el("div", { class: "share-row" }, [
+        shareSelect,
+        button("Add", "subtle", () => openShareEditor(null)),
+        button("Edit", "subtle", () => {
+          openShareEditor(activeShare(shell.snapshot) ?? null);
+        }),
+        deleteShareButton,
+      ]),
+      el("div", { class: "path-row" }, [
+        keyInput,
+        button("Connect", "primary", () => {
+          void (async () => {
+            shell.setBusy(true, "Loading cloud folder…");
+            try {
+              const next = await shell.api.getSnapshot();
+              shell.setSnapshot(next);
+              fillShares();
+              cloudTree.setData(
+                changedOnlyTree(
+                  next.cloudTree,
+                  next.comparison,
+                  onlyChangedCheck.querySelector("input")?.checked ?? true,
+                ),
+              );
+              shell.setCompareStatus(
+                `Connected to ${activeShare(next)?.name ?? "cloud share"}`,
+                100,
+              );
+            } catch (error) {
+              shell.toast(errorMessage(error), true);
+            } finally {
+              shell.setBusy(false);
+            }
+          })();
+        }),
+      ]),
+    ]),
+  ]);
+
+  const localPathInput = textInput(snapshot.localFolderPath, { readonly: true });
+  localPathInput.setAttribute("aria-label", "Local sync folder");
+  const localSection = el("section", { class: "section local-section" }, [
+    el("div", { class: "section-title" }, ["Local folder"]),
+    el("div", { class: "section-body" }, [
+      el("div", { class: "path-row" }, [
+        localPathInput,
+        button("Browse", "primary", () => {
+          void (async () => {
+            let path = "";
+            if (isTauri()) {
+              try {
+                const { open } = await import("@tauri-apps/plugin-dialog");
+                const picked = await open({
+                  directory: true,
+                  multiple: false,
+                  defaultPath: shell.snapshot.localFolderPath,
+                });
+                if (typeof picked === "string") path = picked;
+              } catch {
+                path = "";
+              }
+            }
+            if (!path) {
+              path = await new Promise<string>((resolve) => {
+                openDialog("Select local folder", (body, close) => {
+                  const input = textInput(shell.snapshot.localFolderPath);
+                  body.append(
+                    el("div", { class: "field-stack" }, [
+                      el("label", { class: "field-label" }, ["Folder"]),
+                      input,
+                    ]),
+                  );
+                  body.append(
+                    el("div", { class: "dialog-footer" }, [
+                      el("span", { class: "spacer" }),
+                      button("Cancel", "subtle", () => {
+                        close();
+                        resolve("");
+                      }),
+                      button("Open", "primary", () => {
+                        const value = input.value;
+                        close();
+                        resolve(value);
+                      }),
+                    ]),
+                  );
+                }, { className: "small-dialog" });
+              });
+            }
+            if (!path.trim()) return;
+            try {
+              const next = await shell.api.selectLocalFolder(path);
+              shell.setSnapshot(next);
+              localPathInput.value = next.localFolderPath;
+              shell.setCompareStatus(`Local folder: ${next.localFolderPath}`);
+            } catch (error) {
+              shell.toast(errorMessage(error), true);
+            }
+          })();
+        }),
+      ]),
+    ]),
+  ]);
+
+  const sourceBar = el("div", { class: "source-bar" }, [
+    cloudSection,
+    el("div"),
+    localSection,
+  ]);
+  root.append(sourceBar);
+
+  // ---- Filter bar (BuildFilterBar) ----
+  const filterInput = textInput("", {
+    placeholder: "Search cloud files by name",
+  });
+  filterInput.className = "input filter-input";
+  filterInput.setAttribute("aria-label", "Search cloud files by name");
+  // yyyy-MM-dd fields (see createDateField); refreshTrees is hoisted.
+  const fromField = createDateField("2012-01-01", "Modified from", () =>
+    refreshTrees(),
+  );
+  const toField = createDateField(
+    new Date().toISOString().slice(0, 10),
+    "Modified to",
+    () => refreshTrees(),
+  );
+  const flatCheck = labeledCheckbox("Flat list", false, () => refreshTrees());
+  const selectedLabel = el("span", { class: "selected-label" }, [
+    formatSelected(0, 0),
+  ]);
+
+  const filterBar = el("div", { class: "filter-bar" }, [
+    filterInput,
+    el("span", { class: "filter-label" }, ["From"]),
+    fromField.element,
+    el("span", { class: "filter-label" }, ["To"]),
+    toField.element,
+    flatCheck,
+    selectedLabel,
+  ]);
+  root.append(filterBar);
+
+  // ---- File workspace (BuildFileWorkspace) ----
+  const cloudTree = new FileTreeView({
+    checkboxes: true,
+    flat: false,
+    filter: "",
+    fromDate: "",
+    toDate: "",
+    contextMenu: "cloud",
+    onCheckChanged: (files, bytes) => {
+      selectedLabel.textContent = formatSelected(bytes, files);
+    },
+  });
+  const localTree = new FileTreeView({
+    checkboxes: false,
+    flat: false,
+    filter: "",
+    fromDate: "",
+    toDate: "",
+    contextMenu: "local",
+    onRefreshFolder: () => {
+      void shell.api.getSnapshot().then((next) => {
+        shell.setSnapshot(next);
+        localTree.setData(next.localTree);
+        localPathInput.value = next.localFolderPath;
+      });
+    },
+  });
+
+  const cloudPane = el("section", { class: "file-pane" }, [
+    el("div", { class: "pane-title" }, ["Cloud files"]),
+    cloudTree.element,
+  ]);
+  const localPane = el("section", { class: "file-pane" }, [
+    el("div", { class: "pane-title" }, ["Local files"]),
+    localTree.element,
+  ]);
+  root.append(
+    el("div", { class: "file-workspace" }, [cloudPane, el("div"), localPane]),
+  );
+
+  // ---- Compare / status bar (BuildCompareBar) ----
+  const statusLabel = el("span", { class: "comparison-status" }, [
+    "Choose a cloud share and local folder",
+  ]);
+  const statusFill = el("div", { class: "progress-fill" });
+  statusFill.style.width = "0%";
+  const statusBar = el("div", { class: "progress compare-progress" }, [statusFill]);
+
+  const progressOverlayCheck = labeledCheckbox(
+    "Progress overlay",
+    true,
+    () => undefined,
+  );
+  const overlayCheckboxInput = progressOverlayCheck.querySelector("input");
+  const onlyChangedCheck = labeledCheckbox(
+    "Only changed files",
+    true,
+    () => refreshTrees(),
+  );
+  const onlyChangedInput = onlyChangedCheck.querySelector("input") as HTMLInputElement;
+
+  // Bound here because the checkboxes/trees are referenced from closures
+  // created above (Connect, refresh).
+  function refreshTrees(): void {
+    const flatInput = filterBar.querySelector(
+      ".check input",
+    ) as HTMLInputElement | null;
+    const flat = flatInput ? flatInput.checked : false;
+    cloudTree.setOptions({
+      flat,
+      filter: filterInput.value.trim().toLowerCase(),
+      fromDate: fromField.getValue(),
+      toDate: toField.getValue(),
+    });
+    cloudTree.setData(
+      changedOnlyTree(
+        shell.snapshot.cloudTree,
+        shell.snapshot.comparison,
+        onlyChangedInput ? onlyChangedInput.checked : true,
+      ),
+    );
+    localTree.setOptions({ flat: false, filter: "", fromDate: "", toDate: "" });
+  }
+  filterInput.addEventListener("input", refreshTrees);
+
+  const compareBar = el("div", { class: "compare-bar" }, [
+    statusLabel,
+    progressOverlayCheck,
+    onlyChangedCheck,
+    button("Download history", "primary", () =>
+      openDownloadHistoryDialog(shell),
+    ),
+    button("Open results", "subtle", () => openSyncResultsDialog(shell)),
+    button("Compare folders", "primary", () => {
+      void (async () => {
+        shell.setBusy(true, "Preparing comparison…");
+        shell.setCompareStatus("Preparing comparison.", 0);
+        try {
+          const rows = await shell.api.compareFolders();
+          shell.setSnapshot({ ...shell.snapshot, comparison: rows });
+          shell.setBusy(false);
+          if (rows.length === 0) {
+            shell.setCompareStatus("Everything is up to date", 100);
+            return;
+          }
+          openSyncPreviewDialog(shell, rows, (saved) => {
+            shell.setSnapshot({ ...shell.snapshot, comparison: saved });
+            const transfers = saved.filter((row) => row.action !== "Skip").length;
+            const skipped = saved.length - transfers;
+            shell.setCompareStatus(
+              `${transfers} transfer(s), ${skipped} skipped`,
+              100,
+            );
+            openSyncResultsDialog(shell);
+          });
+        } catch (error) {
+          shell.setBusy(false);
+          shell.toast(errorMessage(error), true);
+        }
+      })();
+    }),
+    statusBar,
+  ]);
+  root.append(compareBar);
+
+  // Shell callbacks wired by main.ts after mount.
+  shell.setCompareStatus = (text: string, percentage?: number | null) => {
+    statusLabel.textContent = text;
+    if (percentage === null || percentage === undefined) {
+      statusFill.className = "progress-fill indeterminate";
+      statusFill.style.width = "";
+    } else {
+      statusFill.className = "progress-fill";
+      statusFill.style.width = `${Math.min(100, Math.max(0, percentage))}%`;
+    }
+  };
+  shell.refreshMain = async () => {
+    const next = await shell.api.getSnapshot();
+    shell.setSnapshot(next);
+    fillShares();
+    localPathInput.value = next.localFolderPath;
+    themeSelect.value = next.themeMode;
+    refreshTrees();
+    localTree.setData(next.localTree);
+    return undefined;
+  };
+
+  // Expose the overlay checkbox choice to setBusy via a data attribute the
+  // shell reads (kept simple: main.ts queries the checkbox by label).
+  root.dataset.progressOverlay = overlayCheckboxInput ? "on" : "on";
+  progressOverlayCheck.addEventListener("change", () => {
+    const input = progressOverlayCheck.querySelector("input");
+    root.dataset.progressOverlay = input?.checked ? "on" : "off";
+  });
+
+  refreshTrees();
+  localTree.setData(snapshot.localTree);
+  return root;
+}

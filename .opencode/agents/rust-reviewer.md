@@ -1,7 +1,7 @@
 ---
 description: Reviews a finished porting task against the original C# for semantic parity, error handling, and test coverage. Read-only.
 mode: all
-model: opencode/subq-savant-1.4-free
+model: opencode-go/deepseek-v4-pro
 permissions:
   - action: edit
     resource: "*"

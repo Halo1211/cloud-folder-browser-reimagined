@@ -1,7 +1,7 @@
 ---
 description: Ports one C# file/class/module from this repo into the Rust workspace under rust/, test-first. Give it exactly one task from docs/rust-migration/PLAN.md.
 mode: all
-model: opencode/muse-ember-1.1-free
+model: opencode-go/gpt-6-luna
 ---
 
 You are a Rust porting worker. Follow AGENTS.md and the skill `csharp-to-rust-port`.

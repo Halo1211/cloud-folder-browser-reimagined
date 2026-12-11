@@ -21,3 +21,4 @@
   so a `null` `ProtectedSecret` loads as an empty (non-legacy) secret rather than discarding
   every account.
 - 2026-12-11: free quota for deepseek-v4.1-flash-free and big-pickle used up -> reviewer = subq-savant-1.4-free plus reviews by the lead (Claude).
+- 2026-12-11: Go quota available again -> porter back to gpt-6-luna, reviewer back to deepseek-v4-pro; Ember/Savant stay as extra workers.

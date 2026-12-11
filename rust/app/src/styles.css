@@ -1,0 +1,1163 @@
+/* ---------------------------------------------------------------------------
+   Theme variables: exact palettes from CloudFolderBrowser/Theming/AppTheme.cs
+   (ThemeManager.LightPalette / DarkPalette: Accent dark = RGB 214,161,91
+   = #d6a15b, the README badge colour; light = 154,91,19 = #9a5b13).
+   data-theme is set on <html> by main.ts after resolving System/Light/Dark;
+   the media query below is the no-JS fallback for "System".
+
+   Fonts (AppTheme.cs DefaultFont + MainForm.Designer.cs/ModernUi):
+   Segoe UI 9pt = 12px at 96dpi (1pt = 96/72px). Headings that are
+   "Segoe UI Semibold" 9.5pt = 13px (12.67px), 10pt = 13px (13.33px),
+   13pt = 17px (17.33px); version link Microsoft Sans Serif 8.25pt = 11px.
+
+   --frame-border is NOT palette Border: BorderStyle.FixedSingle panels and
+   native input/combo boxes draw the OS frame grey, sampled from
+   docs/screenshots/main-window.png (#646464 dark panels/inputs, #8d8d8d
+   native date-picker/combo border). Palette --border (#3e3c36 dark) is
+   what owner-drawn buttons/progress bars use in AppTheme.cs.
+   --native-check is the blue visual-styles checkbox tick (#005fb8 sampled
+   dark in the screenshot), not the owner-drawn palette Accent.
+--------------------------------------------------------------------------- */
+:root {
+  --window: #f6f5f1;
+  --surface: #ffffff;
+  --surface-raised: #f1efea;
+  --border: #d3cfc6;
+  --frame-border: #8d8d8d;
+  --text: #25231f;
+  --muted: #69655d;
+  --accent: #9a5b13;
+  --accent-hover: #7c460b;
+  --danger: #b42318;
+  --success: #287a4b;
+  --selection: #f4e6d0;
+  --input: #ffffff;
+  --accent-text: #ffffff;
+  --native-check: #0067c0;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --window: #171714;
+  --surface: #20201d;
+  --surface-raised: #2a2925;
+  --border: #3e3c36;
+  --frame-border: #646464;
+  --text: #f3f1eb;
+  --muted: #aba69c;
+  --accent: #d6a15b;
+  --accent-hover: #e5b879;
+  --danger: #e85b50;
+  --success: #5cb87e;
+  --selection: #453825;
+  --input: #191916;
+  --accent-text: #071922;
+  --native-check: #005fb8;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --window: #171714;
+    --surface: #20201d;
+    --surface-raised: #2a2925;
+    --border: #3e3c36;
+    --frame-border: #646464;
+    --text: #f3f1eb;
+    --muted: #aba69c;
+    --accent: #d6a15b;
+    --accent-hover: #e5b879;
+    --danger: #e85b50;
+    --success: #5cb87e;
+    --selection: #453825;
+    --input: #191916;
+    --accent-text: #071922;
+    --native-check: #005fb8;
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: "Segoe UI", "Segoe UI Variable Text", system-ui, sans-serif;
+  /* Segoe UI 9pt (AppTheme.DefaultFont) at 96dpi = 12px. */
+  font-size: 12px;
+  background: var(--window);
+  color: var(--text);
+  overflow: hidden;
+}
+
+/* The `hidden` attribute must always win: author `display` rules such as
+   .progress-overlay's flex would otherwise resurrect hidden elements
+   (the startup overlay bug — spinner + bar over the first frame). */
+[hidden] {
+  display: none !important;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font-family: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 6px;
+  border: 3px solid var(--surface);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------------- Buttons (AppTheme.StyleButton roles) ---------------- */
+.btn {
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.btn:hover:not(:disabled) {
+  background: var(--selection);
+}
+.btn:active:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-text);
+}
+.btn:disabled {
+  cursor: default;
+  color: var(--muted);
+  background: var(--surface-raised);
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.btn-primary:disabled {
+  background: var(--accent);
+  opacity: 0.55;
+  color: var(--accent-text);
+}
+.btn-ghost {
+  background: var(--surface);
+  border-color: transparent;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--selection);
+}
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.btn-danger-subtle {
+  background: var(--surface);
+  color: var(--danger);
+  /* AppTheme.Button_Paint pens every non-ghost role with palette Border. */
+  border-color: var(--border);
+}
+.btn-danger-subtle:hover:not(:disabled) {
+  background: #481f24;
+  color: #ffd7d7;
+}
+.btn-small {
+  height: 38px;
+}
+
+/* ---------------- Inputs / selects / checks ---------------- */
+.input {
+  height: 36px;
+  padding: 0 8px;
+  background: var(--input);
+  /* BorderStyle.FixedSingle native frame (see --frame-border), square corners. */
+  border: 1px solid var(--frame-border);
+  border-radius: 0;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  min-width: 0;
+}
+.input:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.input[readonly] {
+  background: var(--input);
+}
+.input:disabled {
+  color: var(--muted);
+  background: var(--surface-raised);
+}
+textarea.input {
+  height: auto;
+  padding: 6px 8px;
+  resize: vertical;
+}
+.select {
+  appearance: none;
+  padding-right: 30px;
+  /* Native ComboBox arrow button: white segment at the right edge with a
+     dark drop glyph (sampled in the dark screenshot, both themes). */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%2325231f'/%3E%3C/svg%3E"),
+    linear-gradient(to left, #ffffff 0 28px, transparent 28px);
+  background-position: calc(100% - 9px) center, 0 0;
+  background-size: 10px 6px, 100% 100%;
+  background-repeat: no-repeat;
+}
+input[type="number"].input {
+  padding-right: 6px;
+}
+input[type="checkbox"] {
+  /* WinForms visual-styles checkbox, not the palette Accent (see token). */
+  accent-color: var(--native-check);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+.check-note {
+  color: var(--muted);
+}
+
+.muted {
+  color: var(--muted);
+}
+.danger-text {
+  color: var(--danger);
+}
+.success-text {
+  color: var(--success);
+}
+.accent-text {
+  color: var(--accent);
+}
+
+/* ---------------- Main window (MainForm.ModernUi) ---------------- */
+/* Root rows: 68 header / 154 source / 52 filter / 1fr workspace / 78 compare */
+.main-window {
+  height: 100%;
+  display: grid;
+  grid-template-rows: 68px 154px 52px minmax(0, 1fr) 78px;
+  background: var(--window);
+}
+
+.app-header {
+  background: var(--surface);
+  padding: 10px 16px 10px 20px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.app-title {
+  /* ModernUi BuildHeader: Segoe UI Semibold 13pt Bold = 17px at 96dpi. */
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.version-link {
+  /* Designer appVersion_linkLabel: Microsoft Sans Serif 8.25pt Bold = 11px. */
+  font-family: "Microsoft Sans Serif", "Segoe UI", sans-serif;
+  color: var(--accent);
+  text-decoration: underline;
+  background: none;
+  border: none;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 2px;
+  margin-right: 6px;
+}
+.version-link:hover {
+  color: var(--accent-hover);
+}
+.header-btn {
+  min-width: 96px;
+}
+.accounts-btn {
+  min-width: 142px;
+  margin-left: 6px;
+}
+.theme-select {
+  /* ModernUi themeMode_comboBox Size = 124x30 (header buttons are 38px). */
+  width: 124px;
+  margin-left: 10px;
+  height: 30px;
+}
+
+/* Source bar: two bordered sections with a 16px gutter */
+.source-bar {
+  display: grid;
+  grid-template-columns: 1fr 16px 1fr;
+  padding: 9px 20px;
+  background: var(--window);
+}
+.section {
+  background: var(--surface);
+  /* BuildSection Panel BorderStyle.FixedSingle native frame border. */
+  border: 1px solid var(--frame-border);
+  padding: 8px 12px 10px;
+  min-width: 0;
+}
+.section-title {
+  /* Segoe UI Semibold 9.5pt Bold = 13px at 96dpi. */
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+}
+.section-body {
+  display: flex;
+  flex-direction: column;
+  /* BuildCloudSource fields sit directly under the title row; only the
+     single-field local section is centred (its percent spacer rows). */
+  justify-content: flex-start;
+  gap: 8px;
+  height: calc(100% - 24px);
+}
+.local-section .section-body {
+  justify-content: center;
+}
+.share-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 72px 92px;
+  gap: 8px;
+  align-items: stretch;
+}
+.share-row .btn {
+  padding: 0 6px;
+}
+.path-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+.path-row .btn-primary {
+  min-width: 104px;
+}
+.local-section .path-row .btn-primary {
+  min-width: 112px;
+}
+.local-section {
+  padding-top: 17px;
+}
+
+/* Filter bar */
+.filter-bar {
+  background: var(--surface);
+  padding: 8px 20px;
+  display: flex;
+  align-items: center;
+  /* BuildFilterBar margins: filter right 16, pickers left 6 / right 12,
+     flat-list right 16, then the 12px spacer column. */
+  gap: 0;
+}
+.filter-input {
+  flex: 1;
+  min-width: 120px;
+  margin-right: 16px;
+  /* Same 32px height as the date pickers in this row (screenshot). */
+  height: 32px;
+}
+.filter-label {
+  color: var(--muted);
+  margin-right: 6px;
+}
+/* DateTimePicker CustomFormat "yyyy-MM-dd" (ModernUi BuildFilterBar):
+   the native picker renders a WHITE edit box with dark text and a grey
+   chevron even on the dark theme (sampled #ffffff / #8d8d8d border in
+   docs/screenshots/main-window.png), so a locale-formatted
+   input[type=date] can never match — see createDateField in
+   mainWindow.ts for the text box + hidden native picker pair. */
+.date-field {
+  position: relative;
+  /* 160px column minus the picker's 6px left / 12px right margins. */
+  width: 142px;
+  height: 32px;
+  margin-right: 12px;
+  flex: none;
+  background: #ffffff;
+  border: 1px solid #8d8d8d;
+}
+.date-text {
+  width: 100%;
+  height: 100%;
+  padding: 0 26px 0 4px;
+  border: none;
+  background: transparent;
+  color: #161616;
+  font-family: inherit;
+  font-size: 12px;
+}
+.date-text:focus {
+  outline: none;
+}
+.date-chevron {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 10px;
+  height: 6px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0.7 0.7L5 5.3L9.3 0.7' fill='none' stroke='%23606060' stroke-width='1.4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+}
+/* Invisible native picker over the chevron: clicking it opens the
+   calendar; its value (always yyyy-MM-dd) syncs the text box. */
+.date-native {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 28px;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.filter-bar .check {
+  margin-right: 16px;
+  white-space: nowrap;
+}
+.selected-label {
+  color: var(--muted);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+/* File workspace: Cloud files / Local files panes */
+.file-workspace {
+  display: grid;
+  grid-template-columns: 1fr 16px 1fr;
+  padding: 0 20px;
+  min-height: 0;
+  background: var(--window);
+}
+.file-pane {
+  background: var(--surface);
+  /* BuildFilePane Panel BorderStyle.FixedSingle native frame border. */
+  border: 1px solid var(--frame-border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pane-title {
+  /* Segoe UI Semibold 10pt Bold = 13px at 96dpi. */
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+  font-size: 12px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  flex: none;
+}
+
+/* Compare / status bar (BuildCompareBar) */
+.compare-bar {
+  background: var(--surface);
+  padding: 10px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 220px 144px 174px;
+  grid-template-rows: minmax(0, 1fr) 4px;
+  column-gap: 8px;
+  align-items: stretch;
+}
+.comparison-status {
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-right: 12px;
+}
+.compare-bar .check {
+  align-self: center;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+/* downloadManager/showSyncForm/syncFolders buttons: Dock=Fill (they take
+   the full row height, not 38px) with Segoe UI Semibold 9.5pt = 13px. */
+.compare-bar .btn {
+  height: auto;
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+}
+.compare-progress {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+}
+
+/* Progress bars (ThemedProgressBar: raised track, accent fill) */
+.progress {
+  height: 100%;
+  min-height: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+.progress-fill.indeterminate {
+  width: 35%;
+  animation: progress-slide 1.4s infinite ease-in-out;
+}
+@keyframes progress-slide {
+  0% { margin-left: 0; }
+  50% { margin-left: 65%; }
+  100% { margin-left: 0; }
+}
+
+/* Progress overlay (ProgressLoading_panel + CircularProgressIndicator) */
+.progress-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--window) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  z-index: 60;
+}
+/* Only while an operation runs (setBusy in main.ts): the flex display
+   above must not resurrect the overlay on startup. */
+.progress-overlay[hidden] {
+  display: none;
+}
+.spinner {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 5px solid var(--surface-raised);
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.overlay-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.overlay-bar {
+  width: 320px;
+  height: 14px;
+}
+
+/* ---------------- TreeViewAdv replica ---------------- */
+.tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  background: var(--surface);
+  color: var(--text);
+}
+.tree-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 112px 90px;
+  /* AppTheme StyleControl sets TreeViewAdv ColumnHeaderHeight = 32
+     (samples as 31px in the screenshot); that load-time pass wins. */
+  height: 32px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.tree-col {
+  background: none;
+  border: none;
+  border-right: 1px solid var(--border);
+  color: var(--text);
+  /* Column headers use the tree's Segoe UI 9pt = 12px regular font. */
+  font-family: inherit;
+  font-weight: 400;
+  font-size: 12px;
+  text-align: left;
+  padding: 0 8px;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tree-col:last-child {
+  border-right: none;
+}
+.tree-col.col-size {
+  text-align: right;
+}
+.tree-body {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.tree-empty {
+  height: 24px;
+}
+.tree-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 112px 90px;
+  height: 26px;
+  align-items: center;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  cursor: default;
+  user-select: none;
+}
+.tree-row:hover {
+  background: var(--surface-raised);
+}
+.tree-row.selected {
+  background: var(--selection);
+}
+.tree-row .col-date {
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tree-row .col-size {
+  padding: 0 8px;
+  text-align: right;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tree-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.tree-expander {
+  background: none;
+  border: none;
+  color: var(--muted);
+  width: 18px;
+  height: 20px;
+  padding: 0;
+  cursor: pointer;
+  flex: none;
+  font-size: 11px;
+}
+.tree-expander-spacer {
+  width: 18px;
+  flex: none;
+}
+.tree-checkbox {
+  flex: none;
+}
+.tree-icon {
+  display: inline-flex;
+  color: var(--accent);
+  flex: none;
+}
+/* Folder glyphs are golden (Accent); file glyphs are plain muted. */
+.tree-icon.kind-file {
+  color: var(--muted);
+}
+.tree-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Context menus (ContextMenuStrip) */
+.context-menu {
+  position: fixed;
+  z-index: 80;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px;
+  min-width: 150px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.context-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--text);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.context-menu-item:hover {
+  background: var(--selection);
+}
+
+/* ---------------- Dialogs (ThemedForm dialogs) ---------------- */
+dialog.dialog {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--window);
+  color: var(--text);
+  padding: 0;
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+dialog.dialog-wide {
+  width: min(1120px, calc(100vw - 48px));
+}
+dialog.dialog::backdrop {
+  background: rgba(10, 10, 10, 0.45);
+}
+.dialog-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+}
+.dialog-header {
+  background: var(--surface);
+  padding: 10px 18px;
+  flex: none;
+}
+.dialog-title-text {
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-size: 16px;
+  font-weight: 600;
+}
+.dialog-body {
+  padding: 16px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.dialog-footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-top: 12px;
+  flex: none;
+}
+.dialog-footer .spacer {
+  flex: 1;
+}
+.dialog h2 {
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+.dialog .subtitle {
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+
+/* Form fields inside dialogs (label above input, CloudAccountEditorForm) */
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.field-stack .field-label {
+  font-size: 12px;
+}
+.field-row {
+  display: grid;
+  grid-template-columns: 45% 55%;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.field-row .field-label {
+  padding-top: 8px;
+}
+
+/* ---------------- Data grids (DataGridView style) ---------------- */
+.grid-wrap {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: auto;
+  min-height: 0;
+}
+table.grid {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+table.grid th {
+  background: var(--surface-raised);
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+  text-align: left;
+  height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+table.grid th:last-child {
+  border-right: none;
+}
+table.grid td {
+  height: 30px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+table.grid tbody tr:nth-child(even) td {
+  background: var(--surface-raised);
+}
+table.grid tbody tr {
+  cursor: default;
+}
+table.grid tbody tr:hover td {
+  background: var(--selection);
+}
+table.grid tbody tr.selected td {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+table.grid .num {
+  text-align: right;
+}
+table.grid input[type="text"],
+table.grid select {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+}
+table.grid tbody tr.selected input[type="text"],
+table.grid tbody tr.selected select {
+  color: var(--text);
+}
+.row-actions {
+  display: flex;
+  gap: 4px;
+}
+.row-actions .btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.status-active {
+  color: var(--success);
+  font-weight: 600;
+}
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+}
+.badge-failed {
+  color: var(--danger);
+}
+.badge-completed {
+  color: var(--success);
+}
+.badge-downloading {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ---------------- Sync results (SyncFilesForm) ---------------- */
+.sync-workspace {
+  display: grid;
+  grid-template-columns: 64% 16px 36%;
+  min-height: 0;
+  flex: 1;
+}
+.sync-dialog-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: min(640px, calc(100vh - 160px));
+}
+.results-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.results-filter {
+  padding: 10px;
+  flex: none;
+}
+.action-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-y: auto;
+}
+.action-panel .pane-title {
+  height: 32px;
+  padding-left: 0;
+  font-size: 12px;
+}
+.action-panel .btn {
+  width: 100%;
+  margin: 4px 0;
+}
+.transfer-summary {
+  color: var(--muted);
+  padding: 2px 4px;
+  min-height: 44px;
+}
+.section-label {
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 6px 0 2px;
+}
+.progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.progress-item-label {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 3px;
+}
+.progress-item .progress {
+  height: 14px;
+}
+.queue-panel {
+  margin-top: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 10px 12px 12px;
+}
+.queue-panel .pane-title {
+  height: 32px;
+  padding-left: 0;
+  font-size: 12px;
+}
+.queue-panel .grid-wrap {
+  max-height: 190px;
+}
+
+/* ---------------- Settings (SyncSettingsForm tabs + cards) ---------------- */
+.settings-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.route-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 10px 20px;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr) 12px 188px;
+  align-items: center;
+  gap: 0;
+}
+.route-bar .field-label {
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+}
+.tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.tab-strip {
+  display: flex;
+  gap: 2px;
+}
+.tab-button {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  color: var(--text);
+  font-size: 12px;
+  padding: 7px 16px;
+  cursor: pointer;
+}
+.tab-button.active {
+  background: var(--surface);
+  font-weight: 600;
+}
+.tab-page {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 12px 16px;
+  min-height: 300px;
+}
+.cards-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.card-title {
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 2px;
+}
+.card-subtitle {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.card-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 10px;
+}
+.diagnostics-bar {
+  margin-top: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.diagnostics-bar .network-status {
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.diagnostics-bar .btn {
+  height: 32px;
+}
+.settings-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+.settings-footer .spacer {
+  flex: 1;
+}
+
+/* Accounts */
+.accounts-grid-wrap {
+  max-height: 340px;
+}
+.selection-info {
+  color: var(--muted);
+  padding: 10px;
+  min-height: 44px;
+  white-space: pre-line;
+}
+.accounts-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.accounts-actions .spacer {
+  flex: 1;
+}
+
+/* Toast / status line (comparisonStatus_label reuse) */
+.toast-area {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  pointer-events: none;
+}
+.toast {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 10px 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  max-width: min(640px, 90vw);
+}
+.toast-error {
+  border-left-color: var(--danger);
+}
+
+@media (max-width: 1100px) {
+  .date-field {
+    width: 130px;
+  }
+  .compare-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto 170px 120px 150px;
+  }
+}
