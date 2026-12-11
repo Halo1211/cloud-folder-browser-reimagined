@@ -11,11 +11,11 @@ rust/
 
 ## Fase 0 — Persiapan
 - [x] Buat workspace `rust/`, aktifkan `cargo fmt`/`clippy`, dan tambahkan job CI di `.github/workflows`
-- [ ] Inventaris semua test C# di `CloudFolderBrowser.Tests` → `docs/rust-migration/test-inventory.md`
+- [x] Inventaris semua test C# di `CloudFolderBrowser.Tests` → `docs/rust-migration/test-inventory.md`
 
 ## Fase 1 — Library klien (tanpa UI)
-- [ ] `webdav-client` (port dari `WebDAVClient/`)
-- [ ] `yandex-disk` (port dari `YandexDiskSharp/`)
+- [x] `webdav-client` (port dari `WebDAVClient/`)
+- [x] `yandex-disk` (port dari `YandexDiskSharp/`)
 - [ ] `mega-client` (port dari `MegaApiClient/`: kripto, login, node, public folder)
 
 ## Fase 2 — `cfb-core`

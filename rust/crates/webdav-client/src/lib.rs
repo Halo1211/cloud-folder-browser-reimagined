@@ -1,0 +1,818 @@
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
+use reqwest::{Method, Response, StatusCode, Url};
+use thiserror::Error;
+
+const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?><d:propfind xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns" xmlns:ocs="http://open-collaboration-services.org/ns"><d:allprop/></d:propfind>"#;
+
+/// A metadata record returned by a WebDAV multistatus response.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Item {
+    pub href: String,
+    pub creation_date: Option<DateTime<Utc>>,
+    pub etag: Option<String>,
+    pub is_hidden: bool,
+    pub is_collection: bool,
+    pub content_type: Option<String>,
+    pub last_modified: Option<DateTime<Utc>>,
+    pub display_name: Option<String>,
+    pub content_length: Option<u64>,
+}
+
+/// Errors returned by the WebDAV client and response parser.
+#[derive(Debug, Error)]
+pub enum WebDavError {
+    #[error("invalid WebDAV server URL: {0}")]
+    InvalidServer(String),
+    #[error("WebDAV request failed: {0}")]
+    Request(#[from] reqwest::Error),
+    #[error("invalid WebDAV XML response: {0}")]
+    InvalidXml(String),
+    #[error("WebDAV response did not contain a resource item")]
+    MissingItem,
+    #[error("WebDAV request failed with HTTP status {status}: {message}")]
+    HttpStatus { status: u16, message: String },
+    #[error("WebDAV conflict (HTTP status {status}): {message}")]
+    Conflict { status: u16, message: String },
+    #[error("invalid WebDAV request: {0}")]
+    InvalidInput(String),
+}
+
+impl WebDavError {
+    /// Returns the HTTP status code when the error came from an HTTP response.
+    #[must_use]
+    pub const fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::HttpStatus { status, .. } | Self::Conflict { status, .. } => Some(*status),
+            Self::InvalidServer(_)
+            | Self::Request(_)
+            | Self::InvalidXml(_)
+            | Self::MissingItem
+            | Self::InvalidInput(_) => None,
+        }
+    }
+}
+
+/// Parses the relevant resource properties in a WebDAV `multistatus` XML body.
+pub fn parse_multistatus(xml: &str) -> Result<Vec<Item>, WebDavError> {
+    let document = roxmltree::Document::parse(xml)
+        .map_err(|error| WebDavError::InvalidXml(error.to_string()))?;
+    let mut items = Vec::new();
+
+    for response in document
+        .descendants()
+        .filter(|node| node.is_element() && named(*node, "response"))
+    {
+        let Some(href) = child(response, "href").and_then(|node| node.text()) else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty()
+            || !child(response, "status")
+                .and_then(|node| node.text())
+                .is_none_or(is_success_status)
+        {
+            continue;
+        }
+
+        let mut item = Item {
+            href: href.replace('#', "%23"),
+            ..Item::default()
+        };
+
+        for propstat in response
+            .children()
+            .filter(|node| node.is_element() && named(*node, "propstat"))
+        {
+            if !child(propstat, "status")
+                .and_then(|node| node.text())
+                .is_none_or(is_success_status)
+            {
+                continue;
+            }
+            let Some(properties) = child(propstat, "prop") else {
+                continue;
+            };
+            for property in properties.children().filter(|node| node.is_element()) {
+                read_property(&mut item, property);
+            }
+        }
+
+        let trimmed_href = item.href.trim_end_matches('/').to_owned();
+        if !item.is_collection {
+            item.href.clone_from(&trimmed_href);
+        }
+        if item.display_name.as_deref().is_none_or(str::is_empty) {
+            let last_segment = trimmed_href.rsplit('/').next().unwrap_or_default();
+            item.display_name = Some(percent_decode(last_segment));
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+/// An asynchronous WebDAV client.
+///
+/// The underlying HTTP client is injectable so callers can configure TLS,
+/// redirect behavior, proxies, and cookie jars, and tests can use loopback
+/// fixtures without contacting an external server.
+pub struct Client {
+    server: Url,
+    base_path: String,
+    cached_base_href: Mutex<Option<String>>,
+    credentials: Option<(String, String)>,
+    custom_headers: HeaderMap,
+    user_agent: Option<HeaderValue>,
+    http: reqwest::Client,
+}
+
+impl Client {
+    /// Creates a client for an HTTP or HTTPS WebDAV server.
+    pub fn new(server: impl AsRef<str>) -> Result<Self, WebDavError> {
+        let mut server = Url::parse(server.as_ref())
+            .map_err(|error| WebDavError::InvalidServer(error.to_string()))?;
+        if !matches!(server.scheme(), "http" | "https") || server.host_str().is_none() {
+            return Err(WebDavError::InvalidServer(
+                "only absolute HTTP and HTTPS URLs are supported".to_owned(),
+            ));
+        }
+        server.set_path("/");
+        server.set_query(None);
+        server.set_fragment(None);
+        Ok(Self {
+            server,
+            base_path: "/".to_owned(),
+            cached_base_href: Mutex::new(None),
+            credentials: None,
+            custom_headers: HeaderMap::new(),
+            user_agent: None,
+            http: reqwest::Client::builder().build()?,
+        })
+    }
+
+    /// Sets the root path used for WebDAV resources (default: `/`).
+    #[must_use]
+    pub fn with_base_path(mut self, path: impl AsRef<str>) -> Self {
+        let trimmed = path.as_ref().trim_matches('/');
+        self.base_path = if trimmed.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{trimmed}/")
+        };
+        self.cached_base_href = Mutex::new(None);
+        self
+    }
+
+    /// Sets credentials used for HTTP Basic authentication.
+    #[must_use]
+    pub fn with_credentials(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.credentials = Some((username.into(), password.into()));
+        self
+    }
+
+    /// Sets a caller-configured reqwest client.
+    #[must_use]
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = http;
+        self
+    }
+
+    /// Sets a custom User-Agent request header.
+    pub fn with_user_agent(mut self, user_agent: &str) -> Result<Self, WebDavError> {
+        self.user_agent = Some(HeaderValue::from_str(user_agent).map_err(|error| {
+            WebDavError::InvalidInput(format!("invalid User-Agent header: {error}"))
+        })?);
+        Ok(self)
+    }
+
+    /// Adds a header that will be included in all requests.
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self, WebDavError> {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        self.custom_headers.insert(name, value);
+        Ok(self)
+    }
+
+    /// Resolves a WebDAV path to an absolute URL, including base-path discovery.
+    pub async fn get_server_url(
+        &self,
+        path: &str,
+        append_trailing_slash: bool,
+    ) -> Result<Url, WebDavError> {
+        if let Ok(url) = Url::parse(path)
+            && matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+        {
+            return Ok(url);
+        }
+
+        let base_href = self.discover_base_href().await?;
+        let mut root = self.resolve_href(&base_href, "")?;
+        if path.is_empty() {
+            return Ok(root);
+        }
+
+        let target_path = if path_starts_with_base(path, root.path()) {
+            path.to_owned()
+        } else {
+            format!(
+                "{}/{}",
+                root.path().trim_end_matches('/'),
+                path.trim_start_matches('/')
+            )
+        };
+        root = root
+            .join(&encode_path(&target_path))
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        if append_trailing_slash && !root.path().ends_with('/') {
+            let new_path = format!("{}/", root.path());
+            root = root
+                .join(&new_path)
+                .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        }
+        Ok(root)
+    }
+
+    /// Lists files and directories below `path`.
+    pub async fn list(&self, path: &str, depth: Option<u32>) -> Result<Vec<Item>, WebDavError> {
+        let url = self.get_server_url(path, true).await?;
+        let response = self.propfind(url.clone(), depth).await?;
+        let items = parse_multistatus(&response.text().await?)?;
+        Ok(items
+            .into_iter()
+            .filter(|item| !item.is_collection || !same_resource(&url, &item.href))
+            .collect())
+    }
+
+    /// Lists an AllSync/Nextcloud-style shared path, explicitly using Basic auth.
+    pub async fn list_shared(
+        &self,
+        path: &str,
+        depth: Option<u32>,
+    ) -> Result<Vec<Item>, WebDavError> {
+        let url = self.shared_url(path)?;
+        let response = self.propfind(url.clone(), depth).await?;
+        let items = parse_multistatus(&response.text().await?)?;
+        Ok(items
+            .into_iter()
+            .filter(|item| !item.is_collection || !same_resource(&url, &item.href))
+            .collect())
+    }
+
+    /// Compatibility alias for the former curl implementation.
+    pub async fn list_shared_curl(
+        &self,
+        path: &str,
+        depth: Option<u32>,
+    ) -> Result<Vec<Item>, WebDavError> {
+        self.list_shared(path, depth).await
+    }
+
+    /// Retrieves metadata for a directory.
+    pub async fn get_folder(&self, path: &str) -> Result<Item, WebDavError> {
+        self.get_item(path, true).await
+    }
+
+    /// Retrieves metadata for a file.
+    pub async fn get_file(&self, path: &str) -> Result<Item, WebDavError> {
+        self.get_item(path, false).await
+    }
+
+    /// Downloads a file and returns its bytes.
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>, WebDavError> {
+        self.download_with_headers(path, None).await
+    }
+
+    /// Downloads a byte range (inclusive endpoints), returning the response bytes.
+    pub async fn download_partial(
+        &self,
+        path: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, WebDavError> {
+        if end < start {
+            return Err(WebDavError::InvalidInput(
+                "range end must not be less than range start".to_owned(),
+            ));
+        }
+        let range = HeaderValue::from_str(&format!("bytes={start}-{end}"))
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("translate"),
+            HeaderValue::from_static("f"),
+        );
+        headers.insert(reqwest::header::RANGE, range);
+        self.download_with_headers(path, Some(headers)).await
+    }
+
+    /// Uploads bytes to `name` inside `remote_path`.
+    pub async fn upload(
+        &self,
+        remote_path: &str,
+        content: &[u8],
+        name: &str,
+    ) -> Result<bool, WebDavError> {
+        let path = join_resource(remote_path, name);
+        let url = self.get_server_url(&path, false).await?;
+        let response = self
+            .send(
+                Method::PUT,
+                url,
+                self.custom_headers.clone(),
+                Some(content.to_vec()),
+            )
+            .await?;
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::NO_CONTENT, StatusCode::CREATED],
+            "Failed uploading file.",
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Uploads a segment at the requested byte range.
+    pub async fn upload_partial(
+        &self,
+        remote_path: &str,
+        content: &[u8],
+        name: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<bool, WebDavError> {
+        if start.checked_add(content.len() as u64) != Some(end) {
+            return Err(WebDavError::InvalidInput(
+                "content length plus start must equal end".to_owned(),
+            ));
+        }
+        let path = join_resource(remote_path, name);
+        let url = self.get_server_url(&path, false).await?;
+        let mut headers = self.custom_headers.clone();
+        headers.insert(
+            reqwest::header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/*"))
+                .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
+        );
+        let response = self
+            .send(Method::PUT, url, headers, Some(content.to_vec()))
+            .await?;
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::NO_CONTENT, StatusCode::CREATED],
+            "Failed uploading file.",
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Creates a directory.
+    pub async fn create_dir(&self, remote_path: &str, name: &str) -> Result<bool, WebDavError> {
+        let path = join_resource(remote_path, name);
+        let url = self.get_server_url(&path, false).await?;
+        let method = Method::from_bytes(b"MKCOL")
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        let response = self
+            .send(method, url, self.custom_headers.clone(), None)
+            .await?;
+        if response.status() == StatusCode::CONFLICT {
+            return Err(status_error(response, "Failed creating folder.", true).await);
+        }
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::NO_CONTENT, StatusCode::CREATED],
+            "Failed creating folder.",
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Deletes a directory.
+    pub async fn delete_folder(&self, path: &str) -> Result<(), WebDavError> {
+        self.delete(path, true).await
+    }
+
+    /// Deletes a file.
+    pub async fn delete_file(&self, path: &str) -> Result<(), WebDavError> {
+        self.delete(path, false).await
+    }
+
+    /// Moves a directory.
+    pub async fn move_folder(&self, source: &str, destination: &str) -> Result<bool, WebDavError> {
+        self.transfer_resource("MOVE", source, destination, true)
+            .await
+    }
+
+    /// Moves a file.
+    pub async fn move_file(&self, source: &str, destination: &str) -> Result<bool, WebDavError> {
+        self.transfer_resource("MOVE", source, destination, false)
+            .await
+    }
+
+    /// Copies a file.
+    pub async fn copy_file(&self, source: &str, destination: &str) -> Result<bool, WebDavError> {
+        self.transfer_resource("COPY", source, destination, false)
+            .await
+    }
+
+    /// Copies a directory.
+    pub async fn copy_folder(&self, source: &str, destination: &str) -> Result<bool, WebDavError> {
+        self.transfer_resource("COPY", source, destination, true)
+            .await
+    }
+
+    async fn get_item(&self, path: &str, folder: bool) -> Result<Item, WebDavError> {
+        let url = self.get_server_url(path, folder).await?;
+        let response = self.propfind(url, Some(1)).await?;
+        parse_multistatus(&response.text().await?)?
+            .into_iter()
+            .next()
+            .ok_or(WebDavError::MissingItem)
+    }
+
+    async fn propfind(&self, url: Url, depth: Option<u32>) -> Result<Response, WebDavError> {
+        let mut headers = self.custom_headers.clone();
+        if let Some(depth) = depth {
+            headers.insert(
+                HeaderName::from_static("depth"),
+                HeaderValue::from_str(&depth.to_string())
+                    .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
+            );
+        }
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/xml"),
+        );
+        let body = PROPFIND_BODY.as_bytes().to_vec();
+        let response = self
+            .send(
+                Method::from_bytes(b"PROPFIND")
+                    .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
+                url,
+                headers,
+                Some(body),
+            )
+            .await?;
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::MULTI_STATUS],
+            "Failed retrieving items in folder.",
+        )
+        .await
+    }
+
+    async fn download_with_headers(
+        &self,
+        path: &str,
+        additional_headers: Option<HeaderMap>,
+    ) -> Result<Vec<u8>, WebDavError> {
+        let url = self.get_server_url(path, false).await?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("translate"),
+            HeaderValue::from_static("f"),
+        );
+        headers.extend(self.custom_headers.clone());
+        if let Some(extra) = additional_headers {
+            headers.extend(extra);
+        }
+        let response = self.send(Method::GET, url, headers, None).await?;
+        if response.status() != StatusCode::OK && response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(status_error(response, "Failed retrieving file.", false).await);
+        }
+        Ok(response.bytes().await?.to_vec())
+    }
+
+    async fn delete(&self, path: &str, folder: bool) -> Result<(), WebDavError> {
+        let url = self.get_server_url(path, folder).await?;
+        let response = self
+            .send(Method::DELETE, url, self.custom_headers.clone(), None)
+            .await?;
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::NO_CONTENT],
+            "Failed deleting item.",
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn transfer_resource(
+        &self,
+        method: &str,
+        source: &str,
+        destination: &str,
+        folder: bool,
+    ) -> Result<bool, WebDavError> {
+        let source_url = self.get_server_url(source, folder).await?;
+        let destination_url = self.get_server_url(destination, folder).await?;
+        let mut headers = self.custom_headers.clone();
+        headers.insert(
+            HeaderName::from_static("destination"),
+            HeaderValue::from_str(destination_url.as_str())
+                .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
+        );
+        let is_move = method == "MOVE";
+        let method = Method::from_bytes(method.as_bytes())
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+        let body = method.as_str().as_bytes().to_vec();
+        let response = self.send(method, source_url, headers, Some(body)).await?;
+        ensure_allowed(
+            response,
+            &[StatusCode::OK, StatusCode::CREATED],
+            if is_move {
+                "Failed moving file."
+            } else {
+                "Failed copying file."
+            },
+        )
+        .await?;
+        Ok(true)
+    }
+
+    async fn discover_base_href(&self) -> Result<String, WebDavError> {
+        if let Some(href) = self
+            .cached_base_href
+            .lock()
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))?
+            .clone()
+        {
+            return Ok(href);
+        }
+        let url = self.build_url(&self.base_path)?;
+        let response = self.propfind(url, Some(1)).await?;
+        let href = parse_multistatus(&response.text().await?)?
+            .into_iter()
+            .next()
+            .ok_or(WebDavError::MissingItem)?
+            .href;
+        *self
+            .cached_base_href
+            .lock()
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))? = Some(href.clone());
+        Ok(href)
+    }
+
+    fn shared_url(&self, path: &str) -> Result<Url, WebDavError> {
+        let base = self.base_path.trim_end_matches('/');
+        let normalized_path = path.replace('\\', "/");
+        let encoded_path = encode_path(&normalized_path);
+        let joined = if encoded_path.trim_matches('/').is_empty() {
+            if base.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{base}/")
+            }
+        } else if base.is_empty() {
+            format!("/{}/", encoded_path.trim_matches('/'))
+        } else {
+            format!("{base}/{}/", encoded_path.trim_matches('/'))
+        };
+        self.build_url(&joined)
+    }
+
+    fn build_url(&self, path: &str) -> Result<Url, WebDavError> {
+        let path = encode_path(path);
+        let absolute_path = if path.starts_with('/') {
+            path
+        } else {
+            format!("/{path}")
+        };
+        self.server
+            .join(&absolute_path)
+            .map_err(|error| WebDavError::InvalidInput(error.to_string()))
+    }
+
+    fn resolve_href(&self, href: &str, relative_path: &str) -> Result<Url, WebDavError> {
+        if let Ok(mut absolute) = Url::parse(href)
+            && matches!(absolute.scheme(), "http" | "https")
+            && absolute.host_str().is_some()
+        {
+            if !relative_path.is_empty() {
+                let joined = format!(
+                    "{}/{}",
+                    absolute.path().trim_end_matches('/'),
+                    relative_path.trim_start_matches('/')
+                );
+                absolute = absolute
+                    .join(&encode_path(&joined))
+                    .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
+            }
+            return Ok(absolute);
+        }
+        let base = if href.trim().is_empty() {
+            self.base_path.as_str()
+        } else {
+            href
+        };
+        let path = if relative_path.is_empty() {
+            base.to_owned()
+        } else {
+            format!(
+                "{}/{}",
+                base.trim_end_matches('/'),
+                relative_path.trim_start_matches('/')
+            )
+        };
+        self.build_url(&path)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        mut headers: HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, WebDavError> {
+        if let Some(user_agent) = &self.user_agent {
+            headers.insert(USER_AGENT, user_agent.clone());
+        } else {
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_static(concat!("webdav-client/", env!("CARGO_PKG_VERSION"))),
+            );
+        }
+        let mut request = self.http.request(method, url).headers(headers);
+        if let Some((username, password)) = self.credentials.as_ref() {
+            request = request.basic_auth(username, Some(password));
+        }
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        Ok(request.send().await?)
+    }
+}
+
+async fn ensure_allowed(
+    response: Response,
+    allowed: &[StatusCode],
+    message: &str,
+) -> Result<Response, WebDavError> {
+    if allowed.contains(&response.status()) {
+        Ok(response)
+    } else {
+        Err(status_error(response, message, false).await)
+    }
+}
+
+async fn status_error(response: Response, message: &str, conflict: bool) -> WebDavError {
+    let status = response.status().as_u16();
+    let response_message = response.text().await.unwrap_or_else(|_| String::new());
+    let message = if response_message.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message} {response_message}")
+    };
+    if conflict {
+        WebDavError::Conflict { status, message }
+    } else {
+        WebDavError::HttpStatus { status, message }
+    }
+}
+
+fn read_property(item: &mut Item, property: roxmltree::Node<'_, '_>) {
+    let value = property.text().unwrap_or_default();
+    match property.tag_name().name().to_ascii_lowercase().as_str() {
+        "creationdate" => item.creation_date = parse_date(value),
+        "getlastmodified" => item.last_modified = parse_date(value),
+        "displayname" if !value.is_empty() => item.display_name = Some(value.to_owned()),
+        "getcontentlength" => {
+            if let Ok(length) = value.trim().parse::<u64>() {
+                item.content_length = Some(length);
+            }
+        }
+        "getcontenttype" => item.content_type = Some(value.to_owned()),
+        "getetag" => item.etag = Some(value.to_owned()),
+        "iscollection" => item.is_collection = read_bool(value),
+        "resourcetype" => {
+            item.is_collection = property
+                .children()
+                .any(|node| node.is_element() && named(node, "collection"));
+        }
+        "hidden" | "ishidden" => {
+            item.is_hidden = property.children().all(|node| !node.is_element())
+                && value.trim().is_empty()
+                || read_bool(value);
+        }
+        _ => {}
+    }
+}
+
+fn parse_date(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .map(|date| date.with_timezone(&Utc))
+        .or_else(|_| {
+            DateTime::parse_from_rfc2822(value.trim()).map(|date| date.with_timezone(&Utc))
+        })
+        .ok()
+}
+
+fn read_bool(value: &str) -> bool {
+    value.trim() == "1" || value.trim().eq_ignore_ascii_case("true")
+}
+
+fn is_success_status(status: &str) -> bool {
+    if status.trim().is_empty() {
+        return true;
+    }
+    status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|code| (200..300).contains(&code))
+}
+
+fn named(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
+    node.tag_name().name().eq_ignore_ascii_case(name)
+}
+
+fn child<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    node.children()
+        .find(|child| child.is_element() && named(*child, name))
+}
+
+fn path_starts_with_base(path: &str, base_path: &str) -> bool {
+    path.trim_start_matches('/')
+        .to_ascii_lowercase()
+        .starts_with(
+            base_path
+                .trim_start_matches('/')
+                .to_ascii_lowercase()
+                .as_str(),
+        )
+}
+
+fn same_resource(parent: &Url, href: &str) -> bool {
+    let resolved = parent.join(href);
+    let Ok(resolved) = resolved else {
+        return false;
+    };
+    percent_decode(resolved.path().trim_end_matches('/'))
+        .eq_ignore_ascii_case(&percent_decode(parent.path().trim_end_matches('/')))
+}
+
+fn join_resource(parent: &str, name: &str) -> String {
+    format!(
+        "{}/{}",
+        parent.trim_end_matches('/'),
+        name.trim_start_matches('/')
+    )
+}
+
+fn encode_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut encoded = String::with_capacity(path.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%'
+            && index + 2 < bytes.len()
+            && bytes[index + 1].is_ascii_hexdigit()
+            && bytes[index + 2].is_ascii_hexdigit()
+        {
+            encoded.push('%');
+            encoded.push(char::from(bytes[index + 1]));
+            encoded.push(char::from(bytes[index + 2]));
+            index += 3;
+        } else if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            encoded.push(char::from(byte));
+            index += 1;
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+            index += 1;
+        }
+    }
+    encoded
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16);
+            let low = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push(((high << 4) | low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
