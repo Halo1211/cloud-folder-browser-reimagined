@@ -1,11 +1,15 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::{Method, Response, StatusCode, Url};
 use thiserror::Error;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?><d:propfind xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns" xmlns:ocs="http://open-collaboration-services.org/ns"><d:allprop/></d:propfind>"#;
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// A metadata record returned by a WebDAV multistatus response.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +42,10 @@ pub enum WebDavError {
     Conflict { status: u16, message: String },
     #[error("invalid WebDAV request: {0}")]
     InvalidInput(String),
+    #[error("WebDAV download was cancelled")]
+    Cancelled,
+    #[error("WebDAV download output failed: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 impl WebDavError {
@@ -50,7 +58,9 @@ impl WebDavError {
             | Self::Request(_)
             | Self::InvalidXml(_)
             | Self::MissingItem
-            | Self::InvalidInput(_) => None,
+            | Self::InvalidInput(_)
+            | Self::Cancelled
+            | Self::Io(_) => None,
         }
     }
 }
@@ -130,6 +140,10 @@ pub struct Client {
 
 impl Client {
     /// Creates a client for an HTTP or HTTPS WebDAV server.
+    ///
+    /// The default HTTP client applies a 10-minute request timeout, matching
+    /// the C# client's `Timeout = TimeSpan(0, 10, 0)`. Automatic gzip/deflate
+    /// decompression is enabled, mirroring `AutomaticDecompression = Deflate | GZip`.
     pub fn new(server: impl AsRef<str>) -> Result<Self, WebDavError> {
         let mut server = Url::parse(server.as_ref())
             .map_err(|error| WebDavError::InvalidServer(error.to_string()))?;
@@ -148,7 +162,9 @@ impl Client {
             credentials: None,
             custom_headers: HeaderMap::new(),
             user_agent: None,
-            http: reqwest::Client::builder().build()?,
+            http: reqwest::Client::builder()
+                .timeout(DEFAULT_REQUEST_TIMEOUT)
+                .build()?,
         })
     }
 
@@ -312,6 +328,89 @@ impl Client {
         );
         headers.insert(reqwest::header::RANGE, range);
         self.download_with_headers(path, Some(headers)).await
+    }
+
+    /// Downloads a file or inclusive byte range directly into an async writer.
+    ///
+    /// The progress callback receives the cumulative number of bytes written
+    /// and the response body's total size, if known. Cancellation returns
+    /// [`WebDavError::Cancelled`]; bytes already written are left with the
+    /// caller to keep or discard.
+    pub async fn download_to_writer<W, F>(
+        &self,
+        path: &str,
+        writer: &mut W,
+        range: Option<(u64, u64)>,
+        mut progress: F,
+        cancellation: CancellationToken,
+    ) -> Result<(), WebDavError>
+    where
+        W: AsyncWrite + Unpin,
+        F: FnMut(u64, Option<u64>),
+    {
+        if cancellation.is_cancelled() {
+            return Err(WebDavError::Cancelled);
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("translate"),
+            HeaderValue::from_static("f"),
+        );
+        headers.extend(self.custom_headers.clone());
+        if let Some((start, end)) = range {
+            if end < start {
+                return Err(WebDavError::InvalidInput(
+                    "range end must not be less than range start".to_owned(),
+                ));
+            }
+            headers.insert(
+                reqwest::header::RANGE,
+                HeaderValue::from_str(&format!("bytes={start}-{end}"))
+                    .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
+            );
+        }
+
+        let url = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
+            url = self.get_server_url(path, false) => url?,
+        };
+        let response = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
+            response = self.send(Method::GET, url, headers, None) => response?,
+        };
+        if response.status() != StatusCode::OK && response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(status_error(response, "Failed retrieving file.", false).await);
+        }
+
+        let total = response.content_length();
+        let mut response = response;
+        let mut downloaded = 0_u64;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
+                chunk = response.chunk() => chunk?,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
+                result = writer.write_all(&chunk) => result?,
+            }
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            progress(downloaded, total);
+        }
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
+            result = writer.flush() => result?,
+        }
+        Ok(())
     }
 
     /// Uploads bytes to `name` inside `remote_path`.
@@ -706,13 +805,49 @@ fn read_property(item: &mut Item, property: roxmltree::Node<'_, '_>) {
     }
 }
 
+/// Parses a server timestamp leniently, mirroring the C#
+/// `DateTime.TryParse(value, InvariantCulture, AssumeUniversal | AdjustToUniversal)`:
+/// values with an explicit offset are converted to UTC, and values with no
+/// timezone at all are assumed to already be UTC.
 fn parse_date(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.trim())
-        .map(|date| date.with_timezone(&Utc))
-        .or_else(|_| {
-            DateTime::parse_from_rfc2822(value.trim()).map(|date| date.with_timezone(&Utc))
-        })
-        .ok()
+    let value = value.trim();
+    if let Ok(date) = DateTime::parse_from_rfc3339(value) {
+        return Some(date.with_timezone(&Utc));
+    }
+    if let Ok(date) = DateTime::parse_from_rfc2822(value) {
+        return Some(date.with_timezone(&Utc));
+    }
+    // Offsets without a colon (e.g. `+0000`), which RFC 3339 parsing rejects.
+    for format in ["%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z"] {
+        if let Ok(date) = DateTime::parse_from_str(value, format) {
+            return Some(date.with_timezone(&Utc));
+        }
+    }
+    // Timezone-free datetimes are UTC (AssumeUniversal in the C# original).
+    for format in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.fZ",
+        "%Y/%m/%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+        "%a, %d %b %Y %H:%M:%S%.f",
+        "%d %b %Y %H:%M:%S%.f",
+        "%m/%d/%Y %H:%M:%S%.f",
+        "%m/%d/%Y %H:%M",
+    ] {
+        if let Ok(date) = chrono::NaiveDateTime::parse_from_str(value, format) {
+            return Some(date.and_utc());
+        }
+    }
+    for format in ["%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y"] {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(value, format)
+            && let Some(date) = date.and_hms_opt(0, 0, 0)
+        {
+            return Some(date.and_utc());
+        }
+    }
+    None
 }
 
 fn read_bool(value: &str) -> bool {
@@ -815,4 +950,59 @@ fn percent_decode(value: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&decoded).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{DEFAULT_REQUEST_TIMEOUT, parse_date};
+
+    #[test]
+    fn default_request_timeout_is_ten_minutes() {
+        assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(10 * 60));
+    }
+
+    #[test]
+    fn timezone_free_dates_are_treated_as_utc() {
+        for (value, expected) in [
+            ("2024-01-02T03:04:05", "2024-01-02T03:04:05+00:00"),
+            ("2024-01-02T03:04:05.25", "2024-01-02T03:04:05.250+00:00"),
+            ("2024-01-02 03:04:05", "2024-01-02T03:04:05+00:00"),
+            ("2024-01-02 03:04:05Z", "2024-01-02T03:04:05+00:00"),
+            ("2024/01/02 03:04:05", "2024-01-02T03:04:05+00:00"),
+            ("2024-01-02T03:04", "2024-01-02T03:04:00+00:00"),
+            ("Tue, 02 Jan 2024 03:04:05", "2024-01-02T03:04:05+00:00"),
+            ("02 Jan 2024 03:04:05", "2024-01-02T03:04:05+00:00"),
+            ("2024-01-02", "2024-01-02T00:00:00+00:00"),
+        ] {
+            assert_eq!(
+                parse_date(value).map(|date| date.to_rfc3339()),
+                Some(expected.to_owned()),
+                "unexpected parse for {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_with_offsets_are_converted_to_utc() {
+        for (value, expected) in [
+            ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05+00:00"),
+            ("2024-01-02T03:04:05+02:00", "2024-01-02T01:04:05+00:00"),
+            ("2024-01-02T03:04:05+0200", "2024-01-02T01:04:05+00:00"),
+            ("Tue, 02 Jan 2024 03:04:05 GMT", "2024-01-02T03:04:05+00:00"),
+        ] {
+            assert_eq!(
+                parse_date(value).map(|date| date.to_rfc3339()),
+                Some(expected.to_owned()),
+                "unexpected parse for {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn unparseable_dates_stay_none() {
+        assert_eq!(parse_date("not a date"), None);
+        assert_eq!(parse_date(""), None);
+    }
 }

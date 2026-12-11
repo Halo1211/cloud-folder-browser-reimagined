@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::Url;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use webdav_client::{Client, Item, WebDavError, parse_multistatus};
 
 const EMPTY_MULTISTATUS: &str = r#"<d:multistatus xmlns:d="DAV:" />"#;
@@ -28,6 +30,7 @@ struct CapturedRequest {
 }
 
 type MockResponse = (u16, &'static str, Vec<(String, String)>);
+type MockResponseBytes = (u16, Vec<u8>, Vec<(String, String)>);
 
 async fn mock_server(
     responses: Vec<(u16, &'static str)>,
@@ -43,6 +46,18 @@ async fn mock_server(
 
 async fn mock_server_with_headers(
     responses: Vec<MockResponse>,
+) -> io::Result<(String, tokio::task::JoinHandle<Vec<CapturedRequest>>)> {
+    mock_server_with_body_bytes(
+        responses
+            .into_iter()
+            .map(|(status, body, headers)| (status, body.as_bytes().to_vec(), headers))
+            .collect(),
+    )
+    .await
+}
+
+async fn mock_server_with_body_bytes(
+    responses: Vec<MockResponseBytes>,
 ) -> io::Result<(String, tokio::task::JoinHandle<Vec<CapturedRequest>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -89,11 +104,13 @@ async fn mock_server_with_headers(
                 response.push_str(&format!("{name}: {value}\r\n"));
             }
             response.push_str("\r\n");
-            response.push_str(body);
             stream
                 .write_all(response.as_bytes())
                 .await
-                .unwrap_or_else(|error| panic!("test response is writable: {error}"));
+                .unwrap_or_else(|error| panic!("test response headers are writable: {error}"));
+            // A cancelled streaming download may drop the connection before
+            // the whole body is written; a broken pipe here is expected.
+            let _ = stream.write_all(&body).await;
         }
         captured
     });
@@ -145,6 +162,69 @@ fn parser_rejects_malformed_xml() {
         parse_multistatus("<d:multistatus"),
         Err(WebDavError::InvalidXml(_))
     ));
+}
+
+#[test]
+fn parser_treats_timezone_free_dates_as_utc() {
+    let xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:href>/file</d:href><d:propstat><d:prop>
+        <d:creationdate>2024-01-02T03:04:05</d:creationdate>
+        <d:getlastmodified>2024-01-02 03:04:05</d:getlastmodified>
+      </d:prop></d:propstat></d:response>
+    </d:multistatus>"#;
+
+    let items = must(parse_multistatus(xml), "timezone-free dates parse");
+    let item = &items[0];
+    assert_eq!(
+        item.creation_date.map(|date| date.to_rfc3339()),
+        Some("2024-01-02T03:04:05+00:00".to_owned())
+    );
+    assert_eq!(
+        item.last_modified.map(|date| date.to_rfc3339()),
+        Some("2024-01-02T03:04:05+00:00".to_owned())
+    );
+}
+
+#[test]
+fn parser_skips_response_without_href_independently() {
+    let xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength></d:prop></d:propstat></d:response>
+      <d:response><d:href>/valid</d:href></d:response>
+    </d:multistatus>"#;
+
+    let items = must(parse_multistatus(xml), "responses without href are skipped");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].href, "/valid");
+}
+
+#[test]
+fn parser_treats_missing_propstat_status_as_success() {
+    let xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:href>/file</d:href><d:propstat><d:prop>
+        <d:getcontentlength>4</d:getcontentlength>
+      </d:prop></d:propstat></d:response>
+    </d:multistatus>"#;
+
+    let items = must(
+        parse_multistatus(xml),
+        "missing propstat status is successful",
+    );
+    assert_eq!(items[0].content_length, Some(4));
+}
+
+#[test]
+fn parser_treats_hidden_zero_as_false_and_preserves_plus_in_name() {
+    // Mirrors WebDavListing_PreservesPlusAndHonorsHiddenFalse in the C# suite.
+    let xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:href>/a+b.bin</d:href><d:propstat><d:prop>
+        <d:ishidden>0</d:ishidden><d:getcontentlength>4</d:getcontentlength>
+      </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+    </d:multistatus>"#;
+
+    let items = must(parse_multistatus(xml), "hidden zero parses");
+    assert!(!items[0].is_hidden);
+    assert_eq!(items[0].display_name.as_deref(), Some("a+b.bin"));
+    assert_eq!(items[0].content_length, Some(4));
 }
 
 #[tokio::test]
@@ -251,6 +331,215 @@ async fn partial_download_sends_the_requested_range_header() {
         requests[1].headers.get("translate").map(String::as_str),
         Some("f")
     );
+}
+
+#[tokio::test]
+async fn streaming_download_writes_bytes_reports_progress_and_sends_range() {
+    let (server, requests) = must(
+        mock_server(vec![(207, ROOT_RESPONSE), (206, "123")]).await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+    let mut output = Vec::new();
+    let mut progress = Vec::new();
+
+    client
+        .download_to_writer(
+            "file.bin",
+            &mut output,
+            Some((3, 5)),
+            |downloaded, total| progress.push((downloaded, total)),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("streaming download succeeds: {error}"));
+
+    assert_eq!(output, b"123");
+    assert_eq!(progress, vec![(3, Some(3))]);
+    let requests = must(requests.await, "mock server exits");
+    assert_eq!(
+        requests[1].headers.get("range").map(String::as_str),
+        Some("bytes=3-5")
+    );
+}
+
+#[tokio::test]
+async fn streaming_download_honors_a_cancelled_token_before_requesting() {
+    let (server, requests) = must(mock_server(vec![]).await, "mock server starts");
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+    let token = CancellationToken::new();
+    token.cancel();
+    let mut output = Vec::new();
+
+    let result = client
+        .download_to_writer("file.bin", &mut output, None, |_, _| {}, token)
+        .await;
+
+    assert!(matches!(result, Err(WebDavError::Cancelled)));
+    assert!(output.is_empty());
+    assert!(must(requests.await, "mock server exits").is_empty());
+}
+
+#[tokio::test]
+async fn streaming_download_stops_when_cancelled_after_progress() {
+    let responses = vec![
+        (207, ROOT_RESPONSE.as_bytes().to_vec(), Vec::new()),
+        (200, vec![b'x'; 1024 * 1024], Vec::new()),
+    ];
+    let (server, requests) = must(
+        mock_server_with_body_bytes(responses).await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+    let token = CancellationToken::new();
+    let progress_token = token.clone();
+    let mut output = Vec::new();
+
+    let result = client
+        .download_to_writer(
+            "file.bin",
+            &mut output,
+            None,
+            move |_, _| progress_token.cancel(),
+            token,
+        )
+        .await;
+
+    assert!(matches!(result, Err(WebDavError::Cancelled)));
+    assert!(!output.is_empty());
+    assert!(output.len() < 1024 * 1024);
+    let requests = must(requests.await, "mock server exits");
+    assert_eq!(requests.len(), 2);
+}
+
+#[tokio::test]
+async fn streaming_download_cancellation_interrupts_base_discovery() {
+    let listener = must(
+        TcpListener::bind("127.0.0.1:0").await,
+        "test listener binds",
+    );
+    let address = must(listener.local_addr(), "test listener has an address");
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = must(listener.accept().await, "client connects");
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        loop {
+            let count = must(stream.read(&mut buffer).await, "request is readable");
+            if count == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..count]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(accepted_tx.send(()).is_ok());
+        let _ = release_rx.await;
+    });
+    let client = Client::new(format!("http://{address}"))
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+    let token = CancellationToken::new();
+    let request_token = token.clone();
+    let request = tokio::spawn(async move {
+        let mut output = Vec::new();
+        client
+            .download_to_writer("file.bin", &mut output, None, |_, _| {}, request_token)
+            .await
+    });
+
+    must(accepted_rx.await, "base discovery request starts");
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), request).await;
+    let _ = release_tx.send(());
+    must(server.await, "test server exits");
+
+    let joined = must(
+        must(result, "cancellation completes promptly"),
+        "streaming download task exits",
+    );
+    assert!(matches!(joined, Err(WebDavError::Cancelled)));
+}
+
+#[tokio::test]
+async fn downloads_automatically_decompress_gzip_and_deflate() {
+    let gzip = vec![
+        31, 139, 8, 0, 3, 228, 27, 107, 2, 255, 75, 206, 207, 45, 40, 74, 45, 46, 78, 77, 81, 40,
+        72, 172, 204, 201, 79, 76, 1, 0, 36, 26, 216, 213, 18, 0, 0, 0,
+    ];
+    let deflate = vec![
+        120, 156, 75, 206, 207, 45, 40, 74, 45, 46, 78, 77, 81, 40, 72, 172, 204, 201, 79, 76, 1,
+        0, 69, 197, 7, 64,
+    ];
+
+    for (encoding, body) in [("gzip", gzip), ("deflate", deflate)] {
+        let responses = vec![
+            (207, ROOT_RESPONSE.as_bytes().to_vec(), Vec::new()),
+            (
+                200,
+                body,
+                vec![("Content-Encoding".to_owned(), encoding.to_owned())],
+            ),
+        ];
+        let (server, requests) = must(
+            mock_server_with_body_bytes(responses).await,
+            "mock server starts",
+        );
+        let client = Client::new(server)
+            .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+            .with_base_path("/dav/");
+
+        let downloaded = client
+            .download("file.bin")
+            .await
+            .unwrap_or_else(|error| panic!("compressed download succeeds: {error}"));
+
+        assert_eq!(downloaded, b"compressed payload");
+        let requests = must(requests.await, "mock server exits");
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1]
+                .headers
+                .get("accept-encoding")
+                .is_some_and(|header| header.contains(encoding))
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_shared_listing_excludes_the_requested_parent_collection() {
+    const LISTING: &str = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:href>/dav/folder/</d:href>
+        <d:propstat><d:prop><d:resourcetype><d:collection /></d:resourcetype></d:prop>
+          <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+      <d:response><d:href>/dav/folder/child/</d:href>
+        <d:propstat><d:prop><d:resourcetype><d:collection /></d:resourcetype></d:prop>
+          <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+    </d:multistatus>"#;
+    let (server, requests) = must(
+        mock_server(vec![(207, ROOT_RESPONSE), (207, LISTING)]).await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+
+    let items = client
+        .list("folder", Some(1))
+        .await
+        .unwrap_or_else(|error| panic!("folder listing succeeds: {error}"));
+
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].href, "/dav/folder/child/");
+    let _ = must(requests.await, "mock server exits");
 }
 
 #[tokio::test]

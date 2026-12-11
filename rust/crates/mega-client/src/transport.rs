@@ -1,0 +1,366 @@
+use num_bigint::BigUint;
+use reqwest::blocking::Client as HttpClient;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::{
+    crypto::{decrypt_key, generate_auth_infos},
+    download::decrypt_download_data,
+    encoding::{decode_base64_url, encode_base64_url},
+    error::{MegaError, Result},
+    link::{parse_file_link, parse_folder_link},
+    node::{Node, PublicNode, decode_nodes},
+};
+
+const API_URL: &str = "https://g.api.mega.co.nz/cs";
+
+/// Network seam for the MEGA client. Tests can supply an in-memory transport
+/// and never make an external request.
+pub trait MegaTransport {
+    fn post_json(&self, url: &str, body: &str) -> Result<String>;
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>>;
+}
+
+#[derive(Clone)]
+pub struct ReqwestTransport {
+    client: HttpClient,
+}
+
+impl Default for ReqwestTransport {
+    fn default() -> Self {
+        Self {
+            client: HttpClient::new(),
+        }
+    }
+}
+
+impl MegaTransport for ReqwestTransport {
+    fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        self.client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_owned())
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::text)
+            .map_err(|error| MegaError::new(format!("MEGA API request failed: {error}")))
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        self.client
+            .get(url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::bytes)
+            .map(|bytes| bytes.to_vec())
+            .map_err(|error| MegaError::new(format!("MEGA download request failed: {error}")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionToken {
+    #[serde(rename = "SessionId")]
+    pub session_id: String,
+    #[serde(rename = "MasterKey")]
+    pub master_key: Vec<u8>,
+}
+
+impl SessionToken {
+    pub fn new(session_id: impl Into<String>, master_key: Vec<u8>) -> Result<Self> {
+        let session_id = session_id.into();
+        if session_id.is_empty() || master_key.len() != 16 {
+            return Err(MegaError::invalid_data("invalid MEGA session token"));
+        }
+        Ok(Self {
+            session_id,
+            master_key,
+        })
+    }
+}
+
+pub struct MegaClient<T: MegaTransport> {
+    transport: T,
+    session: Option<SessionToken>,
+    application_key: String,
+    sequence_index: u32,
+}
+
+impl<T: MegaTransport> MegaClient<T> {
+    pub fn new(transport: T) -> Self {
+        Self {
+            transport,
+            session: None,
+            application_key: "axhQiYyQ".to_owned(),
+            sequence_index: 0,
+        }
+    }
+
+    pub fn with_application_key(transport: T, application_key: impl Into<String>) -> Self {
+        let mut client = Self::new(transport);
+        client.application_key = application_key.into();
+        client
+    }
+
+    pub fn is_logged_in(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn session_token(&self) -> Option<&SessionToken> {
+        self.session.as_ref()
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub fn into_transport(self) -> T {
+        self.transport
+    }
+
+    pub fn login_with_session_token(&mut self, token: SessionToken) -> Result<()> {
+        if self.is_logged_in() {
+            return Err(MegaError::new("Already logged in"));
+        }
+        if token.session_id.is_empty() || token.master_key.len() != 16 {
+            return Err(MegaError::invalid_data("invalid MEGA session token"));
+        }
+        self.session = Some(token);
+        Ok(())
+    }
+
+    pub fn login_with_password(&mut self, email: &str, password: &str) -> Result<SessionToken> {
+        if self.is_logged_in() {
+            return Err(MegaError::new("Already logged in"));
+        }
+        let auth = generate_auth_infos(email, password)?;
+        let response = self.api_request(
+            json!({
+                "a": "us",
+                "user": auth.email,
+                "uh": auth.password_hash
+            }),
+            &[],
+        )?;
+        let master_key = decode_base64_url(required_string(&response, "k")?)?;
+        let master_key = decrypt_key(&master_key, &auth.password_aes_key)?;
+        if master_key.len() != 16 {
+            return Err(MegaError::invalid_data("invalid MEGA master key"));
+        }
+        let mut encrypted_private_key = decode_base64_url(required_string(&response, "privk")?)?;
+        let padded_len = (encrypted_private_key.len() / 16 + 1) * 16;
+        encrypted_private_key.resize(padded_len, 0);
+        let decrypted_private_key = decrypt_key(&encrypted_private_key, &master_key)?;
+        let (p, q, exponent) = read_rsa_private_components(&decrypted_private_key)?;
+        let encrypted_session_id = decode_base64_url(required_string(&response, "csid")?)?;
+        let encoded_mpi = parse_mpi(&encrypted_session_id, 0)?.0;
+        let encrypted_sid = BigUint::from_bytes_be(encoded_mpi);
+        let modulus = &p * &q;
+        let sid = encrypted_sid.modpow(&exponent, &modulus);
+        let session_id = encode_base64_url(&sid.to_bytes_be());
+        let session_id = session_id
+            .get(..58)
+            .ok_or_else(|| MegaError::invalid_data("invalid decrypted MEGA session id"))?
+            .to_owned();
+        let token = SessionToken::new(session_id, master_key)?;
+        self.session = Some(token.clone());
+        Ok(token)
+    }
+
+    pub fn logout(&mut self) -> Result<()> {
+        self.require_session()?;
+        self.api_request(json!({"a": "s"}), &[])?;
+        self.session = None;
+        Ok(())
+    }
+
+    pub fn get_nodes_from_link(&mut self, link: &str) -> Result<Vec<PublicNode>> {
+        self.require_session()?;
+        let parts = parse_folder_link(link)?;
+        let response = self.api_request(
+            json!({"a": "f", "c": 1, "r": 1}),
+            &[("n", parts.share_id.as_str())],
+        )?;
+        let serialized = serde_json::to_string(&response)
+            .map_err(|error| MegaError::new(format!("invalid node response: {error}")))?;
+        let nodes = decode_nodes(&serialized, &parts.key, &[])?;
+        let selected = match parts.selected_id {
+            Some(selected_id) => nodes.iter().find(|node| node.id == selected_id).cloned(),
+            None => {
+                let ids: std::collections::HashSet<_> =
+                    nodes.iter().map(|node| node.id.as_str()).collect();
+                nodes
+                    .iter()
+                    .find(|node| {
+                        node.node_type == crate::node::NodeType::Directory
+                            && (node.is_share_root
+                                || node.parent_id.is_none()
+                                || node
+                                    .parent_id
+                                    .as_deref()
+                                    .is_some_and(|parent| !ids.contains(parent)))
+                    })
+                    .cloned()
+            }
+        }
+        .ok_or_else(|| {
+            MegaError::invalid_data("The selected MEGA folder node was not found in the share.")
+        })?;
+
+        let mut filtered = vec![selected.clone()];
+        if selected.node_type == crate::node::NodeType::Directory {
+            append_descendants(&selected, &nodes, &mut filtered);
+        }
+        Ok(filtered
+            .into_iter()
+            .map(|node| PublicNode::new(node, parts.share_id.clone()))
+            .collect())
+    }
+
+    pub fn get_all_nodes_from_link(&mut self, link: &str) -> Result<Vec<PublicNode>> {
+        self.require_session()?;
+        let parts = parse_folder_link(link)?;
+        let response = self.api_request(
+            json!({"a": "f", "c": 1, "r": 1}),
+            &[("n", parts.share_id.as_str())],
+        )?;
+        let serialized = serde_json::to_string(&response)
+            .map_err(|error| MegaError::new(format!("invalid node response: {error}")))?;
+        decode_nodes(&serialized, &parts.key, &[]).map(|nodes| {
+            nodes
+                .into_iter()
+                .map(|node| PublicNode::new(node, parts.share_id.clone()))
+                .collect()
+        })
+    }
+
+    pub fn download_file_link(&mut self, link: &str) -> Result<Vec<u8>> {
+        self.require_session()?;
+        let parts = parse_file_link(link)?;
+        let response = self.api_request(json!({"a": "g", "p": parts.id}), &[])?;
+        let download_url = required_string(&response, "g")?;
+        let size = response
+            .get("s")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| MegaError::invalid_data("download response has no file size"))?;
+        let ciphertext = self.transport.get_bytes(download_url)?;
+        if ciphertext.len() as u64 != size {
+            return Err(MegaError::invalid_data(
+                "download size did not match MEGA response",
+            ));
+        }
+        decrypt_download_data(&ciphertext, &parts.key, &parts.iv, &parts.meta_mac)
+    }
+
+    pub fn get_file_info_from_link(&mut self, link: &str) -> Result<FileInfo> {
+        self.require_session()?;
+        let parts = parse_file_link(link)?;
+        let response = self.api_request(json!({"a": "g", "p": parts.id}), &[])?;
+        let size = response
+            .get("s")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| MegaError::invalid_data("download response has no file size"))?;
+        let attributes = decode_base64_url(required_string(&response, "at")?)?;
+        let attributes = crate::crypto::decrypt_attributes(&attributes, &parts.key)?;
+        Ok(FileInfo {
+            id: parts.id,
+            name: attributes.name.clone(),
+            size,
+            attributes,
+        })
+    }
+
+    fn require_session(&self) -> Result<&SessionToken> {
+        self.session
+            .as_ref()
+            .ok_or_else(|| MegaError::new("Not logged in"))
+    }
+
+    fn api_request(&mut self, payload: Value, extra_query: &[(&str, &str)]) -> Result<Value> {
+        let body = serde_json::to_string(&json!([payload])).map_err(|error| {
+            MegaError::new(format!("could not serialize MEGA request: {error}"))
+        })?;
+        let mut url = Url::parse(API_URL)
+            .map_err(|error| MegaError::new(format!("invalid MEGA API URL: {error}")))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("id", &self.sequence_index.to_string())
+                .append_pair("ak", &self.application_key);
+            if let Some(session) = &self.session {
+                query.append_pair("sid", &session.session_id);
+            }
+            for (key, value) in extra_query {
+                query.append_pair(key, value);
+            }
+        }
+        self.sequence_index = self.sequence_index.wrapping_add(1);
+        let response = self.transport.post_json(url.as_str(), &body)?;
+        let value: Value = serde_json::from_str(&response)
+            .map_err(|error| MegaError::new(format!("invalid MEGA API response: {error}")))?;
+        let first = value
+            .as_array()
+            .and_then(|array| array.first())
+            .ok_or_else(|| MegaError::invalid_data("MEGA API response is not an array"))?;
+        if let Some(code) = first.as_i64()
+            && code != 0
+        {
+            return Err(MegaError::new(format!("MEGA API response: {code}")));
+        }
+        Ok(first.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub attributes: crate::crypto::Attributes,
+}
+
+fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| MegaError::invalid_data(format!("MEGA API response is missing '{field}'")))
+}
+
+fn append_descendants(parent: &Node, nodes: &[Node], output: &mut Vec<Node>) {
+    let children: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.parent_id.as_deref() == Some(parent.id.as_str()))
+        .collect();
+    for child in children
+        .iter()
+        .filter(|node| node.node_type == crate::node::NodeType::Directory)
+    {
+        append_descendants(child, nodes, output);
+    }
+    output.extend(children.into_iter().cloned());
+}
+
+fn read_rsa_private_components(data: &[u8]) -> Result<(BigUint, BigUint, BigUint)> {
+    let (p_bytes, next) = parse_mpi(data, 0)?;
+    let (q_bytes, next) = parse_mpi(data, next)?;
+    let (d_bytes, _) = parse_mpi(data, next)?;
+    Ok((
+        BigUint::from_bytes_be(p_bytes),
+        BigUint::from_bytes_be(q_bytes),
+        BigUint::from_bytes_be(d_bytes),
+    ))
+}
+
+fn parse_mpi(data: &[u8], offset: usize) -> Result<(&[u8], usize)> {
+    let size_bytes = data
+        .get(offset..offset + 2)
+        .ok_or_else(|| MegaError::invalid_data("truncated MEGA MPI"))?;
+    let bits = u16::from_be_bytes([size_bytes[0], size_bytes[1]]) as usize;
+    let byte_length = bits.div_ceil(8);
+    let start = offset + 2;
+    let end = start
+        .checked_add(byte_length)
+        .filter(|end| *end <= data.len())
+        .ok_or_else(|| MegaError::invalid_data("truncated MEGA MPI value"))?;
+    Ok((&data[start..end], end))
+}

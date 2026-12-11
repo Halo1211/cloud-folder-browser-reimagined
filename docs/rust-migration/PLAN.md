@@ -16,7 +16,7 @@ rust/
 ## Fase 1 — Library klien (tanpa UI)
 - [x] `webdav-client` (port dari `WebDAVClient/`)
 - [x] `yandex-disk` (port dari `YandexDiskSharp/`)
-- [ ] `mega-client` (port dari `MegaApiClient/`: kripto, login, node, public folder)
+- [x] `mega-client` (port dari `MegaApiClient/`: kripto, login, node, public folder)
 
 ## Fase 2 — `cfb-core`
 - [ ] `settings` + `accounts` (penyimpanan terenkripsi, backup settings terenkripsi kata sandi)
