@@ -1,0 +1,257 @@
+use cfb_model::{CloudFile, CloudFolder, min_datetime};
+use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+use yandex_disk::{
+    RestClient,
+    models::{Resource, ResourceList, ResourceType},
+};
+
+use crate::{
+    BoxFuture, CloudFolderProviderV2, CloudProviderCapabilities, CloudProviderDescriptor,
+    CloudProviderHealthDefinition, CloudProviderLoadContext, CloudProviderV2, CloudServiceType,
+    ProgressCallback, ProviderError, ProviderLoad,
+};
+
+const PAGE_SIZE: u32 = 200;
+
+pub struct YandexPublicFolderProvider {
+    client: Option<RestClient>,
+}
+
+impl Default for YandexPublicFolderProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl YandexPublicFolderProvider {
+    pub fn new() -> Self {
+        Self { client: None }
+    }
+    pub fn with_client(client: RestClient) -> Self {
+        Self {
+            client: Some(client),
+        }
+    }
+}
+
+impl crate::CloudProviderDescriptor for YandexPublicFolderProvider {
+    fn id(&self) -> &str {
+        "yandex"
+    }
+    fn display_name(&self) -> &str {
+        "Yandex Disk"
+    }
+    fn service_type(&self) -> CloudServiceType {
+        CloudServiceType::Yadisk
+    }
+    fn contract_version(&self) -> i32 {
+        2
+    }
+    fn capabilities(&self) -> CloudProviderCapabilities {
+        CloudProviderCapabilities::BROWSE
+            | CloudProviderCapabilities::DIRECT_DOWNLOAD
+            | CloudProviderCapabilities::IMPORT
+            | CloudProviderCapabilities::AUTHENTICATION
+            | CloudProviderCapabilities::HEALTH_CHECK
+    }
+    fn account_provider(&self) -> Option<crate::CloudAccountProvider> {
+        Some(crate::CloudAccountProvider::YANDEX_DISK)
+    }
+    fn health_check(&self) -> Option<CloudProviderHealthDefinition> {
+        crate::contracts::health(
+            "Yadisk",
+            "Yandex Disk",
+            "https://cloud-api.yandex.net/v1/disk",
+        )
+    }
+    fn can_handle(&self, uri: &Url) -> bool {
+        matches!(uri.scheme(), "http" | "https")
+            && uri.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("yadi.sk")
+                    || host.eq_ignore_ascii_case("disk.yandex.com")
+                    || host.to_ascii_lowercase().ends_with(".yandex.ru")
+            })
+    }
+}
+
+impl CloudProviderV2 for YandexPublicFolderProvider {}
+
+impl CloudFolderProviderV2 for YandexPublicFolderProvider {
+    fn load<'a>(
+        &'a self,
+        _context: &'a CloudProviderLoadContext,
+        value: &'a str,
+        progress: Option<ProgressCallback>,
+        cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ProviderLoad, ProviderError>> {
+        Box::pin(async move {
+            let source =
+                Url::parse(value).map_err(|error| ProviderError::invalid_url(error.to_string()))?;
+            if !self.can_handle(&source) {
+                return Err(ProviderError::invalid_input(
+                    "This is not a supported Yandex Disk public link.",
+                ));
+            }
+            if cancellation.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            if let Some(report) = &progress {
+                report(0);
+            }
+            let client = self.client.clone().unwrap_or_else(|| RestClient::new(""));
+            let public_key = source.as_str();
+            let first = get_page(&client, public_key, None, 0, cancellation).await?;
+            let mut root = folder_from_resource_list(&first, public_key, &source);
+            append_pages(&client, public_key, None, &first, &mut root, cancellation).await?;
+            let mut index = 0;
+            while index < root.subfolders.len() {
+                load_folder(
+                    &client,
+                    public_key,
+                    &mut root.subfolders[index],
+                    cancellation,
+                )
+                .await?;
+                index += 1;
+            }
+            root.calculate_folder_size();
+            if let Some(report) = &progress {
+                report(2);
+            }
+            Ok(ProviderLoad::new(root))
+        })
+    }
+}
+
+async fn get_page(
+    client: &RestClient,
+    public_key: &str,
+    path: Option<&str>,
+    offset: u32,
+    cancellation: &CancellationToken,
+) -> Result<ResourceList, ProviderError> {
+    tokio::select! {
+        _ = cancellation.cancelled() => Err(ProviderError::Cancelled),
+        result = client.get_public_resource(public_key, path, None, Some(PAGE_SIZE), Some(offset), None, None, false) =>
+            result.map_err(ProviderError::from),
+    }
+}
+
+async fn append_pages(
+    client: &RestClient,
+    public_key: &str,
+    path: Option<&str>,
+    first: &ResourceList,
+    folder: &mut CloudFolder,
+    cancellation: &CancellationToken,
+) -> Result<(), ProviderError> {
+    let mut offset = u32::try_from(first.items.len()).unwrap_or(u32::MAX);
+    while u64::from(offset) < first.total {
+        let page = get_page(client, public_key, path, offset, cancellation).await?;
+        if page.items.is_empty() {
+            break;
+        }
+        add_resources(folder, &page.items);
+        offset = offset.saturating_add(u32::try_from(page.items.len()).unwrap_or(u32::MAX));
+    }
+    Ok(())
+}
+
+async fn load_folder(
+    client: &RestClient,
+    public_key: &str,
+    folder: &mut CloudFolder,
+    cancellation: &CancellationToken,
+) -> Result<(), ProviderError> {
+    if cancellation.is_cancelled() {
+        return Err(ProviderError::Cancelled);
+    }
+    let path = folder.path.clone();
+    let first = get_page(client, public_key, Some(&path), 0, cancellation).await?;
+    folder.subfolders.clear();
+    folder.files.clear();
+    folder.size_top_directory_only = 0;
+    add_resources(folder, &first.items);
+    append_pages(
+        client,
+        public_key,
+        Some(&path),
+        &first,
+        folder,
+        cancellation,
+    )
+    .await?;
+    let mut index = 0;
+    while index < folder.subfolders.len() {
+        Box::pin(load_folder(
+            client,
+            public_key,
+            &mut folder.subfolders[index],
+            cancellation,
+        ))
+        .await?;
+        index += 1;
+    }
+    Ok(())
+}
+
+fn folder_from_resource_list(list: &ResourceList, public_key: &str, source: &Url) -> CloudFolder {
+    let mut folder = CloudFolder::new(
+        list.name.as_deref().unwrap_or_default(),
+        parse_date(list.created.as_deref()),
+        parse_date(list.modified.as_deref()),
+        0,
+    );
+    folder
+        .path
+        .clone_from(&list.path.as_deref().unwrap_or_default().to_owned());
+    folder.original_string = Some(source.to_string());
+    folder.public_key = list
+        .public_key
+        .clone()
+        .or_else(|| Some(public_key.to_owned()));
+    add_resources(&mut folder, &list.items);
+    folder
+}
+
+fn add_resources(folder: &mut CloudFolder, resources: &[Resource]) {
+    for item in resources {
+        if item.resource_type == Some(ResourceType::Dir) {
+            // C# keeps resource names verbatim (CloudFolder(Resource));
+            // sanitization happens later at download time.
+            let mut child = CloudFolder::new(
+                &item.name,
+                parse_date(item.created.as_deref()),
+                parse_date(item.modified.as_deref()),
+                item.size,
+            );
+            child
+                .path
+                .clone_from(&item.path.as_deref().unwrap_or_default().to_owned());
+            child.public_key = item.public_key.clone();
+            folder.subfolders.push(child);
+        } else {
+            let mut file = CloudFile::new(
+                &item.name,
+                parse_date(item.created.as_deref()),
+                parse_date(item.modified.as_deref()),
+                item.size,
+            );
+            file.path
+                .clone_from(&item.path.as_deref().unwrap_or_default().to_owned());
+            file.public_url.clone_from(&item.public_url);
+            folder.size_top_directory_only =
+                folder.size_top_directory_only.saturating_add(file.size);
+            folder.files.push(file);
+        }
+    }
+}
+
+fn parse_date(value: Option<&str>) -> DateTime<Utc> {
+    value
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|date| date.with_timezone(&Utc))
+        .unwrap_or_else(min_datetime)
+}

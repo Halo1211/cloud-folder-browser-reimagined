@@ -1,0 +1,28 @@
+[package]
+name = "cfb-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cfb-accounts = { path = "../cfb-accounts" }
+cfb-model = { path = "../cfb-model" }
+cfb-net = { path = "../cfb-net" }
+mega-client = { path = "../mega-client" }
+webdav-client = { path = "../webdav-client" }
+yandex-disk = { path = "../yandex-disk" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "cookies", "gzip", "deflate", "blocking"] }
+ring = "0.17"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true

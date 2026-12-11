@@ -23,3 +23,13 @@
 - 2026-12-11: free quota for deepseek-v4.1-flash-free and big-pickle used up -> reviewer = subq-savant-1.4-free plus reviews by the lead (Claude).
 - 2026-12-11: Go quota available again -> porter back to gpt-6-luna, reviewer back to deepseek-v4-pro; Ember/Savant stay as extra workers.
 - 2026-12-11: user request -> use free models only: porter=muse-ember-1.1-free, reviewer=deepseek-v4.1-flash-free, extras: savant, big-pickle, deepseek flash. Go is only a fallback.
+- 2026-12-11: C# provider plugin loading (`CloudProviderRegistry.LoadPlugins`: external
+  .NET DLL discovery via collectible `AssemblyLoadContext`, unload-on-failure) is **not
+  ported**. Rust has no equivalent in-process .NET assembly loading, and loading native
+  plugin libraries across the provider ABI would be unsafe and out of scope. The Rust
+  equivalent is compile-time registration: providers are linked into the host binary and
+  registered through `CloudProviderRegistry::register_v1_folder` /
+  `register_v2_folder` / `register_v2` / `register_descriptor(s)` /
+  `create_default_with_allsync_password_store`. Add a provider by implementing the
+  `cfb-providers` traits and registering it at startup; there is no directory scan and
+  no runtime unload. (Fixes review finding #8 for `cfb-providers`.)

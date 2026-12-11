@@ -13,3 +13,4 @@ Bugs that also exist in the C# source. They were copied faithfully during the po
 - cfb-download #23. `DownloadStatus` deserializes strictly (`history.rs:59-67`), so one unknown `Status` number still quarantines the whole file; `upsert_many` still doesn't write `UpdatedUtc` back to the caller's entry (`history.rs:302-323`).
 - cfb-download #24. `process_download` never consults `archive_post_processing_enabled` and runs PAR2 regardless (`post_process.rs:37-57`); safe only because `manager.rs:794` gates the call.
 - cfb-download #25. `emit` still `try_send` and discards the error (`manager.rs:1687-1689`).
+- Duplication: ProviderProxyRule/ProviderRouteCatalog exist in both cfb-net and cfb-accounts/src/network.rs; unify them on cfb-net.
