@@ -32,7 +32,7 @@ rust/
 - [x] Event progres download ke frontend
 
 ## Fase 4 — Rilis
-- [ ] Paritas fitur sesuai README, uji manual, bundel installer Windows, SHA256SUMS
+- [x] Paritas fitur sesuai README, uji manual, bundel installer Windows, SHA256SUMS
 
 ## Additional requirements (from the user, 2026-12-11)
 - **GUI as close to the original as possible**: replicate the WinForms layout, controls, menus, colours/theme (`Theming/`, `MainForm.ModernUi.cs`), icons (`Assets/`, `Branding/`) and the workflow from `docs/screenshots/`. Compare against the screenshots.
