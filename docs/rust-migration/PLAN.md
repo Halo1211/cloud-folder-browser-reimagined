@@ -19,7 +19,7 @@ rust/
 - [x] `mega-client` (port dari `MegaApiClient/`: kripto, login, node, public folder)
 
 ## Fase 2 — `cfb-core`
-- [ ] `settings` + `accounts` (penyimpanan terenkripsi, backup settings terenkripsi kata sandi)
+- [x] `settings` + `accounts` (penyimpanan terenkripsi, backup settings terenkripsi kata sandi)
 - [ ] `net`: HTTP client factory, proxy HTTP/SOCKS, DNS kustom/DoH/DoT, bandwidth limiter, FlareSolverr, debrid
 - [ ] `providers`: kontrak + registry + MEGA/Allsync/publik/portable
 - [ ] `download`: resume, segmented adaptif, antrean per host, prioritas, riwayat, checksum, post-process (ekstrak/PAR2)

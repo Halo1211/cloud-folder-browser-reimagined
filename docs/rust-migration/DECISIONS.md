@@ -8,3 +8,16 @@
 - 2026-12-11: networking lives in its own crate `cfb-net` (parallel work). Clients must support streaming + byte ranges + progress/cancellation; add these where missing in phase 2.
 - 2026-12-11: OpenCode Go weekly quota exhausted -> porter switched to muse-ember-1.1-free, reviewer to deepseek-v4.1-flash-free (switch back to Luna / deepseek-v4-pro when the quota returns).
 - 2026-12-11: export (JDownloader/, FogLink/) goes to its own crate `cfb-export`.
+- 2026-12-11: DPAPI migration is explicit, never silently lossy. Values the C# app wrote with
+  `ProtectedData.Protect` (detected by the DPAPI blob header signature in `cfb-accounts::is_legacy_dpapi_blob`)
+  cannot be decrypted by the Rust build. Account profiles return an empty secret with
+  `CloudAccountProfile.legacy_dpapi_secret = true` so the UI can prompt for re-entry while the
+  account itself still loads; the saved-share-password cache and backup capture fail with the
+  distinct `SecretError::LegacyDpapiSecret` instead of a generic decryption error or an empty
+  password. Backups therefore do not preserve DPAPI-protected secrets: users upgrading from the
+  C# app must re-enter account/share/proxy passwords (or export an encrypted backup from the C#
+  app first, which carries the plaintext secrets inside the password-protected envelope).
+  `accounts.json` entries with `null` fields are normalized to empty/default values like C#,
+  so a `null` `ProtectedSecret` loads as an empty (non-legacy) secret rather than discarding
+  every account.
+- 2026-12-11: free quota for deepseek-v4.1-flash-free and big-pickle used up -> reviewer = subq-savant-1.4-free plus reviews by the lead (Claude).
