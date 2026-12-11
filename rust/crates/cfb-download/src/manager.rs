@@ -1072,17 +1072,28 @@ async fn transfer_job(
             .await
             .map_err(|error| DownloadError::Mega(error.to_string()))??;
             let _ = fs::remove_file(encrypted_partial).await;
-            fs::metadata(&partial).await?.len()
+            let plaintext_size = fs::metadata(&partial).await?.len();
+            if let Some(expected) = job.expected_size
+                && plaintext_size < config.minimum_mega_file_size(expected)
+            {
+                return Err(DownloadError::SizeMismatch {
+                    received: plaintext_size,
+                    expected,
+                });
+            }
+            plaintext_size
         }
     };
 
-    if let Some(expected) = job.expected_size
-        && downloaded_size != expected
-    {
-        return Err(DownloadError::SizeMismatch {
-            received: downloaded_size,
-            expected,
-        });
+    if let Some(expected) = job.expected_size {
+        let acceptable_mega_size = matches!(&job.source, DownloadSource::Mega(_))
+            && downloaded_size >= config.minimum_mega_file_size(expected);
+        if downloaded_size != expected && !acceptable_mega_size {
+            return Err(DownloadError::SizeMismatch {
+                received: downloaded_size,
+                expected,
+            });
+        }
     }
     replace_download_file(&partial, output).await?;
     if let Some(modified) = job.remote_modified_utc

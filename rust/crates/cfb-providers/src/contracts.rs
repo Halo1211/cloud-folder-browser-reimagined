@@ -127,6 +127,7 @@ pub struct CloudProviderLoadContext {
     mega_session: Option<mega_client::SessionToken>,
     mega_public_link_source: Option<Arc<dyn crate::MegaPublicLinkSource>>,
     flare_solverr: Option<(String, std::time::Duration)>,
+    route_key: Option<String>,
 }
 
 impl std::fmt::Debug for CloudProviderLoadContext {
@@ -159,6 +160,11 @@ impl CloudProviderLoadContext {
 
     pub fn with_network(mut self, network: NetworkConfiguration) -> Self {
         self.network = network;
+        self
+    }
+
+    pub fn with_route_key(mut self, route_key: impl Into<String>) -> Self {
+        self.route_key = Some(route_key.into());
         self
     }
 
@@ -430,7 +436,8 @@ pub(crate) fn resolve_http_client(
     if let Some(client) = context.http_client().cloned().or_else(|| injected.cloned()) {
         return client;
     }
-    let network = context.network();
+    let routed_network = routed_network(context);
+    let network = &routed_network;
     let settings = proxy_settings(network);
     let mut builder = reqwest::Client::builder()
         .connect_timeout(network.connect_timeout)
@@ -461,4 +468,51 @@ pub(crate) fn build_blocking_client(
         builder = builder.proxy(proxy);
     }
     builder.build()
+}
+
+fn routed_network(context: &CloudProviderLoadContext) -> NetworkConfiguration {
+    let network = context.network();
+    context.route_key.as_deref().map_or_else(
+        || network.clone(),
+        |route_key| {
+            cfb_net::ProviderProxyRuleStore::apply(
+                network,
+                route_key,
+                &network.provider_proxy_rules,
+            )
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_http_context_applies_only_its_matching_proxy_rule() {
+        let network = NetworkConfiguration {
+            provider_proxy_rules: vec![cfb_net::ProviderProxyRule {
+                route_key: "mega".into(),
+                mode: cfb_net::ProxyMode::Custom,
+                proxy_url: "http://127.0.0.1:9988".into(),
+                username: "route-user".into(),
+                password: "route-pass".into(),
+                protected_password: String::new(),
+                bypass_local: false,
+            }],
+            ..NetworkConfiguration::default()
+        };
+        let mega = CloudProviderLoadContext::default()
+            .with_network(network.clone())
+            .with_route_key("MEGA");
+        let other = CloudProviderLoadContext::default()
+            .with_network(network)
+            .with_route_key("yandex");
+        assert_eq!(routed_network(&mega).proxy_url, "http://127.0.0.1:9988");
+        assert_eq!(routed_network(&mega).proxy_password, "route-pass");
+        assert_eq!(
+            routed_network(&other).proxy_mode,
+            cfb_net::ProxyMode::System
+        );
+    }
 }

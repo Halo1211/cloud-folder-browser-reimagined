@@ -282,6 +282,12 @@ pub struct Settings {
     pub proxy_mode: u8,
     pub proxy_url: String,
     pub proxy_username: String,
+    pub proxy_password: String,
+    pub archive_password: String,
+    #[serde(default)]
+    pub protected_proxy_password: String,
+    #[serde(default)]
+    pub protected_archive_password: String,
     pub proxy_bypass_local: bool,
     pub connect_timeout_seconds: u32,
     pub flare_solverr_enabled: bool,

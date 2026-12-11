@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -8,16 +8,17 @@ async function readAppFile(path) {
   return readFile(new URL(path, appRoot), "utf8");
 }
 
-test("Tauri window is undecorated, shadowed, and remains resizable", async () => {
+describe("Tauri window titlebar", () => {
+it("is undecorated, shadowed, and remains resizable", async () => {
   const config = JSON.parse(await readAppFile("src-tauri/tauri.conf.json"));
   const [mainWindow] = config.app.windows;
 
-  assert.equal(mainWindow.decorations, false);
-  assert.equal(mainWindow.shadow, true);
-  assert.equal(mainWindow.resizable, true);
+  expect(mainWindow.decorations).toBe(false);
+  expect(mainWindow.shadow).toBe(true);
+  expect(mainWindow.resizable).toBe(true);
 });
 
-test("default capability grants the custom titlebar window actions", async () => {
+it("grants the custom titlebar window actions", async () => {
   const capability = JSON.parse(
     await readAppFile("src-tauri/capabilities/default.json"),
   );
@@ -28,24 +29,25 @@ test("default capability grants the custom titlebar window actions", async () =>
     "core:window:allow-close",
     "core:window:allow-start-dragging",
   ]) {
-    assert.ok(capability.permissions.includes(permission), permission);
+    expect(capability.permissions, permission).toContain(permission);
   }
 });
 
-test("custom titlebar includes the app identity and drag region", async () => {
+it("includes the app identity and drag region", async () => {
   const source = await readAppFile("src/views/windowTitlebar.ts");
 
-  assert.match(source, /Cloud Folder Browser Reimagined/);
-  assert.match(source, /data-tauri-drag-region/);
-  assert.match(source, /cloud-browser-icon\.png/);
+  expect(source).toMatch(/Cloud Folder Browser Reimagined/);
+  expect(source).toMatch(/data-tauri-drag-region/);
+  expect(source).toMatch(/cloud-browser-icon\.png/);
 });
 
-test("browser preview renders inert controls while Tauri uses window APIs", async () => {
+it("keeps browser preview inert while Tauri uses window APIs", async () => {
   const source = await readAppFile("src/views/windowTitlebar.ts");
 
-  assert.match(source, /getCurrentWindow/);
-  assert.match(source, /isTauri\(\)/);
-  assert.match(source, /toggleMaximize/);
-  assert.match(source, /\.minimize\(/);
-  assert.match(source, /\.close\(/);
+  expect(source).toMatch(/getCurrentWindow/);
+  expect(source).toMatch(/isTauri\(\)/);
+  expect(source).toMatch(/toggleMaximize/);
+  expect(source).toMatch(/\.minimize\(/);
+  expect(source).toMatch(/\.close\(/);
+});
 });

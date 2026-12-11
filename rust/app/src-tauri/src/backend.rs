@@ -55,6 +55,7 @@ use crate::{
 const PRODUCT_NAME: &str = "Cloud Folder Browser Reimagined";
 const REPOSITORY_URL: &str = "https://github.com/Halo1211/cloud-folder-browser-reimagined";
 const PROGRESS_EVENT: &str = "download-progress";
+const MAX_TRANSFER_ROWS: usize = 500;
 static MEGA_API_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -143,7 +144,17 @@ impl AppState {
             protector.clone(),
         ));
         let shares = read_json_or_default::<SavedShares>(&data_directory.join("shares.json"))?;
-        let settings = read_json_or_default::<Settings>(&data_directory.join("settings.json"))?;
+        let mut settings = read_json_or_default::<Settings>(&data_directory.join("settings.json"))?;
+        settings.proxy_password = cfb_accounts::unprotect_or_empty(
+            protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &settings.protected_proxy_password,
+        );
+        settings.archive_password = cfb_accounts::unprotect_or_empty(
+            protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &settings.protected_archive_password,
+        );
         let theme_mode = settings.theme_mode;
         let provider_proxy_rules = read_json_or_default::<Vec<StoredProxyRule>>(
             &data_directory.join("provider-proxy-rules.json"),
@@ -366,10 +377,7 @@ impl AppState {
                 .ok_or_else(|| AppError::NotFound(format!("share {id}")))?
         };
         let settings = self.get_settings().await;
-        let context = provider_load_context(
-            &settings,
-            self.network_configuration(&settings).await,
-        );
+        let context = provider_load_context(&settings, self.network_configuration(&settings).await);
         let cancellation = {
             let mut active = self.share_load_cancellation.lock().await;
             active.cancel();
@@ -556,6 +564,10 @@ impl AppState {
             {
                 let mut state = self.backend.lock().await;
                 if state.queue.contains_key(&id) {
+                    continue;
+                }
+                prune_transfer_queue(&mut state.queue);
+                if state.queue.len() >= MAX_TRANSFER_ROWS {
                     continue;
                 }
                 state.queue.insert(id.clone(), transfer_job(&job));
@@ -851,7 +863,30 @@ impl AppState {
 
     pub async fn save_settings(&self, settings: Settings) -> Result<Settings, AppError> {
         validate_settings(&settings)?;
-        write_json(&self.data_directory.join("settings.json"), &settings)?;
+        let mut settings = settings;
+        let previous = self.backend.lock().await.settings.clone();
+        if settings.proxy_password.is_empty() {
+            settings.proxy_password = previous.proxy_password;
+        }
+        if settings.archive_password.is_empty() {
+            settings.archive_password = previous.archive_password;
+        }
+        settings.protected_proxy_password = cfb_accounts::protect_to_base64(
+            self.protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &settings.proxy_password,
+        )
+        .map_err(backend_error)?;
+        settings.protected_archive_password = cfb_accounts::protect_to_base64(
+            self.protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &settings.archive_password,
+        )
+        .map_err(backend_error)?;
+        let mut persisted = settings.clone();
+        persisted.proxy_password.clear();
+        persisted.archive_password.clear();
+        write_json(&self.data_directory.join("settings.json"), &persisted)?;
         let mut state = self.backend.lock().await;
         state.theme_mode = settings.theme_mode;
         state.settings = settings.clone();
@@ -1239,8 +1274,9 @@ impl AppState {
             .collect();
         let app_settings = AppSettings {
             values,
+            protected_archive_password: settings.protected_archive_password.clone(),
+            protected_proxy_password: settings.protected_proxy_password.clone(),
             provider_proxy_rules,
-            ..AppSettings::default()
         };
         let codec = ShareCredentialCacheCodec::new(self.protector.clone());
         let document = SettingsBackupService::capture(
@@ -1278,7 +1314,17 @@ impl AppState {
             self.protector.as_ref(),
         )
         .map_err(backend_error)?;
-        let settings = ui_settings(&app_settings.values);
+        let mut settings = ui_settings(&app_settings.values);
+        settings.archive_password = cfb_accounts::unprotect_or_empty(
+            self.protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &app_settings.protected_archive_password,
+        );
+        settings.proxy_password = cfb_accounts::unprotect_or_empty(
+            self.protector.as_ref(),
+            cfb_accounts::PROXY_SECRET_PURPOSE,
+            &app_settings.protected_proxy_password,
+        );
         self.save_settings(settings).await?;
         let stored_rules: Vec<StoredProxyRule> = app_settings
             .provider_proxy_rules
@@ -1858,7 +1904,7 @@ impl AppState {
             ),
         };
         let mut state = self.backend.lock().await;
-        if let Some(job) = state.queue.get_mut(id) {
+        let progress = if let Some(job) = state.queue.get_mut(id) {
             job.status = parse_download_status(status);
             if let Some(bytes) = bytes {
                 job.bytes_downloaded = bytes;
@@ -1897,7 +1943,11 @@ impl AppState {
                 eta_seconds: eta,
                 error,
             }
+        };
+        if matches!(status, "Completed" | "Failed" | "Skipped") {
+            prune_transfer_queue(&mut state.queue);
         }
+        progress
     }
 }
 
@@ -2229,6 +2279,37 @@ fn sorted_queue(queue: &HashMap<String, TransferJob>) -> Vec<TransferJob> {
     items
 }
 
+fn prune_transfer_queue(queue: &mut HashMap<String, TransferJob>) {
+    let finished_count = queue
+        .values()
+        .filter(|job| is_finished_transfer(job))
+        .count();
+    let remove_count = finished_count.saturating_sub(MAX_TRANSFER_ROWS / 2);
+    if remove_count == 0 {
+        return;
+    }
+    let mut finished: Vec<_> = queue
+        .values()
+        .filter(|job| is_finished_transfer(job))
+        .collect();
+    finished.sort_by(|left, right| left.id.cmp(&right.id));
+    let ids: Vec<_> = finished
+        .into_iter()
+        .take(remove_count)
+        .map(|job| job.id.clone())
+        .collect();
+    for id in ids {
+        queue.remove(&id);
+    }
+}
+
+fn is_finished_transfer(job: &TransferJob) -> bool {
+    matches!(
+        job.status,
+        DownloadJobStatus::Completed | DownloadJobStatus::Failed | DownloadJobStatus::Skipped
+    )
+}
+
 fn history_entry(entry: &DownloadHistoryEntry) -> HistoryEntry {
     HistoryEntry {
         id: entry.id.clone(),
@@ -2538,13 +2619,13 @@ fn network_configuration(
         },
         proxy_url: settings.proxy_url.clone(),
         proxy_username: settings.proxy_username.clone(),
+        proxy_password: settings.proxy_password.clone(),
         bypass_proxy_for_local: settings.proxy_bypass_local,
         connect_timeout: Duration::from_secs(u64::from(settings.connect_timeout_seconds)),
         provider_proxy_rules: proxy_rules
             .iter()
             .map(|rule| stored_to_net_rule(rule, protector))
             .collect(),
-        ..NetworkConfiguration::default()
     }
 }
 
@@ -2555,6 +2636,7 @@ fn download_configuration(settings: &Settings) -> DownloadConfig {
         max_retries: settings.retry_max,
         retry_delay: Duration::from_millis(u64::from(settings.retry_delay)),
         bandwidth_limit_kib_per_second: u64::from(settings.bandwidth_limit_kib_per_second),
+        check_file_size_error: settings.check_file_size_error,
         validate_remote_checksums: settings.check_downloaded_file_size,
         record_sha256: settings.verify_sha256,
         segmented_downloads_enabled: settings.segmented_downloads_enabled,
@@ -2563,6 +2645,8 @@ fn download_configuration(settings: &Settings) -> DownloadConfig {
         par2_repair_enabled: settings.par2_repair_enabled,
         archive_tool: (!settings.archive_tool_path.trim().is_empty())
             .then(|| settings.archive_tool_path.clone()),
+        archive_password: (!settings.archive_password.is_empty())
+            .then(|| settings.archive_password.clone()),
         par2_tool: (!settings.par2_tool_path.trim().is_empty())
             .then(|| settings.par2_tool_path.clone()),
         ..DownloadConfig::default()
@@ -2646,6 +2730,8 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
         proxy_mode: i32::from(settings.proxy_mode),
         proxy_url: settings.proxy_url.clone(),
         proxy_username: settings.proxy_username.clone(),
+        proxy_password: settings.proxy_password.clone(),
+        archive_password: settings.archive_password.clone(),
         proxy_bypass_local: settings.proxy_bypass_local,
         connect_timeout_seconds: settings.connect_timeout_seconds as i32,
         flare_solverr_enabled: settings.flare_solverr_enabled,
@@ -2690,6 +2776,10 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
         proxy_url: settings.proxy_url.clone(),
         proxy_username: settings.proxy_username.clone(),
         proxy_bypass_local: settings.proxy_bypass_local,
+        proxy_password: settings.proxy_password.clone(),
+        archive_password: settings.archive_password.clone(),
+        protected_proxy_password: String::new(),
+        protected_archive_password: String::new(),
         connect_timeout_seconds: settings.connect_timeout_seconds.clamp(5, 120) as u32,
         flare_solverr_enabled: settings.flare_solverr_enabled,
         flare_solverr_url: settings.flare_solverr_url.clone(),
@@ -2732,6 +2822,10 @@ impl Default for Settings {
             proxy_mode: 1,
             proxy_url: String::new(),
             proxy_username: String::new(),
+            proxy_password: String::new(),
+            archive_password: String::new(),
+            protected_proxy_password: String::new(),
+            protected_archive_password: String::new(),
             proxy_bypass_local: true,
             connect_timeout_seconds: 20,
             flare_solverr_enabled: false,
@@ -2847,5 +2941,70 @@ mod tests {
     #[test]
     fn settings_defaults_are_accepted_by_the_backend_validator() {
         assert!(validate_settings(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn download_config_receives_the_mega_size_tolerance_and_archive_password() {
+        let settings = Settings {
+            check_file_size_error: 0.975,
+            archive_password: "archive secret".into(),
+            ..Settings::default()
+        };
+        let config = download_configuration(&settings);
+        assert_eq!(config.check_file_size_error, 0.975);
+        assert_eq!(config.archive_password.as_deref(), Some("archive secret"));
+    }
+
+    #[test]
+    fn transfer_queue_prunes_old_finished_rows_and_keeps_active_rows() {
+        let mut queue = HashMap::new();
+        for index in 0..270 {
+            let id = format!("finished-{index:03}");
+            queue.insert(
+                id.clone(),
+                TransferJob {
+                    id,
+                    file_name: String::new(),
+                    cloud_path: String::new(),
+                    save_path: String::new(),
+                    status: DownloadJobStatus::Completed,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                    bytes_per_second: 0,
+                    eta_seconds: 0,
+                    route_id: String::new(),
+                    route_name: String::new(),
+                    segments: 1,
+                    error: String::new(),
+                },
+            );
+        }
+        queue.insert(
+            "active".into(),
+            TransferJob {
+                id: "active".into(),
+                file_name: String::new(),
+                cloud_path: String::new(),
+                save_path: String::new(),
+                status: DownloadJobStatus::Downloading,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                bytes_per_second: 0,
+                eta_seconds: 0,
+                route_id: String::new(),
+                route_name: String::new(),
+                segments: 1,
+                error: String::new(),
+            },
+        );
+        prune_transfer_queue(&mut queue);
+        assert_eq!(
+            queue
+                .values()
+                .filter(|job| is_finished_transfer(job))
+                .count(),
+            MAX_TRANSFER_ROWS / 2
+        );
+        assert!(queue.contains_key("active"));
     }
 }

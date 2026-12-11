@@ -147,6 +147,8 @@ export interface Settings {
   proxyMode: number;
   proxyUrl: string;
   proxyUsername: string;
+  proxyPassword: string;
+  archivePassword: string;
   proxyBypassLocal: boolean;
   connectTimeoutSeconds: number;
   flareSolverrEnabled: boolean;

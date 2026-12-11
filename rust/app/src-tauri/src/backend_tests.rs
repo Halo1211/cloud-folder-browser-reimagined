@@ -38,6 +38,40 @@ async fn theme_mode_is_saved_and_restored_with_settings() -> Result<(), Box<dyn 
 }
 
 #[tokio::test]
+async fn settings_passwords_are_protected_on_disk_and_round_trip_through_backup()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("settings-passwords")?;
+    let state = AppState::for_test(&directory)?;
+    let mut settings = state.get_settings().await;
+    settings.proxy_password = "proxy-pass".into();
+    settings.archive_password = "archive-pass".into();
+    state.save_settings(settings).await?;
+    let persisted = std::fs::read_to_string(directory.join("settings.json"))?;
+    assert!(!persisted.contains("proxy-pass"));
+    assert!(!persisted.contains("archive-pass"));
+    drop(state);
+
+    let restored = AppState::for_test(&directory)?;
+    let settings = restored.get_settings().await;
+    assert_eq!(settings.proxy_password, "proxy-pass");
+    assert_eq!(settings.archive_password, "archive-pass");
+    let backup = restored
+        .export_settings_backup("password for backup")
+        .await?;
+    let another_dir = temporary_directory("settings-passwords-import")?;
+    let imported = AppState::for_test(&another_dir)?;
+    imported
+        .import_settings_backup(&backup, "password for backup")
+        .await?;
+    let imported_settings = imported.get_settings().await;
+    assert_eq!(imported_settings.proxy_password, "proxy-pass");
+    assert_eq!(imported_settings.archive_password, "archive-pass");
+    std::fs::remove_dir_all(directory)?;
+    std::fs::remove_dir_all(another_dir)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shares_are_saved_reloaded_and_last_share_cannot_be_deleted()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = temporary_directory("shares")?;

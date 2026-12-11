@@ -500,8 +500,13 @@ impl CloudProviderRegistry {
                     provider.id()
                 ))
             })?;
+        let provider_context = context
+            .clone()
+            .with_route_key(Self::proxy_route_key(provider.id()));
         if let Some(loader) = entry.0 {
-            return loader.load(context, value, progress, cancellation).await;
+            return loader
+                .load(&provider_context, value, progress, cancellation)
+                .await;
         }
         if let Some(loader) = entry.1 {
             return loader.load(value, progress, cancellation).await;
@@ -510,6 +515,26 @@ impl CloudProviderRegistry {
             "Provider '{}' can identify this link but has no folder loader.",
             provider.display_name()
         )))
+    }
+
+    fn proxy_route_key(provider_id: &str) -> &str {
+        match provider_id {
+            "mega" => "Mega",
+            "yandex" => "Yadisk",
+            "allsync" => "Allsync",
+            "terabox" => "TeraBox",
+            "google-drive" => "GoogleDrive",
+            "h5ai" => "h5ai",
+            "thetrove" => "TheTrove",
+            "qloud" => "QCloud",
+            "generic-http" => "Other",
+            "alldebrid" => "AllDebrid",
+            "real-debrid" => "RealDebrid",
+            "debrid-link" => "DebridLink",
+            "premiumize" => "Premiumize",
+            "torbox" => "TorBox",
+            other => other,
+        }
     }
 
     pub async fn load_portable_async(

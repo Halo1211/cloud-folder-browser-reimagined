@@ -230,6 +230,9 @@ pub struct DownloadConfig {
     pub max_retries: u32,
     pub retry_delay: Duration,
     pub bandwidth_limit_kib_per_second: u64,
+    /// Allowed fractional difference between the expected and received size.
+    /// `0.01` permits a 1% discrepancy, matching the legacy tolerance setting.
+    pub check_file_size_error: f64,
     pub validate_remote_checksums: bool,
     pub record_sha256: bool,
     pub segmented_downloads_enabled: bool,
@@ -250,6 +253,7 @@ impl Default for DownloadConfig {
             max_retries: 4,
             retry_delay: Duration::from_secs(1),
             bandwidth_limit_kib_per_second: 0,
+            check_file_size_error: 0.0,
             validate_remote_checksums: true,
             record_sha256: true,
             segmented_downloads_enabled: true,
@@ -261,6 +265,18 @@ impl Default for DownloadConfig {
             archive_password: None,
             par2_tool: None,
         }
+    }
+}
+
+impl DownloadConfig {
+    /// Returns the minimum accepted size for a completed MEGA transfer.
+    pub fn minimum_mega_file_size(&self, expected: u64) -> u64 {
+        let tolerance = if self.check_file_size_error.is_finite() {
+            self.check_file_size_error.clamp(0.0, 1.0)
+        } else {
+            0.999
+        };
+        (expected as f64 * tolerance).floor() as u64
     }
 }
 
@@ -282,6 +298,15 @@ mod tests {
 
         assert_eq!(entry.expected_size, i64::MAX);
         assert!(entry.has_known_size);
+    }
+
+    #[test]
+    fn mega_file_size_tolerance_sets_minimum_accepted_size() {
+        let config = DownloadConfig {
+            check_file_size_error: 0.999,
+            ..DownloadConfig::default()
+        };
+        assert_eq!(config.minimum_mega_file_size(10_000), 9_990);
     }
 }
 

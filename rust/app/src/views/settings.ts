@@ -544,6 +544,8 @@ export function openSettingsDialog(shell: Shell): void {
       proxyMode: Number.parseInt(proxyModeSelect.value, 10),
       proxyUrl: proxyUrlInput.value,
       proxyUsername: proxyUsernameInput.value,
+      proxyPassword: proxyPasswordInput.value,
+      archivePassword: archivePassword.value,
       proxyBypassLocal: checked(proxyBypass),
       connectTimeoutSeconds: num(connectTimeoutInput),
       flareSolverrEnabled: checked(flareEnabled),
