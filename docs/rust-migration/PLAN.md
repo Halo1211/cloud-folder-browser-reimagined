@@ -10,7 +10,7 @@ rust/
 ```
 
 ## Fase 0 — Persiapan
-- [ ] Buat workspace `rust/`, aktifkan `cargo fmt`/`clippy`, dan tambahkan job CI di `.github/workflows`
+- [x] Buat workspace `rust/`, aktifkan `cargo fmt`/`clippy`, dan tambahkan job CI di `.github/workflows`
 - [ ] Inventaris semua test C# di `CloudFolderBrowser.Tests` → `docs/rust-migration/test-inventory.md`
 
 ## Fase 1 — Library klien (tanpa UI)

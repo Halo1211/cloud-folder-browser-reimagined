@@ -1,6 +1,6 @@
 ---
 description: Ports one C# file/class/module from this repo into the Rust workspace under rust/, test-first. Give it exactly one task from docs/rust-migration/PLAN.md.
-mode: subagent
+mode: all
 model: opencode-go/gpt-6-luna
 ---
 

@@ -1,7 +1,7 @@
 ---
 description: Reviews a finished porting task against the original C# for semantic parity, error handling, and test coverage. Read-only.
-mode: subagent
-model: opencode-go/gpt-6-luna
+mode: all
+model: opencode-go/deepseek-v4-pro
 permissions:
   - action: edit
     resource: "*"
