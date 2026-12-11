@@ -209,7 +209,7 @@ impl<T: MegaTransport> MegaClient<T> {
 
         let mut filtered = vec![selected.clone()];
         if selected.node_type == crate::node::NodeType::Directory {
-            append_descendants(&selected, &nodes, &mut filtered);
+            append_descendants(&selected, &nodes, &mut filtered)?;
         }
         Ok(filtered
             .into_iter()
@@ -235,9 +235,18 @@ impl<T: MegaTransport> MegaClient<T> {
     }
 
     pub fn download_file_link(&mut self, link: &str) -> Result<Vec<u8>> {
+        self.download_file_link_from_folder_share(link, None)
+    }
+
+    pub fn download_file_link_from_folder_share(
+        &mut self,
+        link: &str,
+        share_id: Option<&str>,
+    ) -> Result<Vec<u8>> {
         self.require_session()?;
         let parts = parse_file_link(link)?;
-        let response = self.api_request(json!({"a": "g", "p": parts.id}), &[])?;
+        let extra_query = share_id.map_or_else(Vec::new, |id| vec![("n", id)]);
+        let response = self.api_request(json!({"a": "g", "g": 1, "n": parts.id}), &extra_query)?;
         let download_url = required_string(&response, "g")?;
         let size = response
             .get("s")
@@ -253,9 +262,18 @@ impl<T: MegaTransport> MegaClient<T> {
     }
 
     pub fn get_file_info_from_link(&mut self, link: &str) -> Result<FileInfo> {
+        self.get_file_info_from_folder_share(link, None)
+    }
+
+    pub fn get_file_info_from_folder_share(
+        &mut self,
+        link: &str,
+        share_id: Option<&str>,
+    ) -> Result<FileInfo> {
         self.require_session()?;
         let parts = parse_file_link(link)?;
-        let response = self.api_request(json!({"a": "g", "p": parts.id}), &[])?;
+        let extra_query = share_id.map_or_else(Vec::new, |id| vec![("n", id)]);
+        let response = self.api_request(json!({"a": "g", "g": 1, "n": parts.id}), &extra_query)?;
         let size = response
             .get("s")
             .and_then(Value::as_u64)
@@ -326,18 +344,28 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| MegaError::invalid_data(format!("MEGA API response is missing '{field}'")))
 }
 
-fn append_descendants(parent: &Node, nodes: &[Node], output: &mut Vec<Node>) {
-    let children: Vec<_> = nodes
-        .iter()
-        .filter(|node| node.parent_id.as_deref() == Some(parent.id.as_str()))
-        .collect();
-    for child in children
-        .iter()
-        .filter(|node| node.node_type == crate::node::NodeType::Directory)
-    {
-        append_descendants(child, nodes, output);
+const MAX_PUBLIC_TREE_DEPTH: usize = 1024;
+
+fn append_descendants(parent: &Node, nodes: &[Node], output: &mut Vec<Node>) -> Result<()> {
+    let mut pending = vec![(parent.id.as_str(), 0_usize)];
+    while let Some((parent_id, depth)) = pending.pop() {
+        if depth >= MAX_PUBLIC_TREE_DEPTH {
+            return Err(MegaError::invalid_data(
+                "MEGA public folder exceeds maximum depth",
+            ));
+        }
+        let children: Vec<_> = nodes
+            .iter()
+            .filter(|node| node.parent_id.as_deref() == Some(parent_id))
+            .collect();
+        for child in children.iter().rev() {
+            if child.node_type == crate::node::NodeType::Directory {
+                pending.push((child.id.as_str(), depth + 1));
+            }
+        }
+        output.extend(children.into_iter().cloned());
     }
-    output.extend(children.into_iter().cloned());
+    Ok(())
 }
 
 fn read_rsa_private_components(data: &[u8]) -> Result<(BigUint, BigUint, BigUint)> {
@@ -363,4 +391,46 @@ fn parse_mpi(data: &[u8], offset: usize) -> Result<(&[u8], usize)> {
         .filter(|end| *end <= data.len())
         .ok_or_else(|| MegaError::invalid_data("truncated MEGA MPI value"))?;
     Ok((&data[start..end], end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::Attributes;
+
+    fn directory(id: String, parent_id: Option<String>) -> Node {
+        Node {
+            id,
+            parent_id,
+            owner: None,
+            sharing_id: None,
+            name: None,
+            size: 0,
+            node_type: crate::node::NodeType::Directory,
+            creation_time: 0,
+            attributes: Some(Attributes::new("")),
+            key: None,
+            full_key: None,
+            shared_key: None,
+            iv: None,
+            meta_mac: None,
+            selected_key_handle: None,
+            is_share_root: false,
+        }
+    }
+
+    #[test]
+    fn mega_public_tree_depth_limit_rejects_excessive_depth() {
+        let nodes: Vec<_> = (0..=MAX_PUBLIC_TREE_DEPTH)
+            .map(|depth| {
+                directory(
+                    format!("node-{depth}"),
+                    (depth > 0).then(|| format!("node-{}", depth - 1)),
+                )
+            })
+            .collect();
+        let mut output = Vec::new();
+
+        assert!(append_descendants(&nodes[0], &nodes, &mut output).is_err());
+    }
 }

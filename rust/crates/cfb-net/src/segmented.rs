@@ -35,6 +35,8 @@ use crate::{
 
 const MINIMUM_FILE_SIZE: u64 = 16 * 1024 * 1024;
 const MINIMUM_SEGMENT_SIZE: u64 = 8 * 1024 * 1024;
+const MAX_HOST_PROFILES: usize = 1024;
+const MAX_RANGE_DISABLED_HOSTS: usize = 1024;
 static HOST_PROFILES: OnceLock<Mutex<HashMap<String, HostProfile>>> = OnceLock::new();
 static RANGE_DISABLED_UNTIL: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 
@@ -215,6 +217,11 @@ impl AdaptiveSegmentedDownloader {
                     }
                 }
             }
+        } else {
+            // Without a persisted digest there is no way to distinguish a
+            // same-length corrupt segment from a completed one. Redownload
+            // those segments instead of trusting their length.
+            discard_unverified_segments(&segments).await?;
         }
         write_layout(&manifest_path, &layout).await?;
         let mut existing_bytes = 0_u64;
@@ -780,6 +787,13 @@ async fn segment_matches_checksum(
         .eq_ignore_ascii_case(expected_hash))
 }
 
+async fn discard_unverified_segments(segments: &[Segment]) -> Result<(), std::io::Error> {
+    for segment in segments {
+        remove_if_present(&segment.path).await?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct HostProfile {
     bytes_per_second: f64,
@@ -816,6 +830,7 @@ fn select_worker_count(authority: &str, requested: usize, adaptive: bool) -> usi
 fn record_host_failure(authority: &str) {
     let profiles = HOST_PROFILES.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut profiles) = profiles.lock() {
+        make_room_for_host_profile(&mut profiles, authority);
         let profile = profiles.entry(authority.to_owned()).or_default();
         profile.consecutive_failures = profile.consecutive_failures.saturating_add(1).min(8);
     }
@@ -827,6 +842,7 @@ fn record_host_success(authority: &str, bytes: u64, elapsed: Duration) {
     }
     let profiles = HOST_PROFILES.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut profiles) = profiles.lock() {
+        make_room_for_host_profile(&mut profiles, authority);
         let profile = profiles.entry(authority.to_owned()).or_default();
         profile.bytes_per_second = if profile.bytes_per_second <= 0.0 {
             bytes as f64 / elapsed.as_secs_f64()
@@ -834,6 +850,15 @@ fn record_host_success(authority: &str, bytes: u64, elapsed: Duration) {
             profile.bytes_per_second * 0.7 + (bytes as f64 / elapsed.as_secs_f64()) * 0.3
         };
         profile.consecutive_failures = 0;
+    }
+}
+
+fn make_room_for_host_profile(profiles: &mut HashMap<String, HostProfile>, authority: &str) {
+    if profiles.len() >= MAX_HOST_PROFILES
+        && !profiles.contains_key(authority)
+        && let Some(oldest) = profiles.keys().next().cloned()
+    {
+        profiles.remove(&oldest);
     }
 }
 
@@ -851,6 +876,13 @@ fn range_disabled(authority: &str) -> bool {
 fn disable_range(authority: &str) {
     let disabled = RANGE_DISABLED_UNTIL.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut disabled) = disabled.lock() {
+        disabled.retain(|_, until| *until > Instant::now());
+        if disabled.len() >= MAX_RANGE_DISABLED_HOSTS
+            && !disabled.contains_key(authority)
+            && let Some(host) = disabled.keys().next().cloned()
+        {
+            disabled.remove(&host);
+        }
         disabled.insert(
             authority.to_owned(),
             Instant::now() + Duration::from_secs(600),
@@ -980,6 +1012,24 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn resume_without_persistent_hashes_discards_same_length_segments() {
+        let directory = test_directory("unverified-segment");
+        assert!(fs::create_dir_all(&directory).await.is_ok());
+        let path = directory.join("segment");
+        assert!(fs::write(&path, [1_u8; 8]).await.is_ok());
+        let segment = Segment {
+            from: 0,
+            to: 7,
+            length: 8,
+            path: path.clone(),
+        };
+
+        assert!(discard_unverified_segments(&[segment]).await.is_ok());
+        assert!(fs::metadata(path).await.is_err());
+        let _ = fs::remove_dir_all(directory).await;
+    }
+
     fn test_directory(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "cfb-net-{name}-{}-{}",
@@ -997,6 +1047,18 @@ mod tests {
             parse_content_range("items 0-7/8"),
             Err(SegmentedDownloadError::RangeUnsupported(_))
         ));
+    }
+
+    #[test]
+    fn host_profile_cache_does_not_grow_past_its_limit() {
+        let mut profiles: HashMap<String, HostProfile> = (0..MAX_HOST_PROFILES)
+            .map(|index| (index.to_string(), HostProfile::default()))
+            .collect();
+        make_room_for_host_profile(&mut profiles, "new-host");
+        profiles.insert("new-host".to_owned(), HostProfile::default());
+
+        assert_eq!(profiles.len(), MAX_HOST_PROFILES);
+        assert!(profiles.contains_key("new-host"));
     }
 
     #[test]

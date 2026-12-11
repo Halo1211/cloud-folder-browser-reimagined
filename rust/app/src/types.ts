@@ -118,6 +118,7 @@ export interface RouteOption {
 }
 
 export interface Settings {
+  themeMode: ThemeMode;
   maximumDownloads: number;
   maximumSegmentsPerFile: number;
   segmentedDownloadsEnabled: boolean;

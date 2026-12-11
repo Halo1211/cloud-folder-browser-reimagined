@@ -5,6 +5,8 @@
 
 import { isTauri } from "../api";
 import { FileTreeView } from "../components/tree";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { LatestRequest } from "../latestRequest";
 import { errorMessage, type Shell } from "../context";
 import { button, el, labeledCheckbox, openDialog, textInput } from "../dom";
 import { formatSelected } from "../format";
@@ -118,7 +120,9 @@ export function renderMainWindow(shell: Shell): HTMLElement {
     [`v ${APP_VERSION}`],
   );
   version.addEventListener("click", () => {
-    window.open(snapshot.repositoryUrl, "_blank");
+    void openUrl(snapshot.repositoryUrl).catch((cause: unknown) =>
+      shell.toast(errorMessage(cause), true),
+    );
   });
   header.append(version);
 
@@ -191,6 +195,11 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   }
   themeSelect.addEventListener("change", () => {
     const mode = themeSelect.value as ThemeMode;
+    shell.setSnapshot({
+      ...shell.snapshot,
+      themeMode: mode,
+      settings: { ...shell.snapshot.settings, themeMode: mode },
+    });
     shell.applyTheme(mode);
     void shell.api.setThemeMode(mode).catch((error: unknown) => {
       shell.toast(errorMessage(error), true);
@@ -230,16 +239,27 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   };
   fillShares();
 
+  const shareLoadRequests = new LatestRequest();
+  let connectButton: HTMLButtonElement | null = null;
   shareSelect.addEventListener("change", () => {
+    const generation = shareLoadRequests.begin();
+    shareSelect.disabled = true;
+    if (connectButton) connectButton.disabled = true;
     void (async () => {
       try {
         const next = await shell.api.selectShare(shareSelect.value);
+        if (!shareLoadRequests.isCurrent(generation)) return;
         shell.setSnapshot(next);
         fillShares();
         refreshTrees();
         shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`);
       } catch (error) {
-        shell.toast(errorMessage(error), true);
+        if (shareLoadRequests.isCurrent(generation)) shell.toast(errorMessage(error), true);
+      } finally {
+        if (shareLoadRequests.isCurrent(generation)) {
+          shareSelect.disabled = false;
+          if (connectButton) connectButton.disabled = false;
+        }
       }
     })();
   });
@@ -325,6 +345,39 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   });
   deleteShareButton.disabled = shell.snapshot.shares.length <= 1;
 
+  connectButton = button("Connect", "primary", () => {
+    void (async () => {
+      const generation = shareLoadRequests.begin();
+      shell.setBusy(true, "Loading cloud folder…");
+      if (connectButton) connectButton.disabled = true;
+      shareSelect.disabled = true;
+      try {
+        const next = await shell.api.selectShare(shareSelect.value);
+        if (!shareLoadRequests.isCurrent(generation)) return;
+        shell.setSnapshot(next);
+        fillShares();
+        cloudTree.setData(
+          changedOnlyTree(
+            next.cloudTree,
+            next.comparison,
+            onlyChangedCheck.querySelector("input")?.checked ?? true,
+          ),
+        );
+        shell.setCompareStatus(
+          `Connected to ${activeShare(next)?.name ?? "cloud share"}`,
+          100,
+        );
+      } catch (error) {
+        if (shareLoadRequests.isCurrent(generation)) shell.toast(errorMessage(error), true);
+      } finally {
+        if (shareLoadRequests.isCurrent(generation)) {
+          if (connectButton) connectButton.disabled = false;
+          shareSelect.disabled = false;
+          shell.setBusy(false);
+        }
+      }
+    })();
+  });
   const cloudSection = el("section", { class: "section" }, [
     el("div", { class: "section-title" }, ["Cloud share"]),
     el("div", { class: "section-body" }, [
@@ -338,31 +391,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
       ]),
       el("div", { class: "path-row" }, [
         keyInput,
-        button("Connect", "primary", () => {
-          void (async () => {
-            shell.setBusy(true, "Loading cloud folder…");
-            try {
-              const next = await shell.api.getSnapshot();
-              shell.setSnapshot(next);
-              fillShares();
-              cloudTree.setData(
-                changedOnlyTree(
-                  next.cloudTree,
-                  next.comparison,
-                  onlyChangedCheck.querySelector("input")?.checked ?? true,
-                ),
-              );
-              shell.setCompareStatus(
-                `Connected to ${activeShare(next)?.name ?? "cloud share"}`,
-                100,
-              );
-            } catch (error) {
-              shell.toast(errorMessage(error), true);
-            } finally {
-              shell.setBusy(false);
-            }
-          })();
-        }),
+        connectButton,
       ]),
     ]),
   ]);
@@ -502,7 +531,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         shell.setSnapshot(next);
         localTree.setData(next.localTree);
         localPathInput.value = next.localFolderPath;
-      });
+      }).catch((cause: unknown) => shell.toast(errorMessage(cause), true));
     },
   });
 
@@ -528,7 +557,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
 
   const progressOverlayCheck = labeledCheckbox(
     "Progress overlay",
-    true,
+    shell.snapshot.settings.useProgressBar,
     () => undefined,
   );
   const overlayCheckboxInput = progressOverlayCheck.querySelector("input");
@@ -627,10 +656,13 @@ export function renderMainWindow(shell: Shell): HTMLElement {
 
   // Expose the overlay checkbox choice to setBusy via a data attribute the
   // shell reads (kept simple: main.ts queries the checkbox by label).
-  root.dataset.progressOverlay = overlayCheckboxInput ? "on" : "on";
+  root.dataset.progressOverlay = overlayCheckboxInput?.checked ? "on" : "off";
   progressOverlayCheck.addEventListener("change", () => {
-    const input = progressOverlayCheck.querySelector("input");
-    root.dataset.progressOverlay = input?.checked ? "on" : "off";
+    const enabled = overlayCheckboxInput?.checked ?? false;
+    root.dataset.progressOverlay = enabled ? "on" : "off";
+    void shell.api.saveSettings({ ...shell.snapshot.settings, useProgressBar: enabled })
+      .then((settings) => shell.setSnapshot({ ...shell.snapshot, settings }))
+      .catch((cause: unknown) => shell.toast(errorMessage(cause), true));
   });
 
   refreshTrees();

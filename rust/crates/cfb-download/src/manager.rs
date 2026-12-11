@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     future::Future,
     io::{Read, Write},
@@ -185,7 +185,30 @@ impl DownloadManager {
         {
             return Ok(DownloadReport::default());
         }
-        let mut pending = jobs;
+        let _reset_run_started = RunStartedReset(&self.run_started);
+        let completed_destinations: HashSet<PathBuf> = match &self.history {
+            Some(history) => history
+                .get_all()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| entry.status == DownloadStatus::Completed)
+                .map(|entry| PathBuf::from(entry.save_path))
+                .collect(),
+            None => HashSet::new(),
+        };
+        let skipped = jobs
+            .iter()
+            .filter(|job| completed_destinations.contains(Path::new(&job.save_path)))
+            .count();
+        let mut pending: Vec<_> = jobs
+            .into_iter()
+            .filter(|job| !completed_destinations.contains(Path::new(&job.save_path)))
+            .collect();
+        let mut report = DownloadReport {
+            skipped,
+            ..DownloadReport::default()
+        };
         if let Some(history) = &self.history {
             let entries: Vec<_> = pending.iter().map(DownloadJob::history_entry).collect();
             let _ = history.upsert_many(&entries).await;
@@ -194,7 +217,6 @@ impl DownloadManager {
             emit(&events, DownloadEvent::Queued { id: job.id.clone() });
         }
 
-        let mut report = DownloadReport::default();
         let mut active_hosts: HashMap<String, usize> = HashMap::new();
         let mut tasks: JoinSet<DownloadTaskResult> = JoinSet::new();
         let mut task_metadata: HashMap<tokio::task::Id, (String, String)> = HashMap::new();
@@ -305,6 +327,14 @@ impl DownloadManager {
             entry.bytes_on_disk = metadata.len();
         }
         let _ = history.upsert(&entry).await;
+    }
+}
+
+struct RunStartedReset<'a>(&'a AtomicBool);
+
+impl Drop for RunStartedReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -1219,7 +1249,7 @@ async fn transfer_http(
         if total == Some(existing) && expected_size.is_none_or(|expected| expected == existing) {
             let checksum_headers = response.headers().clone();
             if config.validate_remote_checksums
-                && let Some(checksum) = RemoteChecksumValidator::read(&checksum_headers)
+                && let Some(checksum) = checksum_for_complete_partial(&checksum_headers)
             {
                 RemoteChecksumValidator::validate_file(partial, &checksum)
                     .await
@@ -1422,6 +1452,10 @@ async fn transfer_http(
             .map_err(|error| DownloadError::RemoteChecksum(error.to_string()))?;
     }
     Ok(transferred)
+}
+
+fn checksum_for_complete_partial(headers: &HeaderMap) -> Option<cfb_net::RemoteChecksum> {
+    RemoteChecksumValidator::read_for_partial_response(headers)
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
@@ -1770,6 +1804,18 @@ async fn replace_download_file(source: &Path, destination: &Path) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_416_checksum_ignores_content_md5_from_the_error_response() {
+        let mut headers = HeaderMap::new();
+        let content_md5 = HeaderValue::from_static("AAAAAAAAAAAAAAAAAAAAAA==");
+        headers.insert(
+            reqwest::header::HeaderName::from_static("content-md5"),
+            content_md5,
+        );
+
+        assert!(checksum_for_complete_partial(&headers).is_none());
+    }
     use mega_client::download::{decrypt_download_data, encrypt_download_data};
 
     #[test]

@@ -14,6 +14,7 @@ use crate::{
 };
 
 const PAGE_SIZE: u32 = 200;
+const MAX_FOLDER_DEPTH: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(100);
 const API_BASE_URL: &str = "https://cloud-api.yandex.net/";
 
@@ -118,16 +119,38 @@ impl CloudFolderProviderV2 for YandexPublicFolderProvider {
             let first = get_page(&client, public_key, None, 0, cancellation).await?;
             let mut root = folder_from_resource_list(&first, public_key, &source);
             append_pages(&client, public_key, None, &first, &mut root, cancellation).await?;
-            let mut index = 0;
-            while index < root.subfolders.len() {
-                load_folder(
+            let mut pending: Vec<(String, usize)> = root
+                .subfolders
+                .iter()
+                .map(|folder| (folder.path.clone(), 1))
+                .collect();
+            while let Some((path, depth)) = pending.pop() {
+                validate_folder_depth(depth)?;
+                let first = get_page(&client, public_key, Some(&path), 0, cancellation).await?;
+                let Some(folder) = find_folder_mut(&mut root, &path) else {
+                    return Err(ProviderError::invalid_data(
+                        "Yandex Disk folder path disappeared during loading",
+                    ));
+                };
+                folder.subfolders.clear();
+                folder.files.clear();
+                folder.size_top_directory_only = 0;
+                add_resources(folder, &first.items);
+                append_pages(
                     &client,
                     public_key,
-                    &mut root.subfolders[index],
+                    Some(&path),
+                    &first,
+                    folder,
                     cancellation,
                 )
                 .await?;
-                index += 1;
+                pending.extend(
+                    folder
+                        .subfolders
+                        .iter()
+                        .map(|child| (child.path.clone(), depth + 1)),
+                );
             }
             root.calculate_folder_size();
             if let Some(report) = &progress {
@@ -172,42 +195,25 @@ async fn append_pages(
     Ok(())
 }
 
-async fn load_folder(
-    client: &RestClient,
-    public_key: &str,
-    folder: &mut CloudFolder,
-    cancellation: &CancellationToken,
-) -> Result<(), ProviderError> {
-    if cancellation.is_cancelled() {
-        return Err(ProviderError::Cancelled);
+fn find_folder_mut<'a>(root: &'a mut CloudFolder, path: &str) -> Option<&'a mut CloudFolder> {
+    let mut pending = vec![root];
+    while let Some(folder) = pending.pop() {
+        if folder.path == path {
+            return Some(folder);
+        }
+        pending.extend(folder.subfolders.iter_mut());
     }
-    let path = folder.path.clone();
-    let first = get_page(client, public_key, Some(&path), 0, cancellation).await?;
-    folder.subfolders.clear();
-    folder.files.clear();
-    folder.size_top_directory_only = 0;
-    add_resources(folder, &first.items);
-    append_pages(
-        client,
-        public_key,
-        Some(&path),
-        &first,
-        folder,
-        cancellation,
-    )
-    .await?;
-    let mut index = 0;
-    while index < folder.subfolders.len() {
-        Box::pin(load_folder(
-            client,
-            public_key,
-            &mut folder.subfolders[index],
-            cancellation,
+    None
+}
+
+fn validate_folder_depth(depth: usize) -> Result<(), ProviderError> {
+    if depth > MAX_FOLDER_DEPTH {
+        Err(ProviderError::invalid_data(
+            "Yandex Disk folder tree exceeds maximum depth",
         ))
-        .await?;
-        index += 1;
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 fn folder_from_resource_list(list: &ResourceList, public_key: &str, source: &Url) -> CloudFolder {
@@ -267,4 +273,18 @@ fn parse_date(value: Option<&str>) -> DateTime<Utc> {
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
         .map(|date| date.with_timezone(&Utc))
         .unwrap_or_else(min_datetime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yandex_folder_depth_limit_accepts_limit_and_rejects_next_level() {
+        assert!(validate_folder_depth(MAX_FOLDER_DEPTH).is_ok());
+        assert!(matches!(
+            validate_folder_depth(MAX_FOLDER_DEPTH + 1),
+            Err(ProviderError::InvalidData(message)) if message.contains("maximum depth")
+        ));
+    }
 }

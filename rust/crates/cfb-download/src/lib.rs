@@ -606,6 +606,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_manager_can_run_again_after_a_completed_run() {
+        let directory = TempDir::new().unwrap();
+        let manager = DownloadManager::new(DownloadConfig::default(), None);
+        manager.control().cancel();
+        let job = || {
+            DownloadJob::http(
+                "repeat",
+                "repeat.bin",
+                "https://example.invalid/repeat".to_owned(),
+                directory.path().join("repeat.bin"),
+                Some(1),
+            )
+        };
+        let (events, _receiver) = mpsc::channel(16);
+        let first = manager.run(vec![job()], events).await;
+        let (events, mut receiver) = mpsc::channel(16);
+        let second = manager.run(vec![job()], events).await;
+
+        assert!(first.is_ok_and(|report| report.paused == 1));
+        assert!(second.is_ok_and(|report| report.paused == 1));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DownloadEvent::Queued { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn history_upsert_many_preserves_status_values_and_route_fields() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("history.json");

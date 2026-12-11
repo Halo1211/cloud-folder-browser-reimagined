@@ -22,6 +22,7 @@ const MISSING_OR_DUPLICATE_ID: &str = "FogLink returned a missing or duplicate n
 const SINGLE_ROOT: &str = "FogLink must return one root folder.";
 const CYCLIC_TREE: &str = "FogLink returned a cyclic folder tree.";
 const OUTSIDE_ROOT: &str = "FogLink returned nodes outside the root folder tree.";
+const MAX_FOGLINK_DEPTH: usize = 1024;
 
 /// Name of the synthetic root folder (C# `new CloudFolder("MEGA", ...)`).
 pub const ROOT_FOLDER_NAME: &str = "MEGA";
@@ -59,7 +60,7 @@ pub fn build_tree_folder(
         add_file(&mut root, root_node);
     } else {
         root.encrypted_url = encrypted_url(root_node);
-        build_folder_structure(&mut root, root_node);
+        build_folder_structure(&mut root, root_node)?;
     }
 
     root.calculate_folder_size();
@@ -140,40 +141,87 @@ pub fn build_flat_folder(
 /// `MainFormModel.AllFolders` list.
 #[must_use]
 pub fn flatten_folders(root: &CloudFolder) -> Vec<&CloudFolder> {
-    fn collect<'a>(folder: &'a CloudFolder, folders: &mut Vec<&'a CloudFolder>) {
-        folders.push(folder);
-        for subfolder in &folder.subfolders {
-            collect(subfolder, folders);
-        }
-    }
-
     let mut folders = Vec::new();
-    collect(root, &mut folders);
+    let mut pending = vec![root];
+    while let Some(folder) = pending.pop() {
+        folders.push(folder);
+        pending.extend(folder.subfolders.iter().rev());
+    }
     folders
 }
 
-fn build_folder_structure(parent_folder: &mut CloudFolder, parent_node: &FogLinkNode) {
-    let parent_path = parent_folder.path.clone();
-    for node in &parent_node.children {
-        if node.is_file {
-            let file = create_file(node, &parent_path);
-            parent_folder.size_top_directory_only = parent_folder
-                .size_top_directory_only
-                .saturating_add(file.size);
-            parent_folder.add_file(file);
-        } else {
-            let mut subfolder = CloudFolder::new(
-                node.name.clone(),
-                node.creation_date(),
-                node.modification_date(),
-                0,
-            );
-            subfolder.path = format!("{parent_path}{}/", node.name);
-            subfolder.encrypted_url = encrypted_url(node);
-            build_folder_structure(&mut subfolder, node);
-            parent_folder.add_subfolder(subfolder);
+fn build_folder_structure(
+    parent_folder: &mut CloudFolder,
+    parent_node: &FogLinkNode,
+) -> Result<(), ExportError> {
+    enum Event<'a> {
+        Visit(&'a FogLinkNode, usize),
+        FinishFolder,
+    }
+
+    let mut events: Vec<_> = parent_node
+        .children
+        .iter()
+        .rev()
+        .map(|node| Event::Visit(node, 1))
+        .collect();
+    let mut folders: Vec<CloudFolder> = Vec::new();
+    while let Some(event) = events.pop() {
+        match event {
+            Event::Visit(node, depth) => {
+                if depth > MAX_FOGLINK_DEPTH {
+                    return Err(ExportError::InvalidData(
+                        "FogLink tree exceeds maximum depth".to_owned(),
+                    ));
+                }
+                if node.is_file {
+                    if let Some(folder) = folders.last_mut() {
+                        let file = create_file(node, &folder.path);
+                        folder.size_top_directory_only =
+                            folder.size_top_directory_only.saturating_add(file.size);
+                        folder.add_file(file);
+                    } else {
+                        let file = create_file(node, &parent_folder.path);
+                        parent_folder.size_top_directory_only = parent_folder
+                            .size_top_directory_only
+                            .saturating_add(file.size);
+                        parent_folder.add_file(file);
+                    }
+                } else {
+                    let parent_path = folders
+                        .last()
+                        .map_or_else(|| parent_folder.path.clone(), |folder| folder.path.clone());
+                    let mut folder = CloudFolder::new(
+                        node.name.clone(),
+                        node.creation_date(),
+                        node.modification_date(),
+                        0,
+                    );
+                    folder.path = format!("{parent_path}{}/", node.name);
+                    folder.encrypted_url = encrypted_url(node);
+                    folders.push(folder);
+                    events.push(Event::FinishFolder);
+                    events.extend(
+                        node.children
+                            .iter()
+                            .rev()
+                            .map(|child| Event::Visit(child, depth + 1)),
+                    );
+                }
+            }
+            Event::FinishFolder => {
+                let folder = folders
+                    .pop()
+                    .ok_or_else(|| ExportError::InvalidData(CYCLIC_TREE.to_owned()))?;
+                if let Some(parent) = folders.last_mut() {
+                    parent.add_subfolder(folder);
+                } else {
+                    parent_folder.add_subfolder(folder);
+                }
+            }
         }
     }
+    Ok(())
 }
 
 fn add_children<'a>(
@@ -182,32 +230,78 @@ fn add_children<'a>(
     children: &HashMap<&'a str, Vec<&'a FogLinkNode>>,
     visited: &mut HashSet<&'a str>,
 ) -> Result<(), ExportError> {
-    let parent_path = parent_folder.path.clone();
+    enum Event<'a> {
+        Visit(&'a FogLinkNode, usize),
+        FinishFolder,
+    }
+
     let empty: &[&FogLinkNode] = &[];
-    for node in children
+    let mut events: Vec<_> = children
         .get(parent_node.id.as_str())
         .map_or(empty, Vec::as_slice)
-    {
-        if !visited.insert(node.id.as_str()) {
-            return Err(ExportError::InvalidData(CYCLIC_TREE.to_owned()));
-        }
-        if node.is_file {
-            let file = create_file(node, &parent_path);
-            parent_folder.size_top_directory_only = parent_folder
-                .size_top_directory_only
-                .saturating_add(file.size);
-            parent_folder.add_file(file);
-        } else {
-            let mut folder = CloudFolder::new(
-                node.name.clone(),
-                node.creation_date(),
-                node.modification_date(),
-                0,
-            );
-            folder.path = format!("{parent_path}{}/", node.name);
-            folder.encrypted_url = encrypted_url(node);
-            add_children(node, &mut folder, children, visited)?;
-            parent_folder.add_subfolder(folder);
+        .iter()
+        .rev()
+        .map(|node| Event::Visit(node, 1))
+        .collect();
+    let mut folders: Vec<CloudFolder> = Vec::new();
+    while let Some(event) = events.pop() {
+        match event {
+            Event::Visit(node, depth) => {
+                if depth > MAX_FOGLINK_DEPTH {
+                    return Err(ExportError::InvalidData(
+                        "FogLink tree exceeds maximum depth".to_owned(),
+                    ));
+                }
+                if !visited.insert(node.id.as_str()) {
+                    return Err(ExportError::InvalidData(CYCLIC_TREE.to_owned()));
+                }
+                if node.is_file {
+                    if let Some(folder) = folders.last_mut() {
+                        let file = create_file(node, &folder.path);
+                        folder.size_top_directory_only =
+                            folder.size_top_directory_only.saturating_add(file.size);
+                        folder.add_file(file);
+                    } else {
+                        let file = create_file(node, &parent_folder.path);
+                        parent_folder.size_top_directory_only = parent_folder
+                            .size_top_directory_only
+                            .saturating_add(file.size);
+                        parent_folder.add_file(file);
+                    }
+                    continue;
+                }
+                let parent_path = folders
+                    .last()
+                    .map_or_else(|| parent_folder.path.clone(), |folder| folder.path.clone());
+                let mut folder = CloudFolder::new(
+                    node.name.clone(),
+                    node.creation_date(),
+                    node.modification_date(),
+                    0,
+                );
+                folder.path = format!("{parent_path}{}/", node.name);
+                folder.encrypted_url = encrypted_url(node);
+                folders.push(folder);
+                events.push(Event::FinishFolder);
+                events.extend(
+                    children
+                        .get(node.id.as_str())
+                        .map_or(empty, Vec::as_slice)
+                        .iter()
+                        .rev()
+                        .map(|child| Event::Visit(child, depth + 1)),
+                );
+            }
+            Event::FinishFolder => {
+                let folder = folders
+                    .pop()
+                    .ok_or_else(|| ExportError::InvalidData(CYCLIC_TREE.to_owned()))?;
+                if let Some(parent) = folders.last_mut() {
+                    parent.add_subfolder(folder);
+                } else {
+                    parent_folder.add_subfolder(folder);
+                }
+            }
         }
     }
     Ok(())

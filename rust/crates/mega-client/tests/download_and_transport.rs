@@ -11,6 +11,7 @@ struct FakeTransport {
     responses: RefCell<VecDeque<String>>,
     downloads: RefCell<VecDeque<Vec<u8>>>,
     requested_urls: RefCell<Vec<String>>,
+    request_bodies: RefCell<Vec<String>>,
 }
 
 impl FakeTransport {
@@ -22,13 +23,15 @@ impl FakeTransport {
             responses: RefCell::new(responses.into_iter().collect()),
             downloads: RefCell::new(downloads.into_iter().collect()),
             requested_urls: RefCell::new(Vec::new()),
+            request_bodies: RefCell::new(Vec::new()),
         }
     }
 }
 
 impl MegaTransport for FakeTransport {
-    fn post_json(&self, url: &str, _body: &str) -> mega_client::Result<String> {
+    fn post_json(&self, url: &str, body: &str) -> mega_client::Result<String> {
         self.requested_urls.borrow_mut().push(url.to_owned());
+        self.request_bodies.borrow_mut().push(body.to_owned());
         self.responses
             .borrow_mut()
             .pop_front()
@@ -112,6 +115,11 @@ fn client_downloads_a_file_link_through_the_injected_transport() {
     assert_eq!(must(client.download_file_link(&link)), plaintext);
     let transport = client.into_transport();
     assert!(transport.requested_urls.borrow()[0].contains("sid=session-fixture"));
+    let request: serde_json::Value =
+        must(serde_json::from_str(&transport.request_bodies.borrow()[0]));
+    assert_eq!(request[0]["a"], "g");
+    assert_eq!(request[0]["g"], 1);
+    assert_eq!(request[0]["n"], "file1");
     assert_eq!(
         transport.requested_urls.borrow()[1],
         "https://download.invalid/object"
@@ -135,11 +143,17 @@ fn client_reads_file_metadata_offline_and_includes_session_in_api_call() {
         encode_base64_url(&full_key)
     );
 
-    let info = must(client.get_file_info_from_link(&link));
+    let info = must(client.get_file_info_from_folder_share(&link, Some("share1")));
     assert_eq!(info.id, "file1");
     assert_eq!(info.name, "file-from-share.txt");
     assert_eq!(info.size, 123);
     assert!(client.transport().requested_urls.borrow()[0].contains("sid=offline-session"));
+    assert!(client.transport().requested_urls.borrow()[0].contains("n=share1"));
+    let request: serde_json::Value = must(serde_json::from_str(
+        &client.transport().request_bodies.borrow()[0],
+    ));
+    assert_eq!(request[0]["g"], 1);
+    assert_eq!(request[0]["n"], "file1");
 }
 
 #[test]

@@ -519,6 +519,7 @@ export function openSettingsDialog(shell: Shell): void {
       label.querySelector("input")?.checked ?? false;
 
     const collect = (): Settings => ({
+      themeMode: current.themeMode,
       maximumDownloads: num(maxDownloads),
       maximumSegmentsPerFile: num(maxSegments),
       segmentedDownloadsEnabled: checked(segmented),

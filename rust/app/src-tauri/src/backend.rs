@@ -103,6 +103,7 @@ pub struct AppState {
     history: Arc<DownloadHistoryStore>,
     protector: Arc<dyn SecretProtector>,
     providers: CloudProviderRegistry,
+    share_load_cancellation: Mutex<CancellationToken>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,9 +144,34 @@ impl AppState {
         ));
         let shares = read_json_or_default::<SavedShares>(&data_directory.join("shares.json"))?;
         let settings = read_json_or_default::<Settings>(&data_directory.join("settings.json"))?;
+        let theme_mode = settings.theme_mode;
         let provider_proxy_rules = read_json_or_default::<Vec<StoredProxyRule>>(
             &data_directory.join("provider-proxy-rules.json"),
         )?;
+        let credential_path = data_directory.join("share-credentials.json");
+        let credentials = Arc::new(std::sync::Mutex::new(read_json_or_default::<
+            HashMap<String, String>,
+        >(&credential_path)?));
+        let credentials_for_load = Arc::clone(&credentials);
+        let credentials_for_save = Arc::clone(&credentials);
+        let credential_path_for_save = credential_path.clone();
+        let providers = CloudProviderRegistry::create_default_with_encrypted_allsync_password_store(
+            ShareCredentialCacheCodec::new(protector.clone()),
+            Arc::new(move || {
+                credentials_for_load
+                    .lock()
+                    .ok()
+                    .and_then(|value| serde_json::to_string(&*value).ok())
+            }),
+            Arc::new(move |serialized| {
+                if let Ok(mut value) = credentials_for_save.lock()
+                    && let Ok(parsed) = serde_json::from_str(&serialized)
+                {
+                    *value = parsed;
+                    let _ = write_json(&credential_path_for_save, &*value);
+                }
+            }),
+        );
         Ok(Self {
             data_directory,
             backend: Mutex::new(Backend {
@@ -158,7 +184,7 @@ impl AppState {
                 queue: HashMap::new(),
                 controls: HashMap::new(),
                 settings,
-                theme_mode: ThemeMode::System,
+                theme_mode,
                 network_test: NetworkTestResult {
                     ok: false,
                     message: "Network diagnostics have not been run.".into(),
@@ -170,7 +196,8 @@ impl AppState {
             accounts,
             history,
             protector,
-            providers: CloudProviderRegistry::create_default(),
+            providers,
+            share_load_cancellation: Mutex::new(CancellationToken::new()),
         })
     }
 
@@ -187,40 +214,67 @@ impl AppState {
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot, AppError> {
-        let state = self.backend.lock().await;
+        let (
+            remote_folder,
+            local_folder,
+            theme_mode,
+            local_folder_path,
+            active_share_id,
+            shares,
+            comparison,
+            queue,
+            settings,
+            network_test,
+        ) = {
+            let state = self.backend.lock().await;
+            (
+                state.remote_folder.clone(),
+                state.local_folder.clone(),
+                state.theme_mode,
+                state
+                    .local_folder
+                    .as_deref()
+                    .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
+                state.shares.active_share_id.clone(),
+                state.shares.shares.clone(),
+                state.comparison.clone(),
+                sorted_queue(&state.queue),
+                state.settings.clone(),
+                state.network_test.clone(),
+            )
+        };
         let accounts = self.accounts()?;
         let history = self.history_entries().await?;
-        let cloud_tree = state
-            .remote_folder
+        let cloud_tree = remote_folder
             .as_ref()
             .map(|folder| vec![cloud_folder_node(folder)])
             .unwrap_or_default();
-        let local_tree = state
-            .local_folder
-            .as_deref()
-            .map(LocalFolder::scan)
-            .map(|folder| vec![local_folder_node(&folder)])
-            .unwrap_or_default();
+        let local_tree = match local_folder {
+            Some(path) => {
+                let folder = tokio::task::spawn_blocking(move || LocalFolder::scan(&path))
+                    .await
+                    .map_err(backend_error)?;
+                vec![local_folder_node(&folder)]
+            }
+            None => Vec::new(),
+        };
         Ok(Snapshot {
             product_name: PRODUCT_NAME.into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             repository_url: REPOSITORY_URL.into(),
-            theme_mode: state.theme_mode,
-            local_folder_path: state
-                .local_folder
-                .as_deref()
-                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-            active_share_id: state.shares.active_share_id.clone(),
-            shares: state.shares.shares.clone(),
+            theme_mode,
+            local_folder_path,
+            active_share_id,
+            shares,
             cloud_tree,
             local_tree,
-            comparison: state.comparison.clone(),
-            queue: sorted_queue(&state.queue),
+            comparison,
+            queue,
             history,
             accounts,
             routes: self.routes()?,
-            settings: state.settings.clone(),
-            network_test: state.network_test.clone(),
+            settings,
+            network_test,
         })
     }
 
@@ -228,9 +282,14 @@ impl AppState {
         self.backend.lock().await.theme_mode
     }
 
-    pub async fn set_theme_mode(&self, mode: ThemeMode) -> ThemeMode {
-        self.backend.lock().await.theme_mode = mode;
-        mode
+    pub async fn set_theme_mode(&self, mode: ThemeMode) -> Result<ThemeMode, AppError> {
+        let mut state = self.backend.lock().await;
+        let mut settings = state.settings.clone();
+        settings.theme_mode = mode;
+        write_json(&self.data_directory.join("settings.json"), &settings)?;
+        state.theme_mode = mode;
+        state.settings = settings;
+        Ok(mode)
     }
 
     pub async fn shares(&self) -> Vec<Share> {
@@ -307,11 +366,20 @@ impl AppState {
                 .ok_or_else(|| AppError::NotFound(format!("share {id}")))?
         };
         let settings = self.get_settings().await;
-        let context = CloudProviderLoadContext::default()
-            .with_network(self.network_configuration(&settings).await);
+        let context = provider_load_context(
+            &settings,
+            self.network_configuration(&settings).await,
+        );
+        let cancellation = {
+            let mut active = self.share_load_cancellation.lock().await;
+            active.cancel();
+            let next = CancellationToken::new();
+            *active = next.clone();
+            next
+        };
         let loaded = self
             .providers
-            .load_async(&share.key, &context, None, &CancellationToken::new())
+            .load_async(&share.key, &context, None, &cancellation)
             .await
             .map_err(backend_error)?;
         let mut folder = loaded.folder;
@@ -449,9 +517,13 @@ impl AppState {
             } else {
                 item.file.name.clone()
             };
-            let destination = item
+            let mut destination = item
                 .get_target_local_path_for(item.action, &file_name)
                 .map_err(backend_error)?;
+            if settings.folder_new_files {
+                let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                destination = new_files_destination(&destination, &day, &file_name);
+            }
             let mut file = item.file;
             file.local_name_override.clone_from(&file_name);
             let client_for_node = client.clone();
@@ -488,7 +560,10 @@ impl AppState {
                 }
                 state.queue.insert(id.clone(), transfer_job(&job));
             }
-            let manager = DownloadManager::new(config.clone(), None)
+            let checksum_store = Arc::new(ChecksumManifestStore::new(
+                self.data_directory.join("checksums.json"),
+            ));
+            let manager = DownloadManager::new(config.clone(), Some(checksum_store))
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = if job.requires_link_resolver {
@@ -579,17 +654,63 @@ impl AppState {
             let job = entry.to_retry_job().ok_or_else(|| {
                 AppError::Validation(format!("{} cannot be resumed.", entry.file_name))
             })?;
+            {
+                let state = self.backend.lock().await;
+                if state.controls.contains_key(id)
+                    || state.queue.get(id).is_some_and(|job| {
+                        matches!(
+                            job.status,
+                            DownloadJobStatus::Queued
+                                | DownloadJobStatus::Downloading
+                                | DownloadJobStatus::Paused
+                        )
+                    })
+                {
+                    return Err(AppError::Validation(format!(
+                        "Download {id} is already active."
+                    )));
+                }
+                if !retry_status_allowed(entry.status) {
+                    return Err(AppError::Validation(format!(
+                        "{} cannot be resumed.",
+                        entry.file_name
+                    )));
+                }
+            }
             let settings = self.get_settings().await;
             let config = download_configuration(&settings);
             let client = self.configured_http_client(&settings).await?;
-            let manager = Arc::new(
-                DownloadManager::new(config, None)
-                    .with_http_client(client)
-                    .with_history_store(self.history.clone()),
-            );
+            let checksum_store = Arc::new(ChecksumManifestStore::new(
+                self.data_directory.join("checksums.json"),
+            ));
+            let manager = DownloadManager::new(config, Some(checksum_store))
+                .with_http_client(client)
+                .with_history_store(self.history.clone());
+            let manager = if job.requires_link_resolver {
+                match self.link_resolver(&job.requested_route_id) {
+                    Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
+                    None => Arc::new(manager),
+                }
+            } else {
+                Arc::new(manager)
+            };
             let control = manager.control();
             {
                 let mut state = self.backend.lock().await;
+                if state.controls.contains_key(id)
+                    || state.queue.get(id).is_some_and(|job| {
+                        matches!(
+                            job.status,
+                            DownloadJobStatus::Queued
+                                | DownloadJobStatus::Downloading
+                                | DownloadJobStatus::Paused
+                        )
+                    })
+                {
+                    return Err(AppError::Validation(format!(
+                        "Download {id} is already active."
+                    )));
+                }
                 state.queue.insert(job.id.clone(), transfer_job(&job));
                 state.controls.insert(job.id.clone(), control);
             }
@@ -731,7 +852,9 @@ impl AppState {
     pub async fn save_settings(&self, settings: Settings) -> Result<Settings, AppError> {
         validate_settings(&settings)?;
         write_json(&self.data_directory.join("settings.json"), &settings)?;
-        self.backend.lock().await.settings = settings.clone();
+        let mut state = self.backend.lock().await;
+        state.theme_mode = settings.theme_mode;
+        state.settings = settings.clone();
         Ok(settings)
     }
 
@@ -1138,6 +1261,14 @@ impl AppState {
         let codec = ShareCredentialCacheCodec::new(self.protector.clone());
         let document =
             SettingsBackupService::decrypt(data, password, &codec).map_err(backend_error)?;
+        let imported_shares = if document.settings.public_folders_json.trim().is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::from_str::<SavedShares>(&document.settings.public_folders_json)
+                    .map_err(backend_error)?,
+            )
+        };
         let mut app_settings = AppSettings::default();
         SettingsBackupService::apply(
             &document,
@@ -1168,10 +1299,7 @@ impl AppState {
             2 => ThemeMode::Dark,
             _ => ThemeMode::System,
         };
-        if !document.settings.public_folders_json.trim().is_empty() {
-            let shares =
-                serde_json::from_str::<SavedShares>(&document.settings.public_folders_json)
-                    .map_err(backend_error)?;
+        if let Some(shares) = imported_shares {
             write_json(&self.data_directory.join("shares.json"), &shares)?;
             self.backend.lock().await.shares = shares;
         }
@@ -1793,7 +1921,16 @@ where
     T: for<'de> Deserialize<'de> + Default,
 {
     match fs::read_to_string(path) {
-        Ok(json) => serde_json::from_str(&json).map_err(backend_error),
+        Ok(json) => match serde_json::from_str(&json) {
+            Ok(value) => Ok(value),
+            Err(_) => {
+                let recovery = path.with_extension("json.corrupt");
+                if !recovery.exists() {
+                    let _ = fs::rename(path, recovery);
+                }
+                Ok(T::default())
+            }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(backend_error(error)),
     }
@@ -1804,26 +1941,14 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AppError> {
         fs::create_dir_all(parent).map_err(backend_error)?;
     }
     let json = serde_json::to_vec_pretty(value).map_err(backend_error)?;
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
     fs::write(&temporary, json).map_err(backend_error)?;
-    if path.exists() {
-        let backup = path.with_extension("json.bak");
-        if backup.exists() {
-            fs::remove_file(&backup).map_err(backend_error)?;
+    match fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(temporary);
+            Err(backend_error(error))
         }
-        fs::rename(path, &backup).map_err(backend_error)?;
-        match fs::rename(&temporary, path) {
-            Ok(()) => {
-                let _ = fs::remove_file(backup);
-                Ok(())
-            }
-            Err(error) => {
-                let _ = fs::rename(&backup, path);
-                Err(backend_error(error))
-            }
-        }
-    } else {
-        fs::rename(&temporary, path).map_err(backend_error)
     }
 }
 
@@ -1882,7 +2007,7 @@ async fn mega_download_source(
     let response = client
         .post("https://g.api.mega.co.nz/cs")
         .query(&[("id", sequence.to_string()), ("ak", "axhQiYyQ".to_owned())])
-        .json(&[serde_json::json!({"a": "g", "p": node.id})])
+        .json(&[mega_download_request(&node.id)])
         .send()
         .await
         .map_err(|_| AppError::Backend("MEGA download-link lookup failed.".into()))?
@@ -1915,6 +2040,41 @@ async fn mega_download_source(
         meta_mac,
         expected_cipher_size: Some(expected_cipher_size),
     })
+}
+
+fn mega_download_request(node_id: &str) -> serde_json::Value {
+    serde_json::json!({"a": "g", "g": 1, "n": node_id})
+}
+
+fn new_files_destination(destination: &Path, day: &str, file_name: &str) -> PathBuf {
+    destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("0_New Files")
+        .join(day)
+        .join(file_name)
+}
+
+fn retry_status_allowed(status: DownloadStatus) -> bool {
+    matches!(
+        status,
+        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Queued
+    )
+}
+
+fn provider_load_context(
+    settings: &Settings,
+    network: NetworkConfiguration,
+) -> CloudProviderLoadContext {
+    let context = CloudProviderLoadContext::default().with_network(network);
+    if settings.flare_solverr_enabled && !settings.flare_solverr_url.trim().is_empty() {
+        context.with_flare_solverr(
+            settings.flare_solverr_url.trim(),
+            Duration::from_secs(u64::from(settings.flare_solverr_timeout_seconds.max(1))),
+        )
+    } else {
+        context
+    }
 }
 
 fn http_client_for_network(
@@ -2503,6 +2663,7 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
 
 fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
     Settings {
+        theme_mode: ThemeMode::System,
         maximum_downloads: settings.maximum_downloads.clamp(1, 32) as u32,
         maximum_segments_per_file: settings.maximum_segments_per_file.clamp(1, 8) as u32,
         segmented_downloads_enabled: settings.segmented_downloads_enabled,
@@ -2546,6 +2707,7 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme_mode: ThemeMode::System,
             maximum_downloads: 4,
             maximum_segments_per_file: 4,
             segmented_downloads_enabled: true,
@@ -2579,6 +2741,96 @@ impl Default for Settings {
             use_progress_bar: true,
             fog_link_address: String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod app_regression_tests {
+    use super::*;
+
+    fn scratch_directory() -> PathBuf {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        std::env::temp_dir().join(format!("cfb-app-regression-{suffix}"))
+    }
+
+    #[test]
+    fn json_write_commits_temp_file_without_rotating_destination() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        fs::create_dir_all(&directory).map_err(backend_error)?;
+        let path = directory.join("settings.json");
+        write_json(&path, &Settings::default())?;
+        let updated = Settings {
+            theme_mode: ThemeMode::Dark,
+            ..Settings::default()
+        };
+        write_json(&path, &updated)?;
+        let loaded: Settings = read_json_or_default(&path)?;
+        assert_eq!(loaded.theme_mode, ThemeMode::Dark);
+        assert!(!directory.join("settings.json.bak").exists());
+        assert!(!directory.join("settings.json.tmp").exists());
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_settings_are_preserved_and_replaced_with_defaults() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        fs::create_dir_all(&directory).map_err(backend_error)?;
+        let path = directory.join("settings.json");
+        fs::write(&path, "{ broken").map_err(backend_error)?;
+        let loaded: Settings = read_json_or_default(&path)?;
+        assert_eq!(loaded.theme_mode, ThemeMode::System);
+        assert!(!path.exists());
+        assert!(directory.join("settings.json.corrupt").exists());
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[test]
+    fn mega_download_request_marks_download_and_node_id() {
+        assert_eq!(
+            mega_download_request("node-123"),
+            serde_json::json!({
+                "a": "g", "g": 1, "n": "node-123"
+            })
+        );
+    }
+
+    #[test]
+    fn retry_status_allows_only_resumable_history_entries() {
+        assert!(retry_status_allowed(DownloadStatus::Paused));
+        assert!(retry_status_allowed(DownloadStatus::Failed));
+        assert!(retry_status_allowed(DownloadStatus::Queued));
+        assert!(!retry_status_allowed(DownloadStatus::Downloading));
+        assert!(!retry_status_allowed(DownloadStatus::Completed));
+    }
+
+    #[test]
+    fn new_files_are_placed_under_dated_subfolder() {
+        assert_eq!(
+            new_files_destination(
+                Path::new("Downloads/example.zip"),
+                "2026-12-12",
+                "example.zip"
+            ),
+            PathBuf::from("Downloads/0_New Files/2026-12-12/example.zip")
+        );
+    }
+
+    #[test]
+    fn provider_load_context_only_enables_configured_flaresolverr() {
+        let network = NetworkConfiguration::default();
+        let mut settings = Settings::default();
+        let disabled = provider_load_context(&settings, network.clone());
+        assert!(format!("{disabled:?}").contains("has_flare_solverr: false"));
+
+        settings.flare_solverr_enabled = true;
+        settings.flare_solverr_url = " http://127.0.0.1:8191/v1 ".into();
+        settings.flare_solverr_timeout_seconds = 0;
+        let enabled = provider_load_context(&settings, network);
+        assert!(format!("{enabled:?}").contains("has_flare_solverr: true"));
     }
 }
 

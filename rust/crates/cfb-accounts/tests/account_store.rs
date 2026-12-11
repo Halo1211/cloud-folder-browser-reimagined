@@ -76,6 +76,20 @@ fn account_store_encrypts_secrets_and_switches_active_profile() -> Result<(), Bo
 }
 
 #[test]
+fn upserting_empty_secret_preserves_the_existing_secret() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let store = CloudAccountStore::new(root.path().join("accounts.json"), protector()?)?;
+    let mut account = profile(CloudAccountProvider::MEGA, "Account", "stored secret");
+    store.upsert(&mut account, true)?;
+
+    account.secret.clear();
+    store.upsert(&mut account, true)?;
+
+    assert_eq!(store.get_all()?[0].secret, "stored secret");
+    Ok(())
+}
+
+#[test]
 fn account_store_removing_active_profile_promotes_newest_replacement() -> Result<(), Box<dyn Error>>
 {
     let root = tempfile::tempdir()?;

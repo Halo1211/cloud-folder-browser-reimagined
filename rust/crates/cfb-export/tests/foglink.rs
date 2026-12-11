@@ -101,6 +101,45 @@ fn flat_foglink_loads_children_regardless_of_response_order() -> Result<(), Box<
 }
 
 #[test]
+fn flat_foglink_rejects_trees_beyond_the_depth_limit() {
+    let mut nodes = vec![node("root", "", "root", false, None)];
+    for index in 0..1026 {
+        let parent = if index == 0 {
+            "root".to_owned()
+        } else {
+            format!("folder-{}", index - 1)
+        };
+        nodes.push(node(
+            &format!("folder-{index}"),
+            &parent,
+            "nested",
+            false,
+            None,
+        ));
+    }
+
+    assert!(matches!(
+        build_flat_folder(&nodes, "fixture"),
+        Err(ExportError::InvalidData(message)) if message.contains("maximum depth")
+    ));
+}
+
+#[test]
+fn nested_foglink_rejects_trees_beyond_the_depth_limit() {
+    let mut nested = file_node("leaf", "", "leaf", 1);
+    for index in 0..1026 {
+        let mut folder = node(&format!("folder-{index}"), "", "nested", false, None);
+        folder.children.push(nested);
+        nested = folder;
+    }
+
+    assert!(matches!(
+        build_tree_folder(&[nested], "fixture"),
+        Err(ExportError::InvalidData(message)) if message.contains("maximum depth")
+    ));
+}
+
+#[test]
 fn flat_foglink_rejects_invalid_tree() -> Result<(), Box<dyn Error>> {
     let root = node("root", "", "root", false, None);
     let first = file_node("first", "root", "first", 0);

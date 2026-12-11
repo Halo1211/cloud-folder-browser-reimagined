@@ -106,6 +106,8 @@ class TauriApi implements Api {
   constructor() {
     void listen<DownloadProgress>("download-progress", (event) => {
       for (const handler of this.progressHandlers) handler(event.payload);
+    }).catch((cause: unknown) => {
+      window.dispatchEvent(new CustomEvent("cloud-folder-browser-api-error", { detail: cause }));
     });
   }
 

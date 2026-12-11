@@ -75,6 +75,7 @@ export function openSyncResultsDialog(shell: Shell): void {
     }
     const rows = shell.snapshot.comparison;
 
+    let stopProgress = (): void => undefined;
     openDialog("Sync results", (body, close) => {
       body.classList.add("sync-dialog-body");
 
@@ -201,6 +202,11 @@ export function openSyncResultsDialog(shell: Shell): void {
         button("Download selected files", "primary", () => {
           void (async () => {
             try {
+              const settings = await shell.api.saveSettings({
+                ...shell.snapshot.settings,
+                preferredDebridRouteId: routeSelect.value,
+              });
+              shell.setSnapshot({ ...shell.snapshot, settings });
               queue = await shell.api.startTransfers();
               renderQueue();
               progressLabel.textContent = `${queue.length} transfer(s) queued`;
@@ -314,7 +320,7 @@ export function openSyncResultsDialog(shell: Shell): void {
           if (job.status === "Downloading" || job.status === "Queued") {
             control("pause", "Pause");
           }
-          if (job.status === "Paused" || job.status === "Failed") {
+          if (job.status === "Paused") {
             control("resume", "Resume");
           }
           control("cancel", "Cancel");
@@ -335,7 +341,6 @@ export function openSyncResultsDialog(shell: Shell): void {
         gridWrap.replaceChildren(table);
       };
 
-      let stopProgress = (): void => undefined;
       stopProgress = shell.api.onDownloadProgress((event) => {
         if (!body.isConnected) {
           stopProgress();
@@ -352,6 +357,6 @@ export function openSyncResultsDialog(shell: Shell): void {
         renderQueue();
       });
       renderQueue();
-    }, { wide: true, className: "sync-results-dialog" });
+    }, { wide: true, className: "sync-results-dialog", onClose: () => stopProgress() });
   })();
 }

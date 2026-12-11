@@ -11,6 +11,17 @@
     "core:window:allow-start-dragging",
     "dialog:default",
     "dialog:allow-open",
-    "opener:allow-open-path"
+    "opener:allow-open-path",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/Halo1211/cloud-folder-browser-reimagined" },
+        { "url": "https://alldebrid.com/apikeys" },
+        { "url": "https://real-debrid.com/apitoken" },
+        { "url": "https://debrid-link.com/webapp/apikey" },
+        { "url": "https://www.premiumize.me/account" },
+        { "url": "https://torbox.app/settings" }
+      ]
+    }
   ]
 }

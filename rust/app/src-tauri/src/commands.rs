@@ -31,7 +31,7 @@ pub async fn set_theme_mode(
     state: State<'_, Arc<AppState>>,
     mode: ThemeMode,
 ) -> Result<ThemeMode, AppError> {
-    Ok(state.set_theme_mode(mode).await)
+    state.set_theme_mode(mode).await
 }
 
 #[tauri::command]

@@ -6,5 +6,5 @@ mkdir -p "$LOGDIR"
 cd "$(dirname "$0")/../.." || exit 1
 start=$(date +%s)
 timeout 3600 codex exec -m gpt-6-luna --sandbox workspace-write \
-  "Read AGENTS.md first and follow it. $2" > "$LOGDIR/$1.codex.log" 2>&1
+  "Read AGENTS.md first and follow it. $2" < /dev/null > "$LOGDIR/$1.codex.log" 2>&1
 echo "exit=$? secs=$(( $(date +%s)-start ))" >> "$LOGDIR/$1.codex.log"

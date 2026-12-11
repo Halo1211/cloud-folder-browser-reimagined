@@ -630,6 +630,7 @@
     }
   ],
   "settings": {
+    "themeMode": "System",
     "maximumDownloads": 4,
     "maximumSegmentsPerFile": 4,
     "segmentedDownloadsEnabled": true,

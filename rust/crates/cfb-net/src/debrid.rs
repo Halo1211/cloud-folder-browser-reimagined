@@ -108,6 +108,19 @@ pub mod route_ids {
 
 const TORBOX_POLL_ATTEMPTS: usize = 60;
 const ALLDEBRID_DELAYED_ATTEMPTS: usize = 12;
+const MAX_ROUTE_CACHE_ENTRIES: usize = 4096;
+
+fn make_room<K, V>(entries: &mut HashMap<K, V>, key: &K)
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    if entries.len() >= MAX_ROUTE_CACHE_ENTRIES
+        && !entries.contains_key(key)
+        && let Some(oldest) = entries.keys().next().cloned()
+    {
+        entries.remove(&oldest);
+    }
+}
 
 #[derive(Clone)]
 pub struct DebridLinkResolver {
@@ -480,17 +493,9 @@ impl DebridLinkResolver {
             .request(method, url)
             .bearer_auth(&self.api_key)
             .header(reqwest::header::ACCEPT, "application/json");
-        let (_, json) = self.execute(request, &CancellationToken::new()).await?;
+        let (status, json) = self.execute(request, &CancellationToken::new()).await?;
         let body = json.unwrap_or(Value::Null);
-        let valid = match self.provider {
-            DebridProvider::AllDebrid | DebridProvider::Premiumize => {
-                body["status"].as_str() == Some("success")
-            }
-            DebridProvider::DebridLink | DebridProvider::TorBox => {
-                body["success"].as_bool() == Some(true)
-            }
-            DebridProvider::RealDebrid => true,
-        };
+        let valid = account_validation_succeeded(self.provider, status, &body);
         if valid {
             Ok(())
         } else {
@@ -500,6 +505,19 @@ impl DebridLinkResolver {
             ))
         }
     }
+}
+
+fn account_validation_succeeded(provider: DebridProvider, status: u16, body: &Value) -> bool {
+    (200..300).contains(&status)
+        && match provider {
+            DebridProvider::AllDebrid | DebridProvider::Premiumize => {
+                body["status"].as_str() == Some("success")
+            }
+            DebridProvider::DebridLink | DebridProvider::TorBox => {
+                body["success"].as_bool() == Some(true)
+            }
+            DebridProvider::RealDebrid => body.get("id").is_some_and(|id| !id.is_null()),
+        }
 }
 
 impl DownloadLinkResolver for DebridLinkResolver {
@@ -870,6 +888,7 @@ impl AutomaticDownloadLinkResolver {
     fn record_performance_success(&self, route_id: &str, host: &str, elapsed: Duration) {
         let key = (route_id.to_owned(), host.to_owned());
         if let Ok(mut performance) = self.performance.lock() {
+            make_room(&mut performance, &key);
             let record = performance.entry(key).or_default();
             record.successes += 1;
             record.failures = record.failures.saturating_sub(1);
@@ -887,6 +906,7 @@ impl AutomaticDownloadLinkResolver {
     fn record_performance_failure(&self, route_id: &str, host: &str) {
         let key = (route_id.to_owned(), host.to_owned());
         if let Ok(mut performance) = self.performance.lock() {
+            make_room(&mut performance, &key);
             let record = performance.entry(key).or_default();
             record.failures = (record.failures + 1).min(100);
         }
@@ -926,6 +946,7 @@ impl AutomaticDownloadLinkResolver {
         let Ok(mut health) = self.health.lock() else {
             return;
         };
+        make_room(&mut health, &key);
         let record = health.entry(key).or_default();
         record.consecutive_failures += 1;
         if !immediate_cooldown && record.consecutive_failures < 2 {
@@ -972,6 +993,7 @@ impl AutomaticDownloadLinkResolver {
             let Ok(mut states) = self.states.lock() else {
                 return Err(DebridError::Request("resolver state unavailable".into()));
             };
+            make_room(&mut states, &job_id.to_owned());
             let state = states.entry(job_id.to_owned()).or_default();
             if state.order.is_none() {
                 state.order = Some(self.build_order(&host));
@@ -1188,6 +1210,39 @@ mod tests {
             route_id: None,
             route_display_name: None,
         }
+    }
+
+    #[test]
+    fn real_debrid_account_validation_requires_success_status_and_user_object() {
+        let valid_body = serde_json::json!({"id": 123});
+        let invalid_body = serde_json::json!({"error": "bad token"});
+        assert!(account_validation_succeeded(
+            DebridProvider::RealDebrid,
+            200,
+            &valid_body
+        ));
+        assert!(!account_validation_succeeded(
+            DebridProvider::RealDebrid,
+            401,
+            &valid_body
+        ));
+        assert!(!account_validation_succeeded(
+            DebridProvider::RealDebrid,
+            200,
+            &invalid_body
+        ));
+    }
+
+    #[test]
+    fn automatic_route_state_cache_is_bounded() {
+        let mut states: HashMap<String, RouteState> = (0..MAX_ROUTE_CACHE_ENTRIES)
+            .map(|index| (index.to_string(), RouteState::default()))
+            .collect();
+        make_room(&mut states, &"new-job".to_owned());
+        states.insert("new-job".to_owned(), RouteState::default());
+
+        assert_eq!(states.len(), MAX_ROUTE_CACHE_ENTRIES);
+        assert!(states.contains_key("new-job"));
     }
 
     type Behavior = Arc<

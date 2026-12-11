@@ -275,7 +275,11 @@ impl CloudAccountStore {
             }
         }
 
-        let mut persisted = self.persist_profile(profile)?;
+        let existing = accounts.iter().find(|account| account.id == profile.id);
+        let mut persisted = self.persist_profile(
+            profile,
+            existing.map(|account| account.protected_secret.as_str()),
+        )?;
         persisted.is_active = make_active || profile.is_active;
         persisted.updated_utc = Utc::now();
         match accounts.iter().position(|account| account.id == profile.id) {
@@ -401,18 +405,24 @@ impl CloudAccountStore {
     fn persist_profile(
         &self,
         profile: &CloudAccountProfile,
+        existing_protected_secret: Option<&str>,
     ) -> Result<PersistedAccount, AccountError> {
-        let protected = Zeroizing::new(
-            self.protector
-                .protect(ACCOUNT_SECRET_PURPOSE, profile.secret.as_bytes())?,
-        );
+        let protected_secret = if profile.secret.is_empty() {
+            existing_protected_secret.map_or_else(String::new, str::to_owned)
+        } else {
+            let protected = Zeroizing::new(
+                self.protector
+                    .protect(ACCOUNT_SECRET_PURPOSE, profile.secret.as_bytes())?,
+            );
+            BASE64.encode(protected.as_slice())
+        };
         Ok(PersistedAccount {
             id: profile.id,
             provider: profile.provider,
             display_name: profile.display_name.trim().to_owned(),
             user_name: profile.user_name.trim().to_owned(),
             server_url: profile.server_url.trim().to_owned(),
-            protected_secret: BASE64.encode(protected.as_slice()),
+            protected_secret,
             secret_kind: profile.secret_kind.clone(),
             is_active: profile.is_active,
             updated_utc: profile.updated_utc,

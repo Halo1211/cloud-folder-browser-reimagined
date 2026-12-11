@@ -159,17 +159,7 @@ impl KeyringSecretProtector {
         // its own internal copy inside `LessSafeKey`, which cannot be wiped
         // from here.
         let key: Zeroizing<[u8; KEY_SIZE]> = match entry.get_secret() {
-            Ok(secret) => {
-                let secret = Zeroizing::new(secret);
-                if secret.len() != KEY_SIZE {
-                    return Err(SecretError::InvalidKeyringSecret);
-                }
-                let key: [u8; KEY_SIZE] = secret
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| SecretError::InvalidKeyringSecret)?;
-                Zeroizing::new(key)
-            }
+            Ok(secret) => master_key_from_keyring_secret(secret)?,
             Err(keyring::Error::NoEntry) => {
                 let mut key = Zeroizing::new([0_u8; KEY_SIZE]);
                 SystemRandom::new()
@@ -178,7 +168,12 @@ impl KeyringSecretProtector {
                 entry
                     .set_secret(key.as_ref())
                     .map_err(|error| SecretError::Keyring(error.to_string()))?;
-                key
+                // Another process may have initialized the same entry at the
+                // same time. Use the value that won the keyring write race.
+                let stored = entry
+                    .get_secret()
+                    .map_err(|error| SecretError::Keyring(error.to_string()))?;
+                master_key_from_keyring_secret(stored)?
             }
             Err(error) => return Err(SecretError::Keyring(error.to_string())),
         };
@@ -186,6 +181,21 @@ impl KeyringSecretProtector {
             inner: AesGcmSecretProtector::new(&key)?,
         })
     }
+}
+
+#[cfg(feature = "keyring")]
+fn master_key_from_keyring_secret(
+    secret: Vec<u8>,
+) -> Result<Zeroizing<[u8; KEY_SIZE]>, SecretError> {
+    let secret = Zeroizing::new(secret);
+    if secret.len() != KEY_SIZE {
+        return Err(SecretError::InvalidKeyringSecret);
+    }
+    let key: [u8; KEY_SIZE] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| SecretError::InvalidKeyringSecret)?;
+    Ok(Zeroizing::new(key))
 }
 
 #[cfg(feature = "keyring")]
@@ -204,6 +214,18 @@ impl fmt::Debug for KeyringSecretProtector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyringSecretProtector")
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(test, feature = "keyring"))]
+mod keyring_tests {
+    use super::*;
+
+    #[test]
+    fn keyring_first_run_uses_the_key_that_won_the_write_race() {
+        let winner = [9_u8; KEY_SIZE];
+        let selected = master_key_from_keyring_secret(winner.to_vec());
+        assert!(selected.is_ok_and(|key| key.as_ref() == winner));
     }
 }
 

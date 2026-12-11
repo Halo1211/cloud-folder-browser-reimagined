@@ -93,6 +93,10 @@ async function main(): Promise<void> {
     },
     refreshMain: async () => undefined,
   };
+  window.addEventListener("cloud-folder-browser-api-error", (event) => {
+    const cause = (event as CustomEvent<unknown>).detail;
+    shell.toast(`Download progress subscription failed: ${errorMessage(cause)}`, true);
+  });
 
   shell.applyTheme(snapshot.themeMode);
   document.documentElement.dataset.theme = resolveTheme(snapshot.themeMode);

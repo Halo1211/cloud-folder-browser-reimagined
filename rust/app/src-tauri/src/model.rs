@@ -21,8 +21,9 @@ pub enum TransferAction {
 }
 
 /// Which palette the shell requests. Mirrors `AppThemeMode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
+    #[default]
     System,
     Light,
     Dark,
@@ -249,8 +250,11 @@ pub struct RouteOption {
 /// `SyncSettingsForm`. Overwrite modes: 0 = none, 1 = overwrite all,
 /// 2 = overwrite older, 3 = ask.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
     pub maximum_downloads: u32,
     pub maximum_segments_per_file: u32,
     pub segmented_downloads_enabled: bool,

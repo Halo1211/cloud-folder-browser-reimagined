@@ -394,6 +394,7 @@ name = "cfb-net"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cfb-model",
  "idna",
  "md-5",
  "rand",

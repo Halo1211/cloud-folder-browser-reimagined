@@ -65,7 +65,7 @@ export interface DialogHandle {
 export function openDialog(
   title: string,
   build: (body: HTMLElement, close: () => void) => void,
-  options?: { wide?: boolean; className?: string },
+  options?: { wide?: boolean; className?: string; onClose?: () => void },
 ): DialogHandle {
   const body = el("div", { class: "dialog-body" });
   const dialog = el("dialog", {
@@ -79,10 +79,18 @@ export function openDialog(
       body,
     ]),
   ]) as HTMLDialogElement;
-  const close = (): void => {
-    if (dialog.open) dialog.close();
+  let didClose = false;
+  const finishClose = (): void => {
+    if (didClose) return;
+    didClose = true;
+    options?.onClose?.();
     dialog.remove();
   };
+  const close = (): void => {
+    if (dialog.open) dialog.close();
+    finishClose();
+  };
+  dialog.addEventListener("close", finishClose);
   dialog.addEventListener("click", (event) => {
     // Click on the backdrop (outside .dialog-content) closes, like Esc.
     if (event.target === dialog) close();

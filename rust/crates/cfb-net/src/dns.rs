@@ -25,6 +25,7 @@ use crate::config::{
 
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
+const MAX_DNS_CACHE_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DnsServerEndpoint {
@@ -400,7 +401,8 @@ impl CustomDnsResolver {
         if ttl > 0 {
             let expiry = Instant::now() + Duration::from_secs(ttl.min(3600) as u64);
             if let Ok(mut cache) = self.cache.lock() {
-                cache.insert(
+                insert_cached_answer(
+                    &mut cache,
                     key,
                     CachedAnswer {
                         answer: DnsAnswer {
@@ -808,7 +810,8 @@ impl SecureDnsResolver {
         let ttl = effective_cache_ttl(ttl);
         if ttl > 0 {
             if let Ok(mut cache) = self.cache.lock() {
-                cache.insert(
+                insert_cached_answer(
+                    &mut cache,
                     key,
                     CachedAnswer {
                         answer: DnsAnswer {
@@ -865,6 +868,22 @@ impl SecureDnsResolver {
     }
 }
 
+fn insert_cached_answer(
+    cache: &mut HashMap<String, CachedAnswer>,
+    key: String,
+    value: CachedAnswer,
+) {
+    let now = Instant::now();
+    cache.retain(|_, cached| cached.expires > now);
+    if cache.len() >= MAX_DNS_CACHE_ENTRIES
+        && !cache.contains_key(&key)
+        && let Some(oldest) = cache.keys().next().cloned()
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(key, value);
+}
+
 fn ensure_not_cancelled(cancellation: Option<&CancellationToken>) -> Result<(), DnsError> {
     if cancellation.is_some_and(CancellationToken::is_cancelled) {
         Err(DnsError::Cancelled)
@@ -914,6 +933,39 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn dns_cache_insert_keeps_the_entry_count_bounded() {
+        let now = Instant::now();
+        let mut cache: HashMap<String, CachedAnswer> = (0..MAX_DNS_CACHE_ENTRIES)
+            .map(|index| {
+                (
+                    index.to_string(),
+                    CachedAnswer {
+                        answer: DnsAnswer {
+                            addresses: Vec::new(),
+                            minimum_ttl: 1,
+                        },
+                        expires: now + Duration::from_secs(60),
+                    },
+                )
+            })
+            .collect();
+        insert_cached_answer(
+            &mut cache,
+            "new-entry".to_owned(),
+            CachedAnswer {
+                answer: DnsAnswer {
+                    addresses: Vec::new(),
+                    minimum_ttl: 1,
+                },
+                expires: now + Duration::from_secs(60),
+            },
+        );
+
+        assert_eq!(cache.len(), MAX_DNS_CACHE_ENTRIES);
+        assert!(cache.contains_key("new-entry"));
+    }
 
     fn parse_ip(value: &str) -> IpAddr {
         value

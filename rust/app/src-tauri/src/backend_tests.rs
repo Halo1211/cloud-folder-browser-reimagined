@@ -21,6 +21,23 @@ fn temporary_directory(label: &str) -> Result<PathBuf, Box<dyn std::error::Error
 }
 
 #[tokio::test]
+async fn theme_mode_is_saved_and_restored_with_settings() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = temporary_directory("theme-settings")?;
+    let state = AppState::for_test(&directory)?;
+    state.set_theme_mode(crate::model::ThemeMode::Dark).await?;
+    drop(state);
+
+    let restored = AppState::for_test(&directory)?;
+    assert_eq!(
+        restored.snapshot().await?.theme_mode,
+        crate::model::ThemeMode::Dark
+    );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shares_are_saved_reloaded_and_last_share_cannot_be_deleted()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = temporary_directory("shares")?;

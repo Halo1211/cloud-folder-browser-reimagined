@@ -255,13 +255,15 @@ fn valid_cookie(cookie: &FlareSolverrCookie) -> bool {
 }
 
 fn domain_matches(host: &str, domain: &str) -> bool {
+    let host_only = !domain.starts_with('.');
     let domain = domain.trim_start_matches('.');
     !domain.is_empty()
         && (host.eq_ignore_ascii_case(domain)
-            || host
-                .to_ascii_lowercase()
-                .strip_suffix(&format!(".{}", domain.to_ascii_lowercase()))
-                .is_some())
+            || (!host_only
+                && host
+                    .to_ascii_lowercase()
+                    .strip_suffix(&format!(".{}", domain.to_ascii_lowercase()))
+                    .is_some()))
 }
 
 fn path_matches(request_path: &str, cookie_path: &str) -> bool {
@@ -296,6 +298,13 @@ mod tests {
             path: "/".into(),
             secure: false,
         }
+    }
+
+    #[test]
+    fn host_only_cookie_does_not_match_subdomains() {
+        assert!(domain_matches("example.com", "example.com"));
+        assert!(!domain_matches("evil.example.com", "example.com"));
+        assert!(domain_matches("evil.example.com", ".example.com"));
     }
 
     #[tokio::test]

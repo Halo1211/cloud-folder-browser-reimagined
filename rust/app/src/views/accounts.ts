@@ -3,6 +3,7 @@
 // separately from the account view model to the encrypted account store.
 
 import { PROVIDER_NAMES } from "../api";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { errorMessage, type Shell } from "../context";
 import { button, el, openDialog, selectInput, textInput } from "../dom";
 import type { Account, AccountProvider } from "../types";
@@ -95,7 +96,7 @@ function openAccountEditor(
     const serverRow = el("div", { class: "field-stack" }, [serverLabel, serverInput]);
     const getKeyButton = button("Get API key", "subtle", () => {
       const url = API_KEY_URLS[providerSelect.value as AccountProvider];
-      if (url) window.open(url, "_blank");
+      if (url) void openUrl(url).catch((cause: unknown) => shell.toast(errorMessage(cause), true));
     });
 
     const updateProviderFields = (): void => {

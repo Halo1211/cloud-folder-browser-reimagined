@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cfb-model = { path = "../cfb-model" }
 base64 = "0.22"
 idna = "1"
 md-5 = "0.10"

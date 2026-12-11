@@ -446,6 +446,15 @@ pub struct AppHttpClient {
     host_semaphores: std::sync::Arc<AsyncMutex<HashMap<String, std::sync::Arc<Semaphore>>>>,
 }
 
+const MAX_CACHED_HOST_SEMAPHORES: usize = 1024;
+
+fn prune_idle_host_semaphores(
+    semaphores: &mut HashMap<String, std::sync::Arc<Semaphore>>,
+    limit: usize,
+) {
+    semaphores.retain(|_, semaphore| semaphore.available_permits() < limit);
+}
+
 impl From<Client> for AppHttpClient {
     fn from(client: Client) -> Self {
         Self {
@@ -501,6 +510,12 @@ impl AppHttpRequestBuilder {
         } else {
             let semaphore = {
                 let mut semaphores = self.owner.host_semaphores.lock().await;
+                if semaphores.len() >= MAX_CACHED_HOST_SEMAPHORES {
+                    prune_idle_host_semaphores(
+                        &mut semaphores,
+                        self.owner.max_connections_per_host,
+                    );
+                }
                 std::sync::Arc::clone(semaphores.entry(self.host).or_insert_with(|| {
                     std::sync::Arc::new(Semaphore::new(self.owner.max_connections_per_host))
                 }))
@@ -769,21 +784,6 @@ pub(crate) fn format_rfc3339_utc(time: SystemTime) -> String {
     format!("{date}T{clock}.{ticks:07}Z")
 }
 
-/// Compact UTC timestamp (`yyyyMMddHHmmssfff`) for corrupt-file backup names.
-pub(crate) fn format_utc_compact(time: SystemTime) -> String {
-    let (date, clock) = utc_date_clock(time);
-    let millis = time
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_millis())
-        .unwrap_or(0);
-    format!(
-        "{}{}{:03}",
-        date.replace('-', ""),
-        clock.replace(':', ""),
-        millis
-    )
-}
-
 fn utc_date_clock(time: SystemTime) -> (String, String) {
     let seconds = time
         .duration_since(UNIX_EPOCH)
@@ -815,6 +815,18 @@ fn utc_date_clock(time: SystemTime) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_host_semaphores_are_pruned_from_the_cache() {
+        let mut semaphores = HashMap::from([
+            ("idle".to_owned(), std::sync::Arc::new(Semaphore::new(2))),
+            ("busy".to_owned(), std::sync::Arc::new(Semaphore::new(1))),
+        ]);
+        prune_idle_host_semaphores(&mut semaphores, 2);
+
+        assert!(!semaphores.contains_key("idle"));
+        assert!(semaphores.contains_key("busy"));
+    }
 
     #[test]
     fn network_configuration_debug_redacts_proxy_password() {
@@ -1007,7 +1019,6 @@ mod tests {
     #[test]
     fn backup_timestamp_includes_full_time_and_milliseconds() {
         let time = UNIX_EPOCH + Duration::from_millis(1_735_689_600_123);
-        assert_eq!(format_utc_compact(time), "20250101000000123");
         assert_eq!(format_rfc3339_utc(time), "2025-01-01T00:00:00.1230000Z");
     }
 
