@@ -42,3 +42,8 @@ Thumbs.db
 
 # Rust
 target/
+
+# Secrets
+*.key
+.opencode-backup-key
+.env
