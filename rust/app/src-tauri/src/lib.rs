@@ -7,6 +7,7 @@ pub mod backend;
 pub mod commands;
 pub mod error;
 pub mod model;
+pub mod paths;
 
 #[cfg(test)]
 #[path = "backend_tests.rs"]
@@ -14,20 +15,49 @@ mod backend_tests;
 
 use std::sync::Arc;
 
+use tauri::{Manager, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
 /// Build and run the desktop application.
 pub fn run() {
-    let state = match backend::AppState::open_default() {
-        Ok(state) => state,
-        Err(error) => {
-            eprintln!("Unable to initialize the application backend: {error}");
-            return;
-        }
-    };
-
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(Arc::new(state))
+        .setup(|app| {
+            let paths = match paths::resolve_runtime_paths()
+                .and_then(|paths| backend::AppState::open_in(paths.data_directory.clone())
+                    .map(|state| (paths, state))
+                    .map_err(|error| error.to_string()))
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    app.dialog()
+                        .message(format!(
+                            "{error}
+
+Extract the portable ZIP into a writable folder (not Program Files or the ZIP preview) and start it again."
+                        ))
+                        .title("Cloud Folder Browser")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
+            let (paths, state) = paths;
+            app.manage(Arc::new(state));
+            let config = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or("missing main window configuration")?;
+            WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .data_directory(paths.webview2_directory)
+                .build()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::get_theme_mode,

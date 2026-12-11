@@ -34,3 +34,4 @@
   `cfb-providers` traits and registering it at startup; there is no directory scan and
   no runtime unload. (Fixes review finding #8 for `cfb-providers`.)
 - 2026-12-11 (final bug pass, lead decision): all 21 bug-hunt findings get fixed. #13: package folder uses `\` on Windows (C# parity). #21: ProviderProxyRule/RouteCatalog consolidated in cfb-net; cfb-accounts reuses them. Atomic file replacement: write temp + `MoveFileEx(REPLACE_EXISTING|WRITE_THROUGH)` (std::fs::rename on Windows) without a delete step.
+- 2026-12-11: portable mode = a `portable` marker next to the exe -> data in `.\data` (incl. WebView2). Secrets stay in Windows Credential Manager (per user/PC), noted in README-portable.

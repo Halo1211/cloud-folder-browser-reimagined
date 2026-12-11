@@ -120,13 +120,16 @@ pub struct DownloadProgressEvent {
 
 impl AppState {
     pub fn open_default() -> Result<Self, AppError> {
+        let directory = application_data_directory()?.join("CloudFolderBrowser");
+        Self::open_in(directory)
+    }
+
+    /// Opens the state in an explicit data directory (installed or portable).
+    pub fn open_in(data_directory: PathBuf) -> Result<Self, AppError> {
         let protector = KeyringSecretProtector::load("CloudFolderBrowser", "Application")
             .map_err(backend_error)?;
         let protector: Arc<dyn SecretProtector> = Arc::new(protector);
-        Self::new(
-            application_data_directory()?.join("CloudFolderBrowser"),
-            protector,
-        )
+        Self::new(data_directory, protector)
     }
 
     fn new(data_directory: PathBuf, protector: Arc<dyn SecretProtector>) -> Result<Self, AppError> {
@@ -374,7 +377,7 @@ impl AppState {
             ..CloudFolder::default()
         };
         let mut progress = |_progress: SyncPlanProgress| {};
-        let checksum_store = ChecksumManifestStore::default_store();
+        let checksum_store = ChecksumManifestStore::new(self.data_directory.join("checksums.json"));
         let plan = build_sync_plan(
             &[],
             &[selected_folder],

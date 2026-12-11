@@ -23,7 +23,8 @@
         "shadow": true,
         "center": true,
         "theme": null,
-        "backgroundColor": "#f6f5f1"
+        "backgroundColor": "#f6f5f1",
+        "create": false
       }
     ],
     "security": {
