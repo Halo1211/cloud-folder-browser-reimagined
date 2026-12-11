@@ -1,0 +1,599 @@
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+};
+
+use thiserror::Error;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+use crate::DownloadConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostProcessingResult {
+    pub processed: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Error)]
+pub enum PostProcessingError {
+    #[error("post-processing file operation failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("archive is invalid or contains an unsafe path")]
+    UnsafeArchive,
+    #[error("archive extraction failed: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("archive requires a password; configure an archive password to extract it")]
+    PasswordRequired,
+    #[error("external tool failed: {0}")]
+    Tool(String),
+    #[error("post-processing was cancelled")]
+    Cancelled,
+}
+
+pub async fn process_download(
+    downloaded_path: &Path,
+    config: &DownloadConfig,
+    cancellation: &CancellationToken,
+) -> Result<PostProcessingResult, PostProcessingError> {
+    let mut repaired = false;
+    let par2_tool = config.par2_tool.clone().or_else(|| find_in_path("par2"));
+    if config.par2_repair_enabled
+        && let Some(par2) = find_par2(downloaded_path)?
+        && let Some(tool) = par2_tool.as_deref()
+    {
+        run_tool(
+            tool,
+            &["r".to_owned(), par2.to_string_lossy().into_owned()],
+            par2.parent(),
+            cancellation,
+            None,
+        )
+        .await?;
+        repaired = true;
+    }
+
+    let extension = downloaded_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "zip" | "7z" | "rar") {
+        return Ok(PostProcessingResult {
+            processed: repaired,
+            message: if repaired {
+                "PAR2 recovery completed".to_owned()
+            } else {
+                String::new()
+            },
+        });
+    }
+
+    let destination = extraction_directory(downloaded_path);
+    let destination = tokio::task::spawn_blocking({
+        let destination = destination.clone();
+        move || prepare_extraction_directory(&destination)
+    })
+    .await
+    .map_err(|error| PostProcessingError::Tool(error.to_string()))??;
+    if let Some(tool) = config.archive_tool.as_deref() {
+        let output = format!("-o{}", destination.to_string_lossy());
+        let mut arguments = vec![
+            "x".to_owned(),
+            downloaded_path.to_string_lossy().into_owned(),
+            "-y".to_owned(),
+            output,
+        ];
+        if config.archive_password.is_some() {
+            arguments.push("-p".to_owned());
+        }
+        run_tool(
+            tool,
+            &arguments,
+            downloaded_path.parent(),
+            cancellation,
+            config.archive_password.as_deref(),
+        )
+        .await?;
+        return Ok(PostProcessingResult {
+            processed: true,
+            message: format!("Archive extracted to {}", destination.display()),
+        });
+    }
+    if extension != "zip" {
+        return Ok(PostProcessingResult {
+            processed: false,
+            message: "Archive extraction skipped: configure an archive tool for RAR/7z files."
+                .to_owned(),
+        });
+    }
+
+    let archive_path = downloaded_path.to_path_buf();
+    let extraction_path = destination.clone();
+    let password = config.archive_password.clone();
+    let cancellation = cancellation.clone();
+    tokio::task::spawn_blocking(move || {
+        extract_zip_safely(
+            &archive_path,
+            &extraction_path,
+            password.as_deref(),
+            &cancellation,
+        )
+    })
+    .await
+    .map_err(|error| PostProcessingError::Tool(error.to_string()))??;
+    Ok(PostProcessingResult {
+        processed: true,
+        message: format!("Archive extracted to {}", destination.display()),
+    })
+}
+
+pub fn find_par2(downloaded_path: &Path) -> Result<Option<PathBuf>, io::Error> {
+    if downloaded_path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("par2"))
+    {
+        return Ok(Some(downloaded_path.to_path_buf()));
+    }
+    let Some(directory) = downloaded_path.parent() else {
+        return Ok(None);
+    };
+    let file_name = downloaded_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let base_name = downloaded_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let mut candidates = Vec::new();
+    for item in std::fs::read_dir(directory)? {
+        let path = item?.path();
+        let Some(extension) = path.extension() else {
+            continue;
+        };
+        if extension.eq_ignore_ascii_case("par2") {
+            candidates.push(path);
+        }
+    }
+    candidates.sort();
+    Ok(candidates.into_iter().find(|candidate| {
+        candidate
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|stem| {
+                par2_name_matches(stem, base_name) || par2_name_matches(stem, file_name)
+            })
+    }))
+}
+
+fn par2_name_matches(candidate: &str, name: &str) -> bool {
+    if candidate.eq_ignore_ascii_case(name) {
+        return true;
+    }
+    let Some(range) = candidate
+        .get(name.len()..)
+        .filter(|_| {
+            candidate
+                .get(..name.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+        })
+        .and_then(|suffix| suffix.strip_prefix(".vol"))
+    else {
+        return false;
+    };
+    let Some((start, count)) = range.split_once('+') else {
+        return false;
+    };
+    !start.is_empty()
+        && !count.is_empty()
+        && start.bytes().all(|byte| byte.is_ascii_digit())
+        && count.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn find_in_path(tool_name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|directory| {
+        let candidate = directory.join(tool_name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+        #[cfg(windows)]
+        for extension in ["exe", "cmd", "bat"] {
+            let candidate = directory.join(format!("{tool_name}.{extension}"));
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+        None
+    })
+}
+
+async fn run_tool(
+    tool: &str,
+    arguments: &[String],
+    working_directory: Option<&Path>,
+    cancellation: &CancellationToken,
+    password: Option<&str>,
+) -> Result<(), PostProcessingError> {
+    if cancellation.is_cancelled() {
+        return Err(PostProcessingError::Cancelled);
+    }
+    let mut command = Command::new(tool);
+    command
+        .args(arguments)
+        .current_dir(working_directory.unwrap_or_else(|| Path::new(".")))
+        .stdin(if password.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn()?;
+    if let Some(password) = password
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(password.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+    }
+    let status = tokio::select! {
+        _ = cancellation.cancelled() => {
+            let _ = child.kill().await;
+            return Err(PostProcessingError::Cancelled);
+        }
+        status = child.wait() => status?,
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PostProcessingError::Tool(format!(
+            "{tool} exited with status {status}"
+        )))
+    }
+}
+
+fn extraction_directory(downloaded_path: &Path) -> PathBuf {
+    let stem = downloaded_path
+        .file_stem()
+        .map_or_else(|| "archive".into(), |value| value.to_os_string());
+    downloaded_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(stem)
+}
+
+fn extract_zip_safely(
+    archive_path: &Path,
+    destination: &Path,
+    password: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<(), PostProcessingError> {
+    let root = std::fs::canonicalize(destination)?;
+    let archive_file = File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(archive_file)?;
+    for index in 0..archive.len() {
+        if cancellation.is_cancelled() {
+            return Err(PostProcessingError::Cancelled);
+        }
+        let entry_result = if let Some(password) = password {
+            archive.by_index_decrypt(index, password.as_bytes())
+        } else {
+            archive.by_index(index)
+        };
+        let mut entry = match entry_result {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::UnsupportedArchive(
+                zip::result::ZipError::PASSWORD_REQUIRED,
+            )) => {
+                return Err(PostProcessingError::PasswordRequired);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if entry.name()?.split(['/', '\\']).any(|component| {
+            component == "."
+                || component == ".."
+                || (!component.is_empty()
+                    && cfb_model::paths::get_safe_path_name(component) != component)
+        }) {
+            return Err(PostProcessingError::UnsafeArchive);
+        }
+        let enclosed = entry
+            .enclosed_name()
+            .ok_or(PostProcessingError::UnsafeArchive)?;
+        if enclosed.components().any(|component| {
+            matches!(
+                component,
+                Component::CurDir
+                    | Component::ParentDir
+                    | Component::RootDir
+                    | Component::Prefix(_)
+            )
+        }) || entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(PostProcessingError::UnsafeArchive);
+        }
+        let target = root.join(enclosed);
+        if !target.starts_with(&root) {
+            return Err(PostProcessingError::UnsafeArchive);
+        }
+        if entry.is_dir() {
+            create_directories_safely(&root, &target)?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            create_directories_safely(&root, parent)?;
+        }
+        reject_reparse_points(&root, &target)?;
+        let mut output = File::create(&target)?;
+        copy_entry_cancellable(&mut entry, &mut output, cancellation)?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+fn copy_entry_cancellable(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    cancellation: &CancellationToken,
+) -> Result<(), PostProcessingError> {
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        if cancellation.is_cancelled() {
+            return Err(PostProcessingError::Cancelled);
+        }
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        writer.write_all(&buffer[..count])?;
+    }
+}
+
+fn prepare_extraction_directory(destination: &Path) -> Result<PathBuf, PostProcessingError> {
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::symlink_metadata(destination) {
+        Ok(metadata) if is_reparse_point(&metadata) || !metadata.is_dir() => {
+            return Err(PostProcessingError::UnsafeArchive);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir(destination)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(std::fs::canonicalize(destination)?)
+}
+
+fn create_directories_safely(root: &Path, target: &Path) -> Result<(), PostProcessingError> {
+    let relative = target
+        .strip_prefix(root)
+        .map_err(|_| PostProcessingError::UnsafeArchive)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(PostProcessingError::UnsafeArchive);
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if is_reparse_point(&metadata) => {
+                return Err(PostProcessingError::UnsafeArchive);
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(PostProcessingError::UnsafeArchive);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn reject_reparse_points(root: &Path, target: &Path) -> Result<(), PostProcessingError> {
+    let mut current = Some(target);
+    while let Some(path) = current {
+        if let Ok(metadata) = std::fs::symlink_metadata(path)
+            && is_reparse_point(&metadata)
+        {
+            return Err(PostProcessingError::UnsafeArchive);
+        }
+        if path == root {
+            return Ok(());
+        }
+        current = path.parent();
+    }
+    Err(PostProcessingError::UnsafeArchive)
+}
+
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs::File, io::Write as _};
+
+    use super::{
+        PostProcessingError, extract_zip_safely, find_par2, par2_name_matches,
+        prepare_extraction_directory,
+    };
+    use tokio_util::sync::CancellationToken;
+    use zip::{AesMode, ZipWriter, unstable::write::FileOptionsExt, write::SimpleFileOptions};
+
+    #[test]
+    fn par2_matching_accepts_primary_and_volume_files_only() {
+        assert!(par2_name_matches("archive", "archive"));
+        assert!(par2_name_matches("archive.vol00+01", "archive"));
+        assert!(!par2_name_matches("archive.volx+1", "archive"));
+        assert!(!par2_name_matches("archive-extra.vol00+01", "archive"));
+    }
+
+    #[test]
+    fn par2_discovery_matches_download_basename() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let par2 = directory.path().join("payload.vol00+01.par2");
+        assert!(std::fs::write(&par2, []).is_ok());
+        let result = find_par2(&directory.path().join("payload.bin"));
+        assert!(result.is_ok_and(|found| found == Some(par2)));
+    }
+
+    #[test]
+    fn zip_extraction_rejects_windows_unsafe_components() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let archive_path = directory.path().join("unsafe.zip");
+        let mut writer = ZipWriter::new(
+            File::create(&archive_path)
+                .unwrap_or_else(|error| panic!("archive should be created: {error}")),
+        );
+        writer
+            .start_file("folder/NUL.txt", SimpleFileOptions::default())
+            .unwrap_or_else(|error| panic!("entry should be created: {error}"));
+        writer
+            .write_all(b"unsafe")
+            .unwrap_or_else(|error| panic!("entry should be written: {error}"));
+        writer
+            .finish()
+            .unwrap_or_else(|error| panic!("archive should be finalized: {error}"));
+        let destination = prepare_extraction_directory(&directory.path().join("out"))
+            .unwrap_or_else(|error| panic!("destination should be prepared: {error}"));
+
+        let result =
+            extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new());
+
+        assert!(matches!(result, Err(PostProcessingError::UnsafeArchive)));
+    }
+
+    #[test]
+    fn zip_extraction_honors_cancellation() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let archive_path = directory.path().join("cancel.zip");
+        let mut writer = ZipWriter::new(
+            File::create(&archive_path)
+                .unwrap_or_else(|error| panic!("archive should be created: {error}")),
+        );
+        writer
+            .start_file("large.bin", SimpleFileOptions::default())
+            .unwrap_or_else(|error| panic!("entry should be created: {error}"));
+        writer
+            .write_all(&vec![1_u8; 1024])
+            .unwrap_or_else(|error| panic!("entry should be written: {error}"));
+        writer
+            .finish()
+            .unwrap_or_else(|error| panic!("archive should be finalized: {error}"));
+        let destination = prepare_extraction_directory(&directory.path().join("out"))
+            .unwrap_or_else(|error| panic!("destination should be prepared: {error}"));
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let result = extract_zip_safely(&archive_path, &destination, None, &cancellation);
+
+        assert!(matches!(result, Err(PostProcessingError::Cancelled)));
+        assert!(!destination.join("large.bin").exists());
+    }
+
+    #[test]
+    fn zip_extraction_supports_aes_and_zipcrypto_passwords() {
+        const PASSWORD: &str = "test-password";
+        for (file_name, options) in [
+            (
+                "aes.zip",
+                Some(SimpleFileOptions::default().with_aes_encryption(AesMode::Aes256, PASSWORD)),
+            ),
+            (
+                "zipcrypto.zip",
+                SimpleFileOptions::default()
+                    .with_deprecated_encryption(PASSWORD.as_bytes())
+                    .ok(),
+            ),
+        ] {
+            let directory = tempfile::tempdir()
+                .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+            let archive_path = directory.path().join(file_name);
+            let mut writer = ZipWriter::new(
+                File::create(&archive_path)
+                    .unwrap_or_else(|error| panic!("archive should be created: {error}")),
+            );
+            writer
+                .start_file(
+                    "secret.txt",
+                    options.unwrap_or_else(|| panic!("encryption options should be valid")),
+                )
+                .unwrap_or_else(|error| panic!("encrypted entry should be created: {error}"));
+            writer
+                .write_all(b"password protected")
+                .unwrap_or_else(|error| panic!("entry should be written: {error}"));
+            writer
+                .finish()
+                .unwrap_or_else(|error| panic!("archive should be finalized: {error}"));
+            let destination = prepare_extraction_directory(&directory.path().join("out"))
+                .unwrap_or_else(|error| panic!("destination should be prepared: {error}"));
+
+            let result = extract_zip_safely(
+                &archive_path,
+                &destination,
+                Some(PASSWORD),
+                &CancellationToken::new(),
+            );
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(
+                std::fs::read(destination.join("secret.txt"))
+                    .unwrap_or_else(|error| panic!("extracted file should be readable: {error}")),
+                b"password protected"
+            );
+        }
+    }
+
+    #[test]
+    fn password_protected_zip_requires_a_configured_password() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let archive_path = directory.path().join("encrypted.zip");
+        let mut writer = ZipWriter::new(
+            File::create(&archive_path)
+                .unwrap_or_else(|error| panic!("archive should be created: {error}")),
+        );
+        writer
+            .start_file(
+                "secret.txt",
+                SimpleFileOptions::default().with_aes_encryption(AesMode::Aes256, "secret"),
+            )
+            .unwrap_or_else(|error| panic!("encrypted entry should be created: {error}"));
+        writer
+            .write_all(b"private")
+            .unwrap_or_else(|error| panic!("entry should be written: {error}"));
+        writer
+            .finish()
+            .unwrap_or_else(|error| panic!("archive should be finalized: {error}"));
+        let destination = prepare_extraction_directory(&directory.path().join("out"))
+            .unwrap_or_else(|error| panic!("destination should be prepared: {error}"));
+
+        let result =
+            extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new());
+
+        assert!(matches!(result, Err(PostProcessingError::PasswordRequired)));
+    }
+}

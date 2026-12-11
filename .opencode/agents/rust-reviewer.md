@@ -1,7 +1,7 @@
 ---
 description: Reviews a finished porting task against the original C# for semantic parity, error handling, and test coverage. Read-only.
 mode: all
-model: opencode-go/deepseek-v4-pro
+model: opencode/deepseek-v4.1-flash-free
 permissions:
   - action: edit
     resource: "*"

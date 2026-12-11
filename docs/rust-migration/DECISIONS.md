@@ -22,3 +22,4 @@
   every account.
 - 2026-12-11: free quota for deepseek-v4.1-flash-free and big-pickle used up -> reviewer = subq-savant-1.4-free plus reviews by the lead (Claude).
 - 2026-12-11: Go quota available again -> porter back to gpt-6-luna, reviewer back to deepseek-v4-pro; Ember/Savant stay as extra workers.
+- 2026-12-11: user request -> use free models only: porter=muse-ember-1.1-free, reviewer=deepseek-v4.1-flash-free, extras: savant, big-pickle, deepseek flash. Go is only a fallback.

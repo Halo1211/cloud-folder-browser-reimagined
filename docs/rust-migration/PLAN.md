@@ -22,7 +22,7 @@ rust/
 - [x] `settings` + `accounts` (penyimpanan terenkripsi, backup settings terenkripsi kata sandi)
 - [ ] `net`: HTTP client factory, proxy HTTP/SOCKS, DNS kustom/DoH/DoT, bandwidth limiter, FlareSolverr, debrid
 - [ ] `providers`: kontrak + registry + MEGA/Allsync/publik/portable
-- [ ] `download`: resume, segmented adaptif, antrean per host, prioritas, riwayat, checksum, post-process (ekstrak/PAR2)
+- [x] `download`: resume, segmented adaptif, antrean per host, prioritas, riwayat, checksum, post-process (ekstrak/PAR2)
 - [x] `sync`: perbandingan folder (Download/Overwrite/Skip/Rename)
 - [x] `export`: JDownloader, FogLink
 

@@ -1,0 +1,565 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use cfb_accounts::{KeyringSecretProtector, SecretProtector};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use thiserror::Error;
+use tokio::sync::Mutex;
+
+const HISTORY_SECRET_PURPOSE: &[u8] = b"CloudFolderBrowser.DownloadHistory.v1";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DownloadStatus {
+    #[default]
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Skipped,
+    Failed,
+}
+
+impl DownloadStatus {
+    fn as_csharp_number(self) -> i32 {
+        match self {
+            Self::Queued => 0,
+            Self::Downloading => 1,
+            Self::Paused => 2,
+            Self::Completed => 3,
+            Self::Skipped => 4,
+            Self::Failed => 5,
+        }
+    }
+
+    fn from_csharp_number(value: i32) -> Result<Self, String> {
+        match value {
+            0 => Ok(Self::Queued),
+            1 => Ok(Self::Downloading),
+            2 => Ok(Self::Paused),
+            3 => Ok(Self::Completed),
+            4 => Ok(Self::Skipped),
+            5 => Ok(Self::Failed),
+            _ => Err(format!("unknown download status {value}")),
+        }
+    }
+}
+
+impl Serialize for DownloadStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_i32(self.as_csharp_number())
+    }
+}
+
+impl<'de> Deserialize<'de> for DownloadStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = i32::deserialize(deserializer)?;
+        Self::from_csharp_number(value).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct DownloadHistoryEntry {
+    pub id: String,
+    pub cloud_service: i32,
+    pub file_name: String,
+    pub cloud_path: String,
+    #[serde(skip)]
+    pub source_url: String,
+    pub save_path: String,
+    pub expected_size: i64,
+    #[serde(default = "default_true")]
+    pub has_known_size: bool,
+    #[serde(default)]
+    pub requires_link_resolver: bool,
+    #[serde(default)]
+    pub bytes_on_disk: u64,
+    pub status: DownloadStatus,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default = "default_route_id")]
+    pub requested_route_id: String,
+    #[serde(default)]
+    pub effective_route_id: String,
+    #[serde(default)]
+    pub effective_route_name: String,
+    #[serde(default = "now_utc")]
+    pub updated_utc: DateTime<Utc>,
+}
+
+impl DownloadHistoryEntry {
+    pub fn new(file_name: impl Into<String>, save_path: impl Into<String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            cloud_service: 6,
+            file_name: file_name.into(),
+            cloud_path: String::new(),
+            source_url: String::new(),
+            save_path: save_path.into(),
+            expected_size: 0,
+            has_known_size: false,
+            requires_link_resolver: false,
+            bytes_on_disk: 0,
+            status: DownloadStatus::Queued,
+            error: String::new(),
+            sha256: String::new(),
+            requested_route_id: default_route_id(),
+            effective_route_id: String::new(),
+            effective_route_name: String::new(),
+            updated_utc: now_utc(),
+        }
+    }
+
+    pub fn to_retry_job(&self) -> Option<crate::DownloadJob> {
+        let url = reqwest::Url::parse(&self.source_url).ok()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || self.expected_size < 0
+            || self.save_path.trim().is_empty()
+        {
+            return None;
+        }
+        let save_path = Path::new(&self.save_path);
+        if !save_path.is_absolute() || save_path.parent().is_none() {
+            return None;
+        }
+        let file_name = if self.file_name.trim().is_empty() {
+            save_path.file_name()?.to_string_lossy().into_owned()
+        } else {
+            self.file_name.clone()
+        };
+        if file_name.trim().is_empty() {
+            return None;
+        }
+        let mut job = crate::DownloadJob::http(
+            self.id.clone(),
+            file_name,
+            self.source_url.clone(),
+            save_path,
+            self.has_known_size
+                .then(|| u64::try_from(self.expected_size).ok())
+                .flatten(),
+        );
+        job.cloud_service = self.cloud_service;
+        job.cloud_path.clone_from(&self.cloud_path);
+        job.requires_link_resolver = self.requires_link_resolver;
+        job.requested_route_id.clone_from(&self.requested_route_id);
+        job.effective_route_id.clone_from(&self.effective_route_id);
+        job.effective_route_name
+            .clone_from(&self.effective_route_name);
+        Some(job)
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_route_id() -> String {
+    "auto".to_owned()
+}
+
+fn now_utc() -> DateTime<Utc> {
+    Utc::now()
+}
+
+#[derive(Debug, Error)]
+pub enum DownloadHistoryError {
+    #[error("download history file operation failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("download history JSON is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("download history secret protection failed")]
+    Secret,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PersistedHistoryEntry {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    cloud_service: i32,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    cloud_path: String,
+    #[serde(default)]
+    protected_source_url: String,
+    // C# reads this only as a migration field for histories created before
+    // protected URL storage was introduced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
+    #[serde(default)]
+    save_path: String,
+    #[serde(default)]
+    expected_size: i64,
+    #[serde(default)]
+    has_known_size: Option<bool>,
+    #[serde(default)]
+    requires_link_resolver: Option<bool>,
+    #[serde(default)]
+    bytes_on_disk: u64,
+    #[serde(default)]
+    status: DownloadStatus,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    requested_route_id: String,
+    #[serde(default)]
+    effective_route_id: String,
+    #[serde(default)]
+    effective_route_name: String,
+    #[serde(default = "now_utc")]
+    updated_utc: DateTime<Utc>,
+}
+
+struct HistoryState {
+    entries: Option<Vec<DownloadHistoryEntry>>,
+}
+
+/// JSON history using the same PascalCase properties and numeric enum values
+/// as the C# `DownloadHistoryStore`.
+pub struct DownloadHistoryStore {
+    file_path: PathBuf,
+    state: Mutex<HistoryState>,
+    secret_protector: Option<Arc<dyn SecretProtector>>,
+    redact_unprotected_source_url: bool,
+}
+
+impl DownloadHistoryStore {
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+        base.join("CloudFolderBrowser")
+            .join("download-history.json")
+    }
+
+    pub fn default_store() -> Self {
+        let protector: Option<Arc<dyn SecretProtector>> =
+            KeyringSecretProtector::load("CloudFolderBrowser", "DownloadHistory")
+                .ok()
+                .map(|protector| Arc::new(protector) as Arc<dyn SecretProtector>);
+        Self::with_storage_policy(Self::default_path(), protector, true)
+    }
+
+    pub fn new(file_path: impl AsRef<Path>) -> Self {
+        Self::with_optional_secret_protector(file_path, None)
+    }
+
+    pub fn with_secret_protector(
+        file_path: impl AsRef<Path>,
+        secret_protector: Arc<dyn SecretProtector>,
+    ) -> Self {
+        Self::with_optional_secret_protector(file_path, Some(secret_protector))
+    }
+
+    fn with_optional_secret_protector(
+        file_path: impl AsRef<Path>,
+        secret_protector: Option<Arc<dyn SecretProtector>>,
+    ) -> Self {
+        Self::with_storage_policy(file_path, secret_protector, false)
+    }
+
+    fn with_storage_policy(
+        file_path: impl AsRef<Path>,
+        secret_protector: Option<Arc<dyn SecretProtector>>,
+        redact_unprotected_source_url: bool,
+    ) -> Self {
+        Self {
+            file_path: file_path.as_ref().to_path_buf(),
+            state: Mutex::new(HistoryState { entries: None }),
+            secret_protector,
+            redact_unprotected_source_url,
+        }
+    }
+
+    pub async fn get_all(&self) -> Result<Vec<DownloadHistoryEntry>, DownloadHistoryError> {
+        let mut state = self.state.lock().await;
+        self.ensure_loaded(&mut state).await?;
+        let mut entries = state.entries.clone().unwrap_or_default();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_utc));
+        Ok(entries)
+    }
+
+    pub async fn upsert(&self, entry: &DownloadHistoryEntry) -> Result<(), DownloadHistoryError> {
+        self.upsert_many(std::slice::from_ref(entry)).await
+    }
+
+    pub async fn upsert_many(
+        &self,
+        entries: &[DownloadHistoryEntry],
+    ) -> Result<(), DownloadHistoryError> {
+        let mut state = self.state.lock().await;
+        self.ensure_loaded(&mut state).await?;
+        let mut updated = state.entries.clone().unwrap_or_default();
+        for entry in entries {
+            let mut clone = entry.clone();
+            if uuid::Uuid::parse_str(&clone.id).is_err() {
+                clone.id = uuid::Uuid::new_v4().to_string();
+            }
+            clone.updated_utc = Utc::now();
+            match updated.iter_mut().find(|existing| existing.id == clone.id) {
+                Some(existing) => *existing = clone,
+                None => updated.push(clone),
+            }
+        }
+        self.save(&updated).await?;
+        state.entries = Some(updated);
+        Ok(())
+    }
+
+    pub async fn remove_completed(&self) -> Result<(), DownloadHistoryError> {
+        let mut state = self.state.lock().await;
+        self.ensure_loaded(&mut state).await?;
+        let retained: Vec<_> = state
+            .entries
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.status,
+                    DownloadStatus::Completed | DownloadStatus::Skipped
+                )
+            })
+            .collect();
+        self.save(&retained).await?;
+        state.entries = Some(retained);
+        Ok(())
+    }
+
+    async fn ensure_loaded(&self, state: &mut HistoryState) -> Result<(), DownloadHistoryError> {
+        if state.entries.is_some() {
+            return Ok(());
+        }
+        let json = match tokio::fs::read_to_string(&self.file_path).await {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                state.entries = Some(Vec::new());
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let persisted = match serde_json::from_str::<Vec<Option<PersistedHistoryEntry>>>(&json) {
+            Ok(entries) => entries,
+            Err(_) => {
+                self.preserve_corrupt_file().await;
+                state.entries = Some(Vec::new());
+                return Ok(());
+            }
+        };
+        let mut entries = Vec::new();
+        for persisted in persisted.into_iter().flatten() {
+            entries.push(self.to_entry(persisted));
+        }
+        for entry in &mut entries {
+            if entry.status == DownloadStatus::Downloading {
+                entry.status = DownloadStatus::Paused;
+            }
+        }
+        state.entries = Some(entries);
+        Ok(())
+    }
+
+    fn to_entry(&self, persisted: PersistedHistoryEntry) -> DownloadHistoryEntry {
+        let source_url = if !persisted.protected_source_url.trim().is_empty() {
+            self.secret_protector
+                .as_ref()
+                .and_then(|protector| {
+                    use base64::Engine as _;
+                    let ciphertext = base64::engine::general_purpose::STANDARD
+                        .decode(&persisted.protected_source_url)
+                        .ok()?;
+                    let clear = protector
+                        .unprotect(HISTORY_SECRET_PURPOSE, &ciphertext)
+                        .ok()?;
+                    String::from_utf8(clear).ok()
+                })
+                .unwrap_or_default()
+        } else {
+            persisted.source_url.unwrap_or_default()
+        };
+        let has_known_size = persisted.has_known_size.unwrap_or(
+            persisted.expected_size > 0
+                || matches!(
+                    persisted.status,
+                    DownloadStatus::Completed | DownloadStatus::Skipped
+                ),
+        );
+        DownloadHistoryEntry {
+            id: if uuid::Uuid::parse_str(&persisted.id).is_err() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                persisted.id
+            },
+            cloud_service: persisted.cloud_service,
+            file_name: persisted.file_name,
+            cloud_path: persisted.cloud_path,
+            source_url,
+            save_path: persisted.save_path,
+            expected_size: persisted.expected_size,
+            has_known_size,
+            requires_link_resolver: persisted
+                .requires_link_resolver
+                .unwrap_or(persisted.cloud_service == 9),
+            bytes_on_disk: persisted.bytes_on_disk,
+            status: persisted.status,
+            error: persisted.error,
+            sha256: persisted.sha256,
+            requested_route_id: if persisted.requested_route_id.trim().is_empty() {
+                default_route_id()
+            } else {
+                persisted.requested_route_id
+            },
+            effective_route_id: persisted.effective_route_id,
+            effective_route_name: persisted.effective_route_name,
+            updated_utc: persisted.updated_utc,
+        }
+    }
+
+    async fn save(&self, entries: &[DownloadHistoryEntry]) -> Result<(), DownloadHistoryError> {
+        if let Some(parent) = self.file_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut persisted = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let (protected_source_url, source_url) = match &self.secret_protector {
+                Some(protector) if !entry.source_url.is_empty() => {
+                    use base64::Engine as _;
+                    let protected = protector
+                        .protect(HISTORY_SECRET_PURPOSE, entry.source_url.as_bytes())
+                        .map_err(|_| DownloadHistoryError::Secret)?;
+                    (
+                        base64::engine::general_purpose::STANDARD.encode(protected),
+                        None,
+                    )
+                }
+                _ if self.redact_unprotected_source_url => (String::new(), None),
+                _ => (String::new(), Some(entry.source_url.clone())),
+            };
+            persisted.push(PersistedHistoryEntry {
+                id: entry.id.clone(),
+                cloud_service: entry.cloud_service,
+                file_name: entry.file_name.clone(),
+                cloud_path: entry.cloud_path.clone(),
+                protected_source_url,
+                source_url,
+                save_path: entry.save_path.clone(),
+                expected_size: entry.expected_size,
+                has_known_size: Some(entry.has_known_size),
+                requires_link_resolver: Some(entry.requires_link_resolver),
+                bytes_on_disk: entry.bytes_on_disk,
+                status: entry.status,
+                error: entry.error.clone(),
+                sha256: entry.sha256.clone(),
+                requested_route_id: entry.requested_route_id.clone(),
+                effective_route_id: entry.effective_route_id.clone(),
+                effective_route_name: entry.effective_route_name.clone(),
+                updated_utc: entry.updated_utc,
+            });
+        }
+        let json = serde_json::to_string_pretty(&persisted)?;
+        let temporary = PathBuf::from(format!("{}.tmp", self.file_path.to_string_lossy()));
+        tokio::fs::write(&temporary, json).await?;
+        if let Err(error) = replace_file(&temporary, &self.file_path).await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    async fn preserve_corrupt_file(&self) {
+        let stamp = Utc::now().format("%Y%m%d%H%M%S%3f");
+        let backup = PathBuf::from(format!(
+            "{}.corrupt-{stamp}",
+            self.file_path.to_string_lossy()
+        ));
+        if !backup.exists() {
+            let _ = tokio::fs::copy(&self.file_path, backup).await;
+        }
+    }
+}
+
+async fn replace_file(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    if tokio::fs::try_exists(destination).await? {
+        let backup = PathBuf::from(format!("{}.old", destination.to_string_lossy()));
+        let _ = tokio::fs::remove_file(&backup).await;
+        tokio::fs::rename(destination, &backup).await?;
+        match tokio::fs::rename(source, destination).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(backup).await;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tokio::fs::rename(backup, destination).await;
+                Err(error)
+            }
+        }
+    } else {
+        tokio::fs::rename(source, destination).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn history_without_a_protector_can_be_configured_to_redact_urls() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let path = directory.path().join("history.json");
+        let store = DownloadHistoryStore::with_storage_policy(&path, None, true);
+        let mut entry = DownloadHistoryEntry::new("secret.zip", "secret.zip");
+        entry.source_url = "https://mega.example/share#file-key".to_owned();
+
+        assert!(store.upsert(&entry).await.is_ok());
+
+        let json = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("history file should be readable: {error}"));
+        assert!(!json.contains("file-key"));
+        assert!(json.contains("\"ProtectedSourceUrl\": \"\""));
+        assert!(!json.contains("\"SourceUrl\""));
+    }
+
+    #[test]
+    fn blank_route_id_defaults_to_auto() {
+        assert_eq!(default_route_id(), "auto");
+    }
+
+    #[tokio::test]
+    async fn malformed_history_ids_are_replaced_with_guid_compatible_values() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let path = directory.path().join("history.json");
+        std::fs::write(
+            &path,
+            r#"[{"Id":"not-a-guid","FileName":"legacy.bin","SavePath":"legacy.bin","Status":3}]"#,
+        )
+        .unwrap_or_else(|error| panic!("fixture history should be written: {error}"));
+
+        let entries = DownloadHistoryStore::new(path)
+            .get_all()
+            .await
+            .unwrap_or_else(|error| panic!("history should be loaded: {error}"));
+
+        assert_eq!(entries.len(), 1);
+        assert!(uuid::Uuid::parse_str(&entries[0].id).is_ok());
+    }
+}
