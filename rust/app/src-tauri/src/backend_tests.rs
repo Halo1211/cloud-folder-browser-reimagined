@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::{
     backend::AppState,
-    model::{Account, AccountProvider, Share, SyncDifference, SyncPlanAction},
+    model::{
+        Account, AccountProvider, ProviderProxyRuleInput, Share, SyncDifference, SyncPlanAction,
+    },
 };
 use cfb_model::{CloudFile, CloudFolder, min_datetime};
 
@@ -113,6 +115,265 @@ async fn comparison_command_builds_a_download_plan_for_missing_remote_file()
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].difference, SyncDifference::Missing);
     assert_eq!(plan[0].action, SyncPlanAction::Download);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+fn proxy_rule(route_key: &str, password: Option<&str>) -> ProviderProxyRuleInput {
+    ProviderProxyRuleInput {
+        route_key: route_key.into(),
+        mode: 2,
+        proxy_url: "http://127.0.0.1:8080".into(),
+        username: "proxy-user".into(),
+        password: password.map(ToOwned::to_owned),
+        bypass_local: true,
+    }
+}
+
+#[tokio::test]
+async fn proxy_rules_persist_dedupe_and_never_store_the_password_in_plaintext()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("proxy-rules")?;
+    let state = AppState::for_test(&directory)?;
+
+    // C# ProviderProxyRuleStore.Save groups by route key (OrdinalIgnoreCase)
+    // and keeps the last rule per group.
+    let mut replacement = proxy_rule("mega", None);
+    replacement.proxy_url = "socks5://127.0.0.1:1080".into();
+    let saved = state
+        .save_provider_proxy_rules(vec![
+            proxy_rule("Mega", Some("first-secret")),
+            replacement.clone(),
+        ])
+        .await?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].route_key, "mega");
+    assert_eq!(saved[0].route_name, "MEGA");
+    assert_eq!(saved[0].proxy_url, "socks5://127.0.0.1:1080");
+    // The second (kept) rule had no password, so the kept rule clears it.
+    assert!(!saved[0].has_password);
+
+    let persisted = std::fs::read_to_string(directory.join("provider-proxy-rules.json"))?;
+    assert!(!persisted.contains("first-secret"));
+
+    let reloaded = AppState::for_test(&directory)?;
+    assert_eq!(reloaded.provider_proxy_rules().await, saved);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_rule_without_password_keeps_the_saved_one() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = temporary_directory("proxy-rule-keep")?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .save_provider_proxy_rules(vec![proxy_rule("Mega", Some("kept-secret"))])
+        .await?;
+    let saved = state
+        .save_provider_proxy_rules(vec![proxy_rule("Mega", None)])
+        .await?;
+    assert!(saved[0].has_password);
+    let persisted = std::fs::read_to_string(directory.join("provider-proxy-rules.json"))?;
+    assert!(!persisted.contains("kept-secret"));
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_rules_reject_unknown_providers_and_invalid_custom_urls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("proxy-rule-invalid")?;
+    let state = AppState::for_test(&directory)?;
+
+    let unknown = state
+        .save_provider_proxy_rules(vec![proxy_rule("NoSuchProvider", None)])
+        .await;
+    assert!(unknown.is_err_and(|error| error.to_string().contains("Select a supported provider.")));
+
+    let mut invalid_url = proxy_rule("Mega", None);
+    invalid_url.proxy_url = String::new();
+    let invalid = state.save_provider_proxy_rules(vec![invalid_url]).await;
+    assert!(invalid.is_err_and(|error| {
+        error
+            .to_string()
+            .contains("Proxy must be an HTTP(S) or SOCKS server URL")
+    }));
+    assert!(state.provider_proxy_rules().await.is_empty());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_backup_round_trips_settings_and_proxy_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("backup")?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .save_provider_proxy_rules(vec![proxy_rule("Mega", Some("backup-secret"))])
+        .await?;
+
+    let encrypted = state.export_settings_backup("backup-password").await?;
+    assert!(!String::from_utf8_lossy(&encrypted).contains("backup-secret"));
+
+    let preview = state
+        .preview_settings_backup(&encrypted, "backup-password")
+        .await?;
+    assert_eq!(preview.account_count, 0);
+    assert!(
+        state
+            .preview_settings_backup(&encrypted, "wrong-password")
+            .await
+            .is_err()
+    );
+
+    let restored_directory = temporary_directory("backup-restored")?;
+    let restored = AppState::for_test(&restored_directory)?;
+    restored
+        .import_settings_backup(&encrypted, "backup-password")
+        .await?;
+    let rules = restored.provider_proxy_rules().await;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].route_key, "Mega");
+    assert!(rules[0].has_password);
+    std::fs::remove_dir_all(directory)?;
+    std::fs::remove_dir_all(restored_directory)?;
+    Ok(())
+}
+
+#[test]
+fn provider_health_targets_include_webdav_accounts_and_enabled_services() {
+    let definitions = vec![cfb_providers::CloudProviderHealthDefinition::new(
+        "Mega",
+        "MEGA",
+        "https://g.api.mega.co.nz/",
+    )];
+    let accounts: &[(bool, &str, &str)] = &[
+        (
+            true,
+            "Team storage",
+            "https://cloud.example.test/dav/?token=private",
+        ),
+        (false, "Other", "https://cloud.example.test/"),
+    ];
+    let targets = crate::backend::build_provider_health_targets(
+        &definitions,
+        accounts,
+        Some("https://foglink.example.test/"),
+        true,
+        Some("http://127.0.0.1:8191"),
+    );
+    assert!(targets.iter().any(|target| target.display_name == "MEGA"));
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.display_name == "WebDAV — Team storage")
+    );
+    assert!(
+        targets
+            .iter()
+            .all(|target| target.endpoint.query().is_none())
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.display_name == "FlareSolverr")
+    );
+}
+
+#[test]
+fn yandex_import_folders_are_cumulative_from_the_share_root() {
+    assert_eq!(
+        crate::backend::yandex_import_folders("Family archive", "/Videos/2024/clip.mp4"),
+        vec![
+            "Family archive".to_owned(),
+            "Family archive/Videos".to_owned(),
+            "Family archive/Videos/2024".to_owned(),
+        ]
+    );
+    assert_eq!(
+        crate::backend::yandex_import_folders("Root", "/clip.mp4"),
+        vec!["Root".to_owned()]
+    );
+}
+
+#[test]
+fn mega_import_payload_encrypts_keys_for_the_account_master_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    use mega_client::{
+        crypto::{decrypt_attributes, decrypt_key, encrypt_attributes},
+        encoding::{decode_base64_url, encode_base64_url},
+        node::{NodeType, PublicNode},
+    };
+    let full_key = [5_u8; 32];
+    // extract_file_key_parts: file key = full[0..16] XOR full[16..32] = 0s.
+    let file_key = [0_u8; 16];
+    let attributes = encrypt_attributes("clip.mp4", &file_key)?;
+    let node = PublicNode {
+        id: "FILEID".into(),
+        share_id: "SHARE".into(),
+        parent_id: Some("PARENT".into()),
+        owner: None,
+        name: Some("clip.mp4".into()),
+        size: 42,
+        node_type: NodeType::File,
+        creation_time: 0,
+        attributes: None,
+        key: Some(file_key.to_vec()),
+        full_key: Some(full_key.to_vec()),
+        // (attributes were encrypted with the derived file key above)
+        shared_key: None,
+        iv: None,
+        meta_mac: None,
+    };
+    let master_key = [9_u8; 16];
+    let payload =
+        crate::backend::mega_import_payload(std::slice::from_ref(&node), "ROOTID", &master_key)?;
+    assert_eq!(payload["a"], "p");
+    assert_eq!(payload["t"], "ROOTID");
+    let imported = &payload["n"][0];
+    assert_eq!(imported["h"], "FILEID");
+    assert_eq!(imported["t"], 0);
+    let decrypted_key = decrypt_key(
+        &decode_base64_url(imported["k"].as_str().ok_or("missing key")?)?,
+        &master_key,
+    )?;
+    assert_eq!(decrypted_key, full_key);
+    let decrypted_attributes = decrypt_attributes(
+        &decode_base64_url(imported["a"].as_str().ok_or("missing a")?)?,
+        &file_key,
+    )?;
+    assert_eq!(decrypted_attributes.name, "clip.mp4");
+    // Attribute bytes were produced for the node key, not the master key.
+    assert!(!encode_base64_url(&attributes).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn flare_solverr_test_reports_an_invalid_endpoint_without_network()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("flare")?;
+    let state = AppState::for_test(&directory)?;
+    let result = state.test_flare_solverr("not a url", 60).await?;
+    assert!(!result.ok);
+    assert!(!result.message.is_empty());
+    assert_eq!(result.cookie_count, 0);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_diagnostics_reject_an_invalid_custom_proxy_before_any_probe()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::model::Settings;
+    let directory = temporary_directory("diagnostics")?;
+    let state = AppState::for_test(&directory)?;
+    let settings = Settings {
+        proxy_mode: 2,
+        proxy_url: String::new(),
+        ..Settings::default()
+    };
+    assert!(state.run_network_diagnostics(settings).await.is_err());
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }

@@ -487,6 +487,14 @@ export function renderMainWindow(shell: Shell): HTMLElement {
     fromDate: "",
     toDate: "",
     contextMenu: "local",
+    onOpenFolder: () => {
+      // MainForm.openFolder_menuItem_Click: shell-open the sync folder.
+      const path = shell.snapshot.localFolderPath;
+      if (path === "") return;
+      void shell.api
+        .openFolder(path)
+        .catch((cause: unknown) => shell.toast(errorMessage(cause), true));
+    },
     onRefreshFolder: () => {
       void shell.api.getSnapshot().then((next) => {
         shell.setSnapshot(next);

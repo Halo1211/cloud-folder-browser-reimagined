@@ -4,7 +4,7 @@
 
 import { errorMessage, type Shell } from "../context";
 import { button, el, openDialog } from "../dom";
-import { formatCount, formatDateTime } from "../format";
+import { formatCount, formatDateTime, parentDirectory } from "../format";
 import type { HistoryEntry } from "../types";
 
 export function openDownloadHistoryDialog(shell: Shell): void {
@@ -18,8 +18,10 @@ export function openDownloadHistoryDialog(shell: Shell): void {
     const gridWrap = el("div", { class: "grid-wrap", style: "max-height:380px" });
     body.append(gridWrap);
     const selected = new Set<string>();
+    let currentEntries: HistoryEntry[] = [];
 
     const render = (entries: HistoryEntry[]): void => {
+      currentEntries = entries;
       const table = el("table", { class: "grid" });
       const head = el("thead");
         head.append(
@@ -98,13 +100,16 @@ export function openDownloadHistoryDialog(shell: Shell): void {
             .catch((error: unknown) => shell.toast(errorMessage(error), true));
         }),
         button("Open folder", "subtle", () => {
+          // DownloadManagerForm.Open_Click: parent of the current row's
+          // save path, opened with the shell (silent when nothing selected).
           const first = [...selected][0];
-          const entry = shell.snapshot.history.find((item) => item.id === first);
-          shell.toast(
-            entry
-              ? `Open folder (stub): ${entry.savePath.replace(/\\[^\\]*$/, "\\")}`
-              : "Select a download first.",
-          );
+          const entry = currentEntries.find((item) => item.id === first);
+          if (!entry) return;
+          const directory = parentDirectory(entry.savePath);
+          if (directory === "") return;
+          void shell.api
+            .openFolder(directory)
+            .catch((cause: unknown) => shell.toast(errorMessage(cause), true));
         }),
         button("Resume / retry", "primary", () => {
           void (async () => {

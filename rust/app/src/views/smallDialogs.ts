@@ -1,6 +1,8 @@
 // Secondary dialogs: FogLinkForm (server address + URL encryption),
-// PasswordForm ("Link may be protected by password") and the
-// DownloadsFinishedForm ("Close" / "Open folder") toast dialog.
+// PasswordForm ("Link may be protected by password"), the
+// DownloadsFinishedForm ("Close" / "Open folder"), BackupPasswordForm
+// (encrypted settings backup password) and NetworkDiagnosticsForm
+// (monospace report with Copy).
 
 import type { Shell } from "../context";
 import { button, el, openDialog, textInput } from "../dom";
@@ -36,7 +38,19 @@ export function openFogLinkDialog(shell: Shell): void {
             });
         }),
         button("save", "primary", () => {
-          shell.toast(`FogLink server saved: ${serverInput.value}`);
+          // FogLinkForm persists fogLinkAddress (used by provider health).
+          void shell.api
+            .saveSettings({
+              ...shell.snapshot.settings,
+              fogLinkAddress: serverInput.value.trim(),
+            })
+            .then((saved) => {
+              shell.setSnapshot({ ...shell.snapshot, settings: saved });
+              shell.toast(`FogLink server saved: ${serverInput.value}`);
+            })
+            .catch((error: unknown) => {
+              shell.toast(error instanceof Error ? error.message : String(error), true);
+            });
           close();
         }),
       ]),
@@ -69,17 +83,125 @@ export function openPasswordDialog(
   }, { className: "small-dialog" });
 }
 
-export function openDownloadsFinishedDialog(shell: Shell): void {
+export function openDownloadsFinishedDialog(
+  shell: Shell,
+  directory: string = shell.snapshot.localFolderPath,
+  message = "All downloads are finished.",
+): void {
+  // DownloadsFinishedForm: "Close" (subtle) / "Open folder" (primary);
+  // opening the folder also closes the form.
   openDialog("Downloads finished", (body, close) => {
     body.append(
-      el("p", {}, ["All downloads are finished."]),
+      el("p", {}, [message]),
       el("div", { class: "dialog-footer" }, [
         el("span", { class: "spacer" }),
-        button("Open folder", "subtle", () => {
-          shell.toast(`Open folder (stub): ${shell.snapshot.localFolderPath}`);
+        button("Close", "subtle", close),
+        button("Open folder", "primary", () => {
+          void shell.api
+            .openFolder(directory)
+            .then(() => close())
+            .catch((error: unknown) => {
+              shell.toast(error instanceof Error ? error.message : String(error), true);
+            });
         }),
-        button("Close", "primary", close),
       ]),
     );
   }, { className: "small-dialog" });
+}
+
+/**
+ * BackupPasswordForm: "Protect encrypted backup" (with Confirm row) when
+ * exporting, "Open encrypted backup" when importing. Validation matches
+ * the C# MessageBoxes: at least 8 characters, confirmation must match.
+ */
+export function openBackupPasswordDialog(
+  shell: Shell,
+  confirmPassword: boolean,
+  onProceed: (password: string) => void,
+): void {
+  openDialog(
+    confirmPassword ? "Protect encrypted backup" : "Open encrypted backup",
+    (body, close) => {
+      const passwordInput = textInput("", { type: "password" });
+      const confirmationInput = textInput("", { type: "password" });
+      const error = el("div", { class: "danger-text backup-error" });
+      const proceed = button(
+        confirmPassword ? "Export" : "Open",
+        "primary",
+        () => {
+          if (passwordInput.value.length < 8) {
+            error.textContent = "Password too short: Use at least 8 characters.";
+            passwordInput.focus();
+            return;
+          }
+          if (confirmPassword && passwordInput.value !== confirmationInput.value) {
+            error.textContent = "Check password: The passwords do not match.";
+            confirmationInput.focus();
+            return;
+          }
+          const value = passwordInput.value;
+          close();
+          onProceed(value);
+        },
+        "backup-dialog-btn",
+      );
+      for (const input of [passwordInput, confirmationInput]) {
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") proceed.click();
+        });
+      }
+      const rows: Array<[string, HTMLInputElement]> = [["Password", passwordInput]];
+      if (confirmPassword) rows.push(["Confirm", confirmationInput]);
+      body.append(
+        el("p", { class: "subtitle backup-note" }, [
+          confirmPassword
+            ? "Accounts and passwords are encrypted with this password. It cannot be recovered."
+            : "Enter the password used when this backup was exported.",
+        ]),
+        ...rows.map(([label, input]) =>
+          el("div", { class: "field-row backup-row" }, [
+            el("label", { class: "field-label" }, [label]),
+            input,
+          ]),
+        ),
+        error,
+        el("div", { class: "dialog-footer" }, [
+          el("span", { class: "spacer" }),
+          button("Cancel", "subtle", close, "backup-dialog-btn"),
+          proceed,
+        ]),
+      );
+      void shell;
+    },
+    { className: "small-dialog backup-dialog" },
+  );
+}
+
+/** NetworkDiagnosticsForm: monospace report, Copy (→ "Copied"), Close. */
+export function openNetworkDiagnosticsDialog(report: string): void {
+  openDialog(
+    "Network diagnostics",
+    (body, close) => {
+      const reportBox = el("pre", { class: "diagnostics-report" }, [report]);
+      const copyButton = button("Copy", "subtle", () => {
+        void navigator.clipboard
+          .writeText(report)
+          .then(() => {
+            copyButton.textContent = "Copied";
+          })
+          .catch(() => {
+            copyButton.textContent = "Copy";
+          });
+      });
+      body.append(
+        reportBox,
+        el("div", { class: "dialog-footer" }, [
+          el("span", { class: "spacer" }),
+          copyButton,
+          button("Close", "primary", close),
+        ]),
+      );
+    },
+    { className: "small-dialog diagnostics-dialog" },
+  );
 }

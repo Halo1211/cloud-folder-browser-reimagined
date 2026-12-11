@@ -660,7 +660,8 @@
     "flareSolverrUrl": "http://127.0.0.1:8191",
     "flareSolverrTimeoutSeconds": 60,
     "preferredDebridRouteId": "auto",
-    "useProgressBar": true
+    "useProgressBar": true,
+    "fogLinkAddress": ""
   },
   "networkTest": {
     "ok": true,

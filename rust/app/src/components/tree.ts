@@ -5,7 +5,7 @@
 // cloud tree; Refresh folder / Open in exporer on the local tree).
 
 import { el, clear } from "../dom";
-import { formatDateTime, formatSize } from "../format";
+import { formatShortDate, formatSize } from "../format";
 import type { CheckState, FileNode } from "../types";
 
 export interface TreeOptions {
@@ -21,6 +21,8 @@ export interface TreeOptions {
   /** Context menu kind: cloud tree, local tree, or none. */
   contextMenu: "cloud" | "local" | "none";
   onRefreshFolder?: () => void;
+  /** Local tree "Open in exporer": opens the sync folder root (C# behaviour). */
+  onOpenFolder?: () => void;
   onCheckChanged?: (checkedFiles: number, checkedBytes: number) => void;
 }
 
@@ -258,8 +260,8 @@ export class FileTreeView {
 
     row.append(
       nameCell,
-      el("div", { class: "col-date" }, [formatDateTime(node.createdUtc)]),
-      el("div", { class: "col-date" }, [formatDateTime(node.modifiedUtc)]),
+      el("div", { class: "col-date" }, [formatShortDate(node.createdUtc)]),
+      el("div", { class: "col-date" }, [formatShortDate(node.modifiedUtc)]),
       el("div", { class: "col-size" }, [formatSize(aggregateSize(node))]),
     );
     row.addEventListener("click", () => {
@@ -332,7 +334,9 @@ export class FileTreeView {
     } else {
       // "Open in exporer" keeps the designer's spelling.
       addItem("Refresh folder", () => this.options.onRefreshFolder?.());
-      addItem("Open in exporer", () => this.options.onRefreshFolder?.());
+      addItem("Open in exporer", () =>
+        (this.options.onOpenFolder ?? this.options.onRefreshFolder)?.(),
+      );
     }
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;

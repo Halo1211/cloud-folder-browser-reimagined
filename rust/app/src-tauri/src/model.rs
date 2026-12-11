@@ -285,6 +285,10 @@ pub struct Settings {
     pub flare_solverr_timeout_seconds: u32,
     pub preferred_debrid_route_id: String,
     pub use_progress_bar: bool,
+    /// Saved FogLink server address (`fogLinkAddress`); empty = unset, so
+    /// provider health checks add no FogLink target (C# default).
+    #[serde(default)]
+    pub fog_link_address: String,
 }
 
 impl Settings {
@@ -318,6 +322,109 @@ pub struct NetworkTestResult {
     pub message: String,
     pub resolved_addresses: Vec<String>,
     pub latency_ms: u32,
+}
+
+/// One saved per-provider proxy override (`ProviderProxyRulesForm` list).
+/// The password itself never leaves the backend: `has_password` only says
+/// whether one is stored (the editor keeps it when the field stays blank).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProxyRuleView {
+    pub route_key: String,
+    pub route_name: String,
+    /// Proxy mode: 0 = direct, 1 = system proxy, 2 = custom proxy.
+    pub mode: u8,
+    pub proxy_url: String,
+    pub username: String,
+    pub has_password: bool,
+    pub bypass_local: bool,
+}
+
+/// Editor input for one proxy rule. `password: null` keeps the stored
+/// password, `Some("")` clears it, `Some(value)` replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProxyRuleInput {
+    pub route_key: String,
+    pub mode: u8,
+    pub proxy_url: String,
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    pub bypass_local: bool,
+}
+
+/// One entry of the provider combo in the proxy-rule editor
+/// (`ProviderRouteCatalog.Options`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRouteOption {
+    pub key: String,
+    pub name: String,
+}
+
+/// Account count inside an encrypted backup (shown before importing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPreview {
+    pub account_count: usize,
+}
+
+/// Result of the FlareSolverr "Test connection" button. Connection failures
+/// are reported in-band (like the C# status label), not as command errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlareSolverrTestResult {
+    pub ok: bool,
+    pub message: String,
+    pub cookie_count: u32,
+}
+
+/// One row of `ProviderHealthForm`. `state` uses the C# cell texts:
+/// Online / Degraded / Offline (for Unreachable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHealthResultView {
+    pub provider: String,
+    pub state: String,
+    pub latency_label: String,
+    pub latency_ms: u64,
+    pub status_code: Option<u16>,
+    pub route: String,
+    pub detail: String,
+}
+
+/// Full network diagnostics run (`NetworkDiagnosticsForm` report text plus
+/// the timing fields the settings status line is built from).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnosticsView {
+    pub report: String,
+    pub dns_latency_ms: u32,
+    pub http_latency_ms: u32,
+    pub status_code: u16,
+    pub resolved_addresses: Vec<String>,
+}
+
+/// What "Import to cloud storage" would do, before the Yes/No confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudImportPreview {
+    /// "Mega", "YandexDisk" or "None" (no importable provider for the share).
+    pub provider: String,
+    pub provider_name: String,
+    pub needs_account: bool,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+/// Outcome of a confirmed cloud-storage import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudImportResult {
+    pub provider: String,
+    pub message: String,
+    pub imported_count: usize,
 }
 
 /// Everything the shell needs to paint its first frame.

@@ -38,6 +38,17 @@ export function formatDateTime(iso: string): string {
   });
 }
 
+/** Tree date cells: C# `ColumnNode` uses `ToShortDateString()` (date only). */
+export function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
 /** ETA seconds -> "1:53" / "2:05:09" style remaining time. */
 export function formatEta(totalSeconds: number): string {
   if (totalSeconds <= 0) return "—";
@@ -57,6 +68,16 @@ export function formatSpeed(bytesPerSecond: number): string {
 export function progressPercent(downloaded: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(100, Math.max(0, (downloaded / total) * 100));
+}
+
+/** `Path.GetDirectoryName(savePath)` for both separator styles. */
+export function parentDirectory(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const index = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (index < 0) return "";
+  if (index === 0) return trimmed.slice(0, 1);
+  const parent = trimmed.slice(0, index);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
 
 export function newId(prefix: string): string {

@@ -28,7 +28,7 @@ rust/
 
 ## Fase 3 — Aplikasi Tauri
 - [x] Scaffold Tauri v2. Buat command tipis yang memanggil `cfb-core`
-- [ ] Tampilan: tree folder remote, daftar perbandingan, antrean dan riwayat download, akun, pengaturan jaringan, tema
+- [x] Tampilan: tree folder remote, daftar perbandingan, antrean dan riwayat download, akun, pengaturan jaringan, tema
 - [x] Event progres download ke frontend
 
 ## Fase 4 — Rilis

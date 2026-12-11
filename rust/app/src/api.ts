@@ -11,14 +11,24 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { openPath } from "@tauri-apps/plugin-opener";
 
 import mockJson from "../mock-data.json";
 import type {
   Account,
   AccountProvider,
+  BackupPreview,
+  CloudImportPreview,
+  CloudImportResult,
   ComparisonRow,
+  FlareSolverrTestResult,
   HistoryEntry,
+  NetworkDiagnosticsView,
   NetworkTestResult,
+  ProviderHealthResultView,
+  ProviderProxyRuleInput,
+  ProviderProxyRuleView,
+  ProviderRouteOption,
   RouteOption,
   Settings,
   Share,
@@ -56,6 +66,17 @@ export interface Api {
   onDownloadProgress(handler: (event: DownloadProgress) => void): () => void;
   exportSettingsBackup(password: string): Promise<number[]>;
   importSettingsBackup(data: number[], password: string): Promise<Snapshot>;
+  previewSettingsBackup(data: number[], password: string): Promise<BackupPreview>;
+  listProviderProxyRules(): Promise<ProviderProxyRuleView[]>;
+  listProviderRouteOptions(): Promise<ProviderRouteOption[]>;
+  saveProviderProxyRules(rules: ProviderProxyRuleInput[]): Promise<ProviderProxyRuleView[]>;
+  checkProviderHealth(): Promise<ProviderHealthResultView[]>;
+  testFlareSolverr(url: string, timeoutSeconds: number): Promise<FlareSolverrTestResult>;
+  runNetworkDiagnostics(settings: Settings): Promise<NetworkDiagnosticsView>;
+  clearDnsCache(): Promise<void>;
+  cloudImportPreview(selectedPaths: string[]): Promise<CloudImportPreview>;
+  importToCloudStorage(selectedPaths: string[]): Promise<CloudImportResult>;
+  openFolder(path: string): Promise<void>;
   exportJDownloader(): Promise<string>;
   exportFogLink(serverAddress: string, sourceUrl: string): Promise<string>;
 }
@@ -170,6 +191,39 @@ class TauriApi implements Api {
   importSettingsBackup(data: number[], password: string): Promise<Snapshot> {
     return invoke<Snapshot>("import_settings_backup", { data, password });
   }
+  previewSettingsBackup(data: number[], password: string): Promise<BackupPreview> {
+    return invoke<BackupPreview>("preview_settings_backup", { data, password });
+  }
+  listProviderProxyRules(): Promise<ProviderProxyRuleView[]> {
+    return invoke<ProviderProxyRuleView[]>("list_provider_proxy_rules");
+  }
+  listProviderRouteOptions(): Promise<ProviderRouteOption[]> {
+    return invoke<ProviderRouteOption[]>("list_provider_route_options");
+  }
+  saveProviderProxyRules(rules: ProviderProxyRuleInput[]): Promise<ProviderProxyRuleView[]> {
+    return invoke<ProviderProxyRuleView[]>("save_provider_proxy_rules", { rules });
+  }
+  checkProviderHealth(): Promise<ProviderHealthResultView[]> {
+    return invoke<ProviderHealthResultView[]>("check_provider_health");
+  }
+  testFlareSolverr(url: string, timeoutSeconds: number): Promise<FlareSolverrTestResult> {
+    return invoke<FlareSolverrTestResult>("test_flare_solverr", { url, timeoutSeconds });
+  }
+  runNetworkDiagnostics(settings: Settings): Promise<NetworkDiagnosticsView> {
+    return invoke<NetworkDiagnosticsView>("run_network_diagnostics", { settings });
+  }
+  clearDnsCache(): Promise<void> {
+    return invoke<void>("clear_dns_cache");
+  }
+  cloudImportPreview(selectedPaths: string[]): Promise<CloudImportPreview> {
+    return invoke<CloudImportPreview>("cloud_import_preview", { selectedPaths });
+  }
+  importToCloudStorage(selectedPaths: string[]): Promise<CloudImportResult> {
+    return invoke<CloudImportResult>("import_to_cloud_storage", { selectedPaths });
+  }
+  openFolder(path: string): Promise<void> {
+    return openPath(path);
+  }
   exportJDownloader(): Promise<string> {
     return invoke<string>("export_jdownloader");
   }
@@ -231,8 +285,52 @@ function isResumable(status: TransferJob["status"]): boolean {
   return status === "Paused" || status === "Failed" || status === "Queued";
 }
 
+const ROUTE_OPTIONS: ProviderRouteOption[] = [
+  { key: "Mega", name: "MEGA" },
+  { key: "Yadisk", name: "Yandex Disk" },
+  { key: "h5ai", name: "h5ai index" },
+  { key: "Allsync", name: "AllSync / WebDAV share" },
+  { key: "QCloud", name: "Qloud" },
+  { key: "TheTrove", name: "The Trove" },
+  { key: "Dropbox", name: "Dropbox" },
+  { key: "GoogleDrive", name: "Google Drive" },
+  { key: "TeraBox", name: "TeraBox" },
+  { key: "Other", name: "Generic HTTP" },
+  { key: "WebDav", name: "WebDAV account" },
+  { key: "AllDebrid", name: "AllDebrid" },
+  { key: "RealDebrid", name: "Real-Debrid" },
+  { key: "DebridLink", name: "Debrid-Link" },
+  { key: "Premiumize", name: "Premiumize.me" },
+  { key: "TorBox", name: "TorBox" },
+  { key: "FogLink", name: "FogLink" },
+  { key: "FlareSolverr", name: "FlareSolverr" },
+];
+
+// Browser-preview fixture for the encrypted backup envelope. The desktop
+// app uses the real SettingsBackupService envelope; this only round-trips
+// the mock snapshot so the dialogs can be exercised in a plain browser.
+interface MockBackup {
+  magic: string;
+  password: string;
+  settings: Settings;
+  shares: Share[];
+  accounts: Account[];
+  proxyRules: ProviderProxyRuleView[];
+}
+
 class MockApi implements Api {
   private readonly data: Snapshot;
+  private proxyRules: ProviderProxyRuleView[] = [
+    {
+      routeKey: "Mega",
+      routeName: "MEGA",
+      mode: 2,
+      proxyUrl: "http://127.0.0.1:8080",
+      username: "",
+      hasPassword: false,
+      bypassLocal: true,
+    },
+  ];
 
   constructor() {
     this.data = clone(mockJson) as unknown as Snapshot;
@@ -502,11 +600,242 @@ class MockApi implements Api {
   onDownloadProgress(_handler: (event: DownloadProgress) => void): () => void {
     return () => undefined;
   }
-  async exportSettingsBackup(_password: string): Promise<number[]> {
-    throw new Error("Encrypted backups are only available in the desktop app.");
+  async exportSettingsBackup(password: string): Promise<number[]> {
+    if (password.length < 8) throw new Error("invalid input: Use at least 8 characters.");
+    const payload: MockBackup = {
+      magic: "CFB-MOCK-BACKUP",
+      password,
+      settings: clone(this.data.settings),
+      shares: clone(this.data.shares),
+      accounts: clone(this.data.accounts),
+      proxyRules: clone(this.proxyRules),
+    };
+    return Array.from(new TextEncoder().encode(JSON.stringify(payload)));
   }
-  async importSettingsBackup(_data: number[], _password: string): Promise<Snapshot> {
-    throw new Error("Encrypted backups are only available in the desktop app.");
+
+  private decodeMockBackup(data: number[], password: string): MockBackup {
+    let payload: MockBackup;
+    try {
+      payload = JSON.parse(
+        new TextDecoder().decode(new Uint8Array(data)),
+      ) as MockBackup;
+    } catch {
+      throw new Error("Backend: The backup file could not be read.");
+    }
+    if (payload.magic !== "CFB-MOCK-BACKUP") {
+      throw new Error("Backend: The backup file could not be read.");
+    }
+    if (payload.password !== password) {
+      throw new Error("Backend: The backup password is incorrect or the backup is damaged.");
+    }
+    return payload;
+  }
+
+  async previewSettingsBackup(data: number[], password: string): Promise<BackupPreview> {
+    const payload = this.decodeMockBackup(data, password);
+    return { accountCount: payload.accounts.length };
+  }
+
+  async importSettingsBackup(data: number[], password: string): Promise<Snapshot> {
+    const payload = this.decodeMockBackup(data, password);
+    this.data.settings = clone(payload.settings);
+    this.data.shares = clone(payload.shares);
+    this.data.accounts = clone(payload.accounts);
+    this.proxyRules = clone(payload.proxyRules);
+    if (!this.data.shares.some((share) => share.id === this.data.activeShareId)) {
+      this.data.activeShareId = this.data.shares[0]?.id ?? "";
+    }
+    return this.snapshot();
+  }
+
+  async listProviderProxyRules(): Promise<ProviderProxyRuleView[]> {
+    return clone(this.proxyRules);
+  }
+
+  async listProviderRouteOptions(): Promise<ProviderRouteOption[]> {
+    return clone(ROUTE_OPTIONS);
+  }
+
+  async saveProviderProxyRules(
+    rules: ProviderProxyRuleInput[],
+  ): Promise<ProviderProxyRuleView[]> {
+    const previous = new Map(
+      this.proxyRules.map((rule) => [rule.routeKey.toLowerCase(), rule]),
+    );
+    const deduped = new Map<string, ProviderProxyRuleView>();
+    for (const rule of rules) {
+      const option = ROUTE_OPTIONS.find(
+        (item) => item.key.toLowerCase() === rule.routeKey.trim().toLowerCase(),
+      );
+      if (!option) throw new Error("invalid input: Select a supported provider.");
+      if (rule.mode > 2) throw new Error("invalid input: Select a supported proxy mode.");
+      if (rule.mode === 2 && rule.proxyUrl.trim() === "") {
+        throw new Error(
+          "invalid input: Proxy must be an HTTP(S) or SOCKS server URL without credentials or a path, for example http://127.0.0.1:8080 or socks5://127.0.0.1:1080.",
+        );
+      }
+      const before = previous.get(option.key.toLowerCase());
+      deduped.set(option.key.toLowerCase(), {
+        routeKey: option.key,
+        routeName: option.name,
+        mode: rule.mode,
+        proxyUrl: rule.proxyUrl.trim(),
+        username: rule.username.trim(),
+        hasPassword:
+          rule.password === null
+            ? (before?.hasPassword ?? false)
+            : rule.password !== "",
+        bypassLocal: rule.bypassLocal,
+      });
+    }
+    this.proxyRules = [...deduped.values()].sort((a, b) =>
+      a.routeKey.toLowerCase().localeCompare(b.routeKey.toLowerCase()),
+    );
+    return clone(this.proxyRules);
+  }
+
+  async checkProviderHealth(): Promise<ProviderHealthResultView[]> {
+    // C# ProviderHealthForm.LoadPreviewRows fixture values.
+    return [
+      { provider: "MEGA", state: "Online", latencyLabel: "84 ms", latencyMs: 84, statusCode: 200, route: "Direct", detail: "Endpoint responded normally" },
+      { provider: "Google Drive", state: "Online", latencyLabel: "132 ms", latencyMs: 132, statusCode: 403, route: "System proxy", detail: "Reachable; authentication required" },
+      { provider: "Premiumize.me", state: "Degraded", latencyLabel: "428 ms", latencyMs: 428, statusCode: 429, route: "Custom proxy (127.0.0.1:8080)", detail: "Provider is rate limiting requests" },
+      { provider: "WebDAV — Team storage", state: "Offline", latencyLabel: "15.0 s", latencyMs: 15000, statusCode: null, route: "Direct", detail: "Timed out after 15 seconds" },
+    ];
+  }
+
+  async testFlareSolverr(url: string, _timeoutSeconds: number): Promise<FlareSolverrTestResult> {
+    let valid = false;
+    try {
+      const parsed = new URL(url.trim() === "" ? "http://127.0.0.1:8191" : url);
+      valid = parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      return {
+        ok: false,
+        message: "FlareSolverr endpoint or target URL is invalid",
+        cookieCount: 0,
+      };
+    }
+    // Browser preview fixture; the desktop app performs a real session request.
+    return { ok: true, message: "Ready (2 cookies)", cookieCount: 2 };
+  }
+
+  async runNetworkDiagnostics(settings: Settings): Promise<NetworkDiagnosticsView> {
+    if (settings.proxyMode === 2 && settings.proxyUrl.trim() === "") {
+      throw new Error("Backend: custom proxy URL is invalid");
+    }
+    const route =
+      settings.proxyMode === 0
+        ? "direct"
+        : settings.proxyMode === 2
+          ? `custom proxy (${settings.proxyUrl})`
+          : "system proxy";
+    const report = [
+      "Cloud Folder Browser network diagnostics",
+      `Generated (UTC): ${new Date().toISOString()}`,
+      "",
+      `DNS: ${dnsProviderLabel(settings.dnsProvider)} via ${dnsTransportLabel(settings.dnsTransport)}`,
+      "DNS latency: 12 ms",
+      "DNS fallback used: No",
+      "Resolved addresses: 93.184.216.34, 2606:2800:220:1:248:1893:25c8:1946",
+      "",
+      `Route: ${route}`,
+      "HTTPS status: 200 OK",
+      "HTTP version: 2.0",
+      "HTTPS latency: 34 ms",
+      "",
+      "Direct TLS probe (example.com:443):",
+      "TLS protocol: Unavailable",
+      "Cipher suite: Unavailable",
+      "Certificate subject: Unavailable",
+      "Certificate issuer: Unavailable",
+      "Certificate expires (UTC): Unavailable",
+      "TLS probe note: Direct TLS probe is not available in this build.",
+      "",
+    ].join("\n");
+    return {
+      report,
+      dnsLatencyMs: 12,
+      httpLatencyMs: 34,
+      statusCode: 200,
+      resolvedAddresses: ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"],
+    };
+  }
+
+  async clearDnsCache(): Promise<void> {
+    return undefined;
+  }
+
+  private mockImportFiles(selectedPaths: string[]): { count: number; bytes: number } {
+    let count = 0;
+    let bytes = 0;
+    for (const path of selectedPaths) {
+      if (path.startsWith("folder:")) continue;
+      const row =
+        this.data.comparison.find((item) => item.id === path || item.cloudPath === path) ??
+        this.data.comparison.find((item) => item.fileName === path);
+      if (row) {
+        count += 1;
+        bytes += row.sizeBytes;
+      }
+    }
+    if (count === 0 && selectedPaths.length > 0) {
+      const active = this.data.comparison.filter((row) => row.action !== "Skip");
+      count = active.length;
+      bytes = active.reduce((sum, row) => sum + row.sizeBytes, 0);
+    }
+    return { count, bytes };
+  }
+
+  async cloudImportPreview(selectedPaths: string[]): Promise<CloudImportPreview> {
+    if (selectedPaths.length === 0) {
+      throw new Error("invalid input: No files checked!");
+    }
+    const share = this.data.shares.find((item) => item.id === this.data.activeShareId);
+    const provider =
+      share?.provider === "Mega"
+        ? "Mega"
+        : share?.provider === "YandexDisk"
+          ? "YandexDisk"
+          : "None";
+    const providerName = provider === "Mega" ? "MEGA" : provider === "YandexDisk" ? "Yandex Disk" : "";
+    const accountProvider: AccountProvider | null =
+      provider === "Mega" ? "Mega" : provider === "YandexDisk" ? "YandexDisk" : null;
+    const needsAccount =
+      accountProvider !== null &&
+      !this.data.accounts.some(
+        (account) => account.provider === accountProvider && account.isActive,
+      );
+    const { count, bytes } = this.mockImportFiles(selectedPaths);
+    return {
+      provider,
+      providerName,
+      needsAccount,
+      fileCount: count,
+      totalBytes: bytes,
+    };
+  }
+
+  async importToCloudStorage(selectedPaths: string[]): Promise<CloudImportResult> {
+    const preview = await this.cloudImportPreview(selectedPaths);
+    if (preview.provider === "None") {
+      throw new Error(
+        "invalid input: Importing is only available for MEGA and Yandex Disk shares.",
+      );
+    }
+    if (preview.needsAccount) {
+      throw new Error(
+        `invalid input: Connect the ${preview.providerName} account before importing files.`,
+      );
+    }
+    return { provider: preview.provider, message: "Finished", importedCount: preview.fileCount };
+  }
+
+  async openFolder(_path: string): Promise<void> {
+    throw new Error("Opening folders is only available in the desktop app.");
   }
   async exportJDownloader(): Promise<string> {
     return "jdownloader-links.txt (browser preview)";

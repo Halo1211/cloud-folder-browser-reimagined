@@ -15,8 +15,8 @@ use std::{
 use cfb_accounts::AesGcmSecretProtector;
 use cfb_accounts::{
     AppSettings, CloudAccountProfile, CloudAccountProvider, CloudAccountStore,
-    KeyringSecretProtector, SecretProtector, SettingsBackupService, SettingsBackupSnapshot,
-    ShareCredentialCacheCodec,
+    KeyringSecretProtector, ProviderProxyRule as AccountsProxyRule, SecretProtector,
+    SettingsBackupService, SettingsBackupSnapshot, ShareCredentialCacheCodec,
 };
 use cfb_download::{
     DownloadConfig, DownloadControl, DownloadEvent, DownloadHistoryEntry, DownloadHistoryStore,
@@ -28,8 +28,10 @@ use cfb_model::{
     SyncPlanBuilder, SyncPlanItem, SyncPlanProgress, build_sync_plan,
 };
 use cfb_net::{
-    DnsProviderMode, DnsTransport, DownloadLinkResolver, NetworkConfiguration,
-    ProviderHealthCheckService, ProviderHealthState, ProxyMode, route_ids,
+    DnsProviderMode, DnsTransport, DownloadLinkResolver, FlareSolverrClient, NetworkConfiguration,
+    NetworkDiagnosticResult, ProviderHealthCheckService, ProviderHealthState, ProxyMode,
+    dns::{CustomDnsResolver, DnsServerEndpoint, SecureDnsResolver},
+    route_ids,
 };
 use cfb_providers::{
     CloudProviderLoadContext, CloudProviderRegistry, MegaPublicNode, MegaPublicNodeKind,
@@ -41,10 +43,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::AppError,
     model::{
-        Account, AccountProvider, CheckState, ComparisonRow, DownloadJobStatus, FileNode,
-        HistoryEntry, NetworkTestResult, NodeKind, RouteKind, RouteOption, Settings, Share,
-        Snapshot, SyncDifference as UiSyncDifference, SyncPlanAction as UiSyncPlanAction,
-        ThemeMode, TransferAction, TransferJob,
+        Account, AccountProvider, BackupPreview, CheckState, CloudImportPreview, CloudImportResult,
+        ComparisonRow, DownloadJobStatus, FileNode, FlareSolverrTestResult, HistoryEntry,
+        NetworkDiagnosticsView, NetworkTestResult, NodeKind, ProviderHealthResultView,
+        ProviderProxyRuleInput, ProviderProxyRuleView, ProviderRouteOption, RouteKind, RouteOption,
+        Settings, Share, Snapshot, SyncDifference as UiSyncDifference,
+        SyncPlanAction as UiSyncPlanAction, ThemeMode, TransferAction, TransferJob,
     },
 };
 
@@ -74,6 +78,20 @@ struct Backend {
     settings: Settings,
     theme_mode: ThemeMode,
     network_test: NetworkTestResult,
+    provider_proxy_rules: Vec<StoredProxyRule>,
+}
+
+/// Persisted per-provider proxy override (`providerProxyRulesJson` in C#):
+/// the password stays in its protected form at rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredProxyRule {
+    route_key: String,
+    mode: i32,
+    proxy_url: String,
+    username: String,
+    protected_password: String,
+    bypass_local: bool,
 }
 
 /// Shared application state. All mutable UI/backend state is protected by a
@@ -122,6 +140,9 @@ impl AppState {
         ));
         let shares = read_json_or_default::<SavedShares>(&data_directory.join("shares.json"))?;
         let settings = read_json_or_default::<Settings>(&data_directory.join("settings.json"))?;
+        let provider_proxy_rules = read_json_or_default::<Vec<StoredProxyRule>>(
+            &data_directory.join("provider-proxy-rules.json"),
+        )?;
         Ok(Self {
             data_directory,
             backend: Mutex::new(Backend {
@@ -141,6 +162,7 @@ impl AppState {
                     resolved_addresses: Vec::new(),
                     latency_ms: 0,
                 },
+                provider_proxy_rules,
             }),
             accounts,
             history,
@@ -281,8 +303,9 @@ impl AppState {
                 .cloned()
                 .ok_or_else(|| AppError::NotFound(format!("share {id}")))?
         };
+        let settings = self.get_settings().await;
         let context = CloudProviderLoadContext::default()
-            .with_network(network_configuration(&self.get_settings().await));
+            .with_network(self.network_configuration(&settings).await);
         let loaded = self
             .providers
             .load_async(&share.key, &context, None, &CancellationToken::new())
@@ -416,7 +439,7 @@ impl AppState {
             )
         };
         let config = download_configuration(&settings);
-        let client = configured_http_client(&settings)?;
+        let client = self.configured_http_client(&settings).await?;
         for item in plan {
             let file_name = if item.action == SyncPlanAction::Rename {
                 cfb_model::paths::get_safe_path_name(&item.target_name)
@@ -428,9 +451,10 @@ impl AppState {
                 .map_err(backend_error)?;
             let mut file = item.file;
             file.local_name_override.clone_from(&file_name);
+            let client_for_node = client.clone();
             let mut job = match mega_public_node(&file, &mega_nodes) {
                 Some(node) => {
-                    let source = mega_download_source(node, &settings).await?;
+                    let source = mega_download_source(node, &client_for_node).await?;
                     DownloadJob::mega(
                         file.download_history_id
                             .clone()
@@ -554,7 +578,7 @@ impl AppState {
             })?;
             let settings = self.get_settings().await;
             let config = download_configuration(&settings);
-            let client = configured_http_client(&settings)?;
+            let client = self.configured_http_client(&settings).await?;
             let manager = Arc::new(
                 DownloadManager::new(config, None)
                     .with_http_client(client)
@@ -708,9 +732,104 @@ impl AppState {
         Ok(settings)
     }
 
+    async fn network_configuration(&self, settings: &Settings) -> NetworkConfiguration {
+        let rules = self.backend.lock().await.provider_proxy_rules.clone();
+        network_configuration(settings, &rules, self.protector.as_ref())
+    }
+
+    async fn configured_http_client(
+        &self,
+        settings: &Settings,
+    ) -> Result<reqwest::Client, AppError> {
+        let network = self.network_configuration(settings).await;
+        http_client_for_network(&network, None)
+    }
+
+    /// Saved per-provider proxy overrides, sorted by display name like
+    /// `ProviderProxyRulesForm.RefreshList`.
+    pub async fn provider_proxy_rules(&self) -> Vec<ProviderProxyRuleView> {
+        let mut rules = self.backend.lock().await.provider_proxy_rules.clone();
+        rules.sort_by_key(|rule| {
+            cfb_accounts::ProviderRouteCatalog::get_display_name(&rule.route_key)
+                .to_ascii_lowercase()
+        });
+        rules.iter().map(proxy_rule_view).collect()
+    }
+
+    pub fn provider_route_options(&self) -> Vec<ProviderRouteOption> {
+        cfb_accounts::ProviderRouteCatalog::OPTIONS
+            .iter()
+            .map(|(key, name)| ProviderRouteOption {
+                key: (*key).to_owned(),
+                name: (*name).to_owned(),
+            })
+            .collect()
+    }
+
+    /// Validates and persists the whole rule list (`ProviderProxyRuleStore.Save`):
+    /// grouped by route key (OrdinalIgnoreCase, last wins), sorted by route key.
+    /// A `None` password keeps the stored one for that route.
+    pub async fn save_provider_proxy_rules(
+        &self,
+        inputs: Vec<ProviderProxyRuleInput>,
+    ) -> Result<Vec<ProviderProxyRuleView>, AppError> {
+        let existing = self.backend.lock().await.provider_proxy_rules.clone();
+        let mut stored: Vec<StoredProxyRule> = Vec::new();
+        for input in &inputs {
+            let route_key = input.route_key.trim().to_owned();
+            let previous = existing
+                .iter()
+                .find(|rule| rule.route_key.eq_ignore_ascii_case(&route_key));
+            let mut rule = AccountsProxyRule {
+                route_key: route_key.clone(),
+                mode: i32::from(input.mode),
+                proxy_url: input.proxy_url.trim().to_owned(),
+                username: input.username.trim().to_owned(),
+                protected_password: previous
+                    .map_or_else(String::new, |rule| rule.protected_password.clone()),
+                bypass_local: input.bypass_local,
+            };
+            rule.validate()
+                .map_err(|error| AppError::Validation(error.to_string()))?;
+            match &input.password {
+                Some(password) if password.is_empty() => rule.protected_password.clear(),
+                Some(password) => rule
+                    .set_password(password, self.protector.as_ref())
+                    .map_err(backend_error)?,
+                None => {}
+            }
+            let next = accounts_to_stored(&rule);
+            match stored
+                .iter_mut()
+                .find(|existing| existing.route_key.eq_ignore_ascii_case(&next.route_key))
+            {
+                Some(slot) => *slot = next,
+                None => stored.push(next),
+            }
+        }
+        stored.sort_by_key(|rule| rule.route_key.to_ascii_lowercase());
+        write_json(
+            &self.data_directory.join("provider-proxy-rules.json"),
+            &stored,
+        )?;
+        self.backend
+            .lock()
+            .await
+            .provider_proxy_rules
+            .clone_from(&stored);
+        Ok(self.provider_proxy_rules().await)
+    }
+
+    /// The DNS resolvers in this build are created per request, so there is
+    /// no process-wide cache to clear; kept as its own command to mirror the
+    /// C# "Clear cache" button.
+    pub fn clear_dns_cache(&self) -> Result<(), AppError> {
+        Ok(())
+    }
+
     pub async fn run_network_test(&self) -> Result<NetworkTestResult, AppError> {
         let settings = self.get_settings().await;
-        let network = network_configuration(&settings);
+        let network = self.network_configuration(&settings).await;
         network.validate().map_err(backend_error)?;
         let Some(target) = ProviderHealthCheckService::create_safe_target(
             "Network",
@@ -735,13 +854,266 @@ impl AppState {
         Ok(result)
     }
 
+    /// Targets for `ProviderHealthForm`: registry health definitions, one per
+    /// WebDAV account, plus FogLink / FlareSolverr when configured.
+    fn health_target_drafts(
+        &self,
+        settings: &Settings,
+    ) -> Result<Vec<HealthTargetDraft>, AppError> {
+        let definitions = self.providers.get_health_definitions();
+        let profiles = self.accounts.get_all().map_err(backend_error)?;
+        let accounts: Vec<(bool, &str, &str)> = profiles
+            .iter()
+            .map(|profile| {
+                (
+                    profile.provider == CloudAccountProvider::WEB_DAV,
+                    profile.display_name.as_str(),
+                    profile.server_url.as_str(),
+                )
+            })
+            .collect();
+        let fog_link = (!settings.fog_link_address.trim().is_empty())
+            .then_some(settings.fog_link_address.as_str());
+        let flare_url = (!settings.flare_solverr_url.trim().is_empty())
+            .then_some(settings.flare_solverr_url.as_str());
+        Ok(build_provider_health_targets(
+            &definitions,
+            &accounts,
+            fog_link,
+            settings.flare_solverr_enabled,
+            flare_url,
+        ))
+    }
+
+    pub async fn check_provider_health(&self) -> Result<Vec<ProviderHealthResultView>, AppError> {
+        let settings = self.get_settings().await;
+        let network = self.network_configuration(&settings).await;
+        network.validate().map_err(backend_error)?;
+        let targets: Vec<_> = self
+            .health_target_drafts(&settings)?
+            .iter()
+            .filter_map(|draft| {
+                ProviderHealthCheckService::create_safe_target(
+                    draft.route_key.clone(),
+                    draft.display_name.clone(),
+                    draft.endpoint.as_str(),
+                )
+            })
+            .collect();
+        let mut checks = tokio::task::JoinSet::new();
+        for (index, target) in targets.into_iter().enumerate() {
+            let configuration = network.clone();
+            checks.spawn(async move {
+                let result = ProviderHealthCheckService::check(target, &configuration).await;
+                (index, result)
+            });
+        }
+        let mut results: Vec<(usize, ProviderHealthResultView)> = Vec::new();
+        while let Some(joined) = checks.join_next().await {
+            let (index, result) = joined.map_err(backend_error)?;
+            let latency_ms = u64::try_from(result.elapsed.as_millis()).unwrap_or(u64::MAX);
+            let latency_label = if result.elapsed.as_secs() >= 10 {
+                format!("{:.1} s", result.elapsed.as_secs_f64())
+            } else {
+                format!("{latency_ms} ms")
+            };
+            results.push((
+                index,
+                ProviderHealthResultView {
+                    provider: result.target.display_name.clone(),
+                    state: match result.state {
+                        ProviderHealthState::Online => "Online".into(),
+                        ProviderHealthState::Degraded => "Degraded".into(),
+                        ProviderHealthState::Unreachable => "Offline".into(),
+                    },
+                    latency_label,
+                    latency_ms,
+                    status_code: result.status_code,
+                    route: result.route_description.clone(),
+                    detail: result.detail.clone(),
+                },
+            ));
+        }
+        results.sort_by_key(|(index, _)| *index);
+        Ok(results.into_iter().map(|(_, view)| view).collect())
+    }
+
+    /// C# `flareSolverrTest_button_Click`: session for https://example.com/
+    /// through the configured FlareSolverr endpoint. Failures are reported
+    /// in-band; the caller renders `Ready ({n} cookies)` / `Failed: …`.
+    pub async fn test_flare_solverr(
+        &self,
+        url: &str,
+        timeout_seconds: u32,
+    ) -> Result<FlareSolverrTestResult, AppError> {
+        let settings = self.get_settings().await;
+        let network = self.network_configuration(&settings).await;
+        let client = FlareSolverrClient::from_configuration(
+            url,
+            Duration::from_secs(u64::from(timeout_seconds.max(1))),
+            &network,
+        );
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => {
+                return Ok(FlareSolverrTestResult {
+                    ok: false,
+                    message: error.to_string(),
+                    cookie_count: 0,
+                });
+            }
+        };
+        let target = match reqwest::Url::parse("https://example.com/") {
+            Ok(target) => target,
+            Err(error) => {
+                return Ok(FlareSolverrTestResult {
+                    ok: false,
+                    message: error.to_string(),
+                    cookie_count: 0,
+                });
+            }
+        };
+        match client.get_session(&target, &CancellationToken::new()).await {
+            Ok(session) => {
+                let count = u32::try_from(session.cookies.len()).unwrap_or(u32::MAX);
+                Ok(FlareSolverrTestResult {
+                    ok: true,
+                    message: format!("Ready ({count} cookies)"),
+                    cookie_count: count,
+                })
+            }
+            Err(error) => Ok(FlareSolverrTestResult {
+                ok: false,
+                message: error.to_string(),
+                cookie_count: 0,
+            }),
+        }
+    }
+
+    /// C# `TestNetwork_Click` / `AppHttpClientFactory.TestAsync`, built from
+    /// the (possibly unsaved) settings passed by the dialog.
+    pub async fn run_network_diagnostics(
+        &self,
+        settings: Settings,
+    ) -> Result<NetworkDiagnosticsView, AppError> {
+        let network = self.network_configuration(&settings).await;
+        network.validate().map_err(backend_error)?;
+
+        let dns_started = std::time::Instant::now();
+        let (addresses, fallback_used) = resolve_diagnostics_addresses(&network).await?;
+        let dns_elapsed = dns_started.elapsed();
+
+        let timeout = Duration::from_secs(
+            (settings.connect_timeout_seconds as u64)
+                .saturating_add(5)
+                .max(10),
+        );
+        let client = http_client_for_network(&network, Some(timeout))?;
+        let http_started = std::time::Instant::now();
+        let response = client
+            .head("https://example.com/")
+            .send()
+            .await
+            .map_err(backend_error)?;
+        let http_elapsed = http_started.elapsed();
+        let status_code = response.status().as_u16();
+        let http_version = match response.version() {
+            reqwest::Version::HTTP_09 => "0.9",
+            reqwest::Version::HTTP_10 => "1.0",
+            reqwest::Version::HTTP_11 => "1.1",
+            reqwest::Version::HTTP_2 => "2.0",
+            reqwest::Version::HTTP_3 => "3.0",
+            _ => "unknown",
+        }
+        .to_owned();
+        let route_description = match network.proxy_mode {
+            ProxyMode::Direct => "direct".into(),
+            ProxyMode::System => "system proxy".into(),
+            ProxyMode::Custom => network.describe_route().to_lowercase(),
+        };
+        let dns_description = if network.dns_provider == DnsProviderMode::System {
+            "Windows system resolver".into()
+        } else {
+            format!(
+                "{} via {}",
+                settings.dns_provider_label(),
+                match settings.dns_transport {
+                    1 => "DNS-over-HTTPS",
+                    2 => "DNS-over-TLS",
+                    _ => "DNS (UDP)",
+                }
+            )
+        };
+        let diagnostic = NetworkDiagnosticResult {
+            addresses,
+            dns_elapsed,
+            http_elapsed,
+            status_code,
+            http_version,
+            route_description,
+            dns_description,
+            used_system_dns_fallback: fallback_used,
+            tls_protocol: "Unavailable".into(),
+            cipher_suite: None,
+            certificate_subject: String::new(),
+            certificate_issuer: String::new(),
+            certificate_expiry_utc: String::new(),
+            tls_probe_error: "Direct TLS probe is not available in this build.".into(),
+        };
+        let view = NetworkDiagnosticsView {
+            report: diagnostic.to_report(),
+            dns_latency_ms: u32::try_from(diagnostic.dns_elapsed.as_millis()).unwrap_or(u32::MAX),
+            http_latency_ms: u32::try_from(diagnostic.http_elapsed.as_millis()).unwrap_or(u32::MAX),
+            status_code,
+            resolved_addresses: diagnostic
+                .addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        self.backend.lock().await.network_test = NetworkTestResult {
+            ok: true,
+            message: format!(
+                "Ready — DNS {} ms; HTTPS {} in {} ms",
+                view.dns_latency_ms, view.status_code, view.http_latency_ms
+            ),
+            resolved_addresses: view.resolved_addresses.clone(),
+            latency_ms: view.http_latency_ms,
+        };
+        Ok(view)
+    }
+
+    /// Decrypts a backup without applying it, so the dialog can confirm the
+    /// account count first (C# shows it before `SettingsBackupService.Apply`).
+    pub async fn preview_settings_backup(
+        &self,
+        data: &[u8],
+        password: &str,
+    ) -> Result<BackupPreview, AppError> {
+        let codec = ShareCredentialCacheCodec::new(self.protector.clone());
+        let document =
+            SettingsBackupService::decrypt(data, password, &codec).map_err(backend_error)?;
+        Ok(BackupPreview {
+            account_count: document.accounts.len(),
+        })
+    }
+
     pub async fn export_settings_backup(&self, password: &str) -> Result<Vec<u8>, AppError> {
         let settings = self.get_settings().await;
         let mut values = backup_settings(&settings);
         values.public_folders_json =
             serde_json::to_string(&self.backend.lock().await.shares).map_err(backend_error)?;
+        let provider_proxy_rules = self
+            .backend
+            .lock()
+            .await
+            .provider_proxy_rules
+            .iter()
+            .map(stored_to_accounts)
+            .collect();
         let app_settings = AppSettings {
             values,
+            provider_proxy_rules,
             ..AppSettings::default()
         };
         let codec = ShareCredentialCacheCodec::new(self.protector.clone());
@@ -774,6 +1146,20 @@ impl AppState {
         .map_err(backend_error)?;
         let settings = ui_settings(&app_settings.values);
         self.save_settings(settings).await?;
+        let stored_rules: Vec<StoredProxyRule> = app_settings
+            .provider_proxy_rules
+            .iter()
+            .map(accounts_to_stored)
+            .collect();
+        write_json(
+            &self.data_directory.join("provider-proxy-rules.json"),
+            &stored_rules,
+        )?;
+        self.backend
+            .lock()
+            .await
+            .provider_proxy_rules
+            .clone_from(&stored_rules);
         self.backend.lock().await.theme_mode = match document.settings.theme_mode {
             1 => ThemeMode::Light,
             2 => ThemeMode::Dark,
@@ -823,7 +1209,8 @@ impl AppState {
     ) -> Result<String, AppError> {
         let server = FogLinkServer::new(server_address).map_err(backend_error)?;
         let endpoint = server.encode_request_url(source_url);
-        let client = configured_http_client(&self.get_settings().await)?;
+        let settings = self.get_settings().await;
+        let client = self.configured_http_client(&settings).await?;
         client
             .get(endpoint)
             .timeout(Duration::from_secs(45))
@@ -834,6 +1221,419 @@ impl AppState {
             .await
             .map_err(|_| AppError::Backend("FogLink returned an invalid response.".into()))
     }
+
+    /// Import preview (`SyncFilesForm.importMega_button_Click` up to the
+    /// Yes/No confirmation): provider for the active share, whether its
+    /// account must be connected first (C# opens the account manager then),
+    /// and the checked file count/size.
+    pub async fn cloud_import_preview(
+        &self,
+        selected_paths: &[String],
+    ) -> Result<CloudImportPreview, AppError> {
+        let context = self.cloud_import_context(selected_paths).await?;
+        Ok(CloudImportPreview {
+            provider: context.provider.label().into(),
+            provider_name: context.provider.display_name().into(),
+            needs_account: context.needs_account,
+            file_count: context.files.len(),
+            total_bytes: context
+                .files
+                .iter()
+                .map(|file| u64::try_from(file.size.max(0)).unwrap_or_default())
+                .sum(),
+        })
+    }
+
+    /// Confirmed import to the active MEGA or Yandex Disk account, mirroring
+    /// `ImportCheckedToMega` / `AddCheckedFilesToYadiskAsync`.
+    pub async fn import_to_cloud_storage(
+        &self,
+        selected_paths: &[String],
+    ) -> Result<CloudImportResult, AppError> {
+        let context = self.cloud_import_context(selected_paths).await?;
+        if context.needs_account {
+            return Err(AppError::Validation(format!(
+                "Connect the {} account before importing files.",
+                context.provider.display_name()
+            )));
+        }
+        match context.provider {
+            CloudImportProvider::Mega => self.import_checked_to_mega(&context).await,
+            CloudImportProvider::YandexDisk => self.import_checked_to_yandex(&context).await,
+            CloudImportProvider::None => Err(AppError::Validation(
+                "Importing is only available for MEGA and Yandex Disk shares.".into(),
+            )),
+        }
+    }
+
+    async fn cloud_import_context(
+        &self,
+        selected_paths: &[String],
+    ) -> Result<CloudImportContext, AppError> {
+        let (files, provider) = {
+            let state = self.backend.lock().await;
+            let remote = state
+                .remote_folder
+                .as_ref()
+                .ok_or_else(|| AppError::Validation("Connect to a cloud share first.".into()))?;
+            if selected_paths.is_empty() {
+                return Err(AppError::Validation("No files checked!".into()));
+            }
+            let selected: std::collections::HashSet<&str> =
+                selected_paths.iter().map(String::as_str).collect();
+            let files: Vec<CloudFile> = remote
+                .get_flat_files_list()
+                .into_iter()
+                .filter(|file| selected.contains(file.path.as_str()))
+                .collect();
+            if files.is_empty() {
+                return Err(AppError::Validation("No files checked!".into()));
+            }
+            let active_key = state
+                .shares
+                .shares
+                .iter()
+                .find(|share| share.id == state.shares.active_share_id)
+                .map_or_else(String::new, |share| share.key.clone());
+            let provider = if !state.mega_nodes.is_empty() || active_key.contains("mega.nz") {
+                CloudImportProvider::Mega
+            } else if remote.public_key.is_some()
+                || active_key.to_ascii_lowercase().contains("yandex")
+            {
+                CloudImportProvider::YandexDisk
+            } else {
+                CloudImportProvider::None
+            };
+            (files, provider)
+        };
+        let needs_account = match provider {
+            CloudImportProvider::Mega => self
+                .accounts
+                .get_active(CloudAccountProvider::MEGA)
+                .map_err(backend_error)?
+                .is_none(),
+            CloudImportProvider::YandexDisk => self
+                .accounts
+                .get_active(CloudAccountProvider::YANDEX_DISK)
+                .map_err(backend_error)?
+                .is_none(),
+            CloudImportProvider::None => false,
+        };
+        Ok(CloudImportContext {
+            files,
+            provider,
+            needs_account,
+        })
+    }
+
+    async fn import_checked_to_yandex(
+        &self,
+        context: &CloudImportContext,
+    ) -> Result<CloudImportResult, AppError> {
+        let profile = self
+            .accounts
+            .get_active(CloudAccountProvider::YANDEX_DISK)
+            .map_err(backend_error)?
+            .ok_or_else(|| {
+                AppError::Validation("Connect Yandex account before importing files.".into())
+            })?;
+        let settings = self.get_settings().await;
+        let http_client = self.configured_http_client(&settings).await?;
+        let client = yandex_disk::RestClient::with_http_client(
+            http_client,
+            Some(profile.secret.clone()),
+            "https://cloud-api.yandex.net/",
+        )
+        .map_err(backend_error)?;
+        let total_bytes: i64 = context
+            .files
+            .iter()
+            .map(|file| file.size.max(0))
+            .sum::<i64>();
+        if let Ok(disk) = client.get_disk(None).await
+            && disk.total_space > 0
+            && total_bytes > disk.total_space - disk.used_space
+        {
+            // C# spelling kept (`Not enougt free space on Yandex disk`).
+            return Err(AppError::Validation(
+                "Not enougt free space on Yandex disk".into(),
+            ));
+        }
+        let (public_key, root_name) = {
+            let state = self.backend.lock().await;
+            let remote = state
+                .remote_folder
+                .as_ref()
+                .ok_or_else(|| AppError::Validation("Connect to a cloud share first.".into()))?;
+            let public_key = remote
+                .public_key
+                .clone()
+                .filter(|key| !key.trim().is_empty())
+                .or_else(|| {
+                    state
+                        .shares
+                        .shares
+                        .iter()
+                        .find(|share| share.id == state.shares.active_share_id)
+                        .map(|share| share.key.clone())
+                });
+            (public_key, remote.name.clone())
+        };
+        let Some(public_key) = public_key.filter(|key| !key.trim().is_empty()) else {
+            return Err(AppError::Backend(
+                "Yandex Disk is not ready. Connect the account and try again.".into(),
+            ));
+        };
+        let mut attempted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for file in &context.files {
+            let folders = yandex_import_folders(&root_name, &file.path);
+            for folder in &folders {
+                if attempted.insert(folder.clone()) {
+                    // Already-existing folders error here in C# too (guarded
+                    // by its local model); the save below is the real check.
+                    let _ = client.create_resource(folder, None).await;
+                }
+            }
+            let save_path = folders.last().cloned().unwrap_or_default();
+            client
+                .save_to_disk_public_resource(
+                    &public_key,
+                    Some(&file.name),
+                    Some(&file.path),
+                    Some(&save_path),
+                )
+                .await
+                .map_err(|error| {
+                    AppError::Backend(format!("Unable to import files to Yandex Disk: {error}"))
+                })?;
+        }
+        Ok(CloudImportResult {
+            provider: context.provider.label().into(),
+            message: "Finished".into(),
+            imported_count: context.files.len(),
+        })
+    }
+
+    async fn import_checked_to_mega(
+        &self,
+        context: &CloudImportContext,
+    ) -> Result<CloudImportResult, AppError> {
+        let profile = self
+            .accounts
+            .get_active(CloudAccountProvider::MEGA)
+            .map_err(backend_error)?
+            .ok_or_else(|| {
+                AppError::Validation("Connect MEGA account before importing files.".into())
+            })?;
+        let mega_nodes = self.backend.lock().await.mega_nodes.clone();
+        let mut public_nodes: Vec<mega_client::node::PublicNode> = Vec::new();
+        for file in &context.files {
+            let node = mega_public_node(file, &mega_nodes)
+                .and_then(|node| node.mega_node.clone())
+                .ok_or_else(|| {
+                    AppError::Backend(format!("MEGA node metadata is missing for {}.", file.name))
+                })?;
+            public_nodes.push(node);
+        }
+        let email = profile.user_name.clone();
+        let password = profile.secret.clone();
+        let (session_id, master_key) = tokio::task::spawn_blocking(move || {
+            let mut client = mega_client::MegaClient::new(mega_client::ReqwestTransport::default());
+            let token = client.login_with_password(&email, &password)?;
+            Ok::<(String, Vec<u8>), mega_client::MegaError>((
+                token.session_id.clone(),
+                token.master_key.clone(),
+            ))
+        })
+        .await
+        .map_err(backend_error)?
+        .map_err(backend_error)?;
+        let settings = self.get_settings().await;
+        let client = self.configured_http_client(&settings).await?;
+        let root_id = mega_root_node_id(&client, &session_id, &master_key).await?;
+        let payload = mega_import_payload(&public_nodes, &root_id, &master_key)?;
+        mega_api_post(&client, &session_id, &payload).await?;
+        Ok(CloudImportResult {
+            provider: context.provider.label().into(),
+            message: "Finished".into(),
+            imported_count: public_nodes.len(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudImportProvider {
+    Mega,
+    YandexDisk,
+    None,
+}
+
+impl CloudImportProvider {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mega => "Mega",
+            Self::YandexDisk => "YandexDisk",
+            Self::None => "None",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Mega => "MEGA",
+            Self::YandexDisk => "Yandex Disk",
+            Self::None => "",
+        }
+    }
+}
+
+struct CloudImportContext {
+    files: Vec<CloudFile>,
+    provider: CloudImportProvider,
+    needs_account: bool,
+}
+
+/// Cumulative Yandex folders for one file (`root/segment/...`), mirroring
+/// the `AddCheckedFilesToYadiskAsync` folder walk.
+pub fn yandex_import_folders(root_name: &str, file_path: &str) -> Vec<String> {
+    let mut folders = vec![root_name.to_owned()];
+    let segments: Vec<&str> = file_path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    // The last segment is the file itself; folders are its parents.
+    for segment in segments.iter().take(segments.len().saturating_sub(1)) {
+        let next = format!(
+            "{}/{}",
+            folders.last().cloned().unwrap_or_default(),
+            segment
+        );
+        folders.push(next);
+    }
+    folders
+}
+
+/// Builds the MEGA `"p"` import payload (`MegaApiClient.ImportNodes`):
+/// single share-root node uses the `ph` file form, otherwise the folder form
+/// with `p` only when the parent is imported too.
+pub fn mega_import_payload(
+    nodes: &[mega_client::node::PublicNode],
+    root_id: &str,
+    master_key: &[u8],
+) -> Result<serde_json::Value, AppError> {
+    use mega_client::{
+        crypto::{encrypt_attributes, encrypt_key},
+        encoding::encode_base64_url,
+        node::NodeType,
+    };
+    if nodes.is_empty() {
+        return Err(AppError::Validation("No files checked!".into()));
+    }
+    let ids: std::collections::HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let mut entries = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let name = node
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| AppError::Backend("MEGA node has no name to import.".into()))?;
+        let key = node
+            .key
+            .clone()
+            .ok_or_else(|| AppError::Backend("MEGA node key is missing.".into()))?;
+        let attributes = encrypt_attributes(&name, &key).map_err(backend_error)?;
+        let key_to_encrypt = if node.node_type == NodeType::Directory {
+            key.clone()
+        } else {
+            node.full_key.clone().unwrap_or_else(|| key.clone())
+        };
+        let encrypted = encrypt_key(&key_to_encrypt, master_key).map_err(backend_error)?;
+        let single_root_file = nodes.len() == 1 && node.parent_id.is_none();
+        let mut entry = serde_json::Map::new();
+        if single_root_file {
+            entry.insert("ph".into(), serde_json::Value::String(node.id.clone()));
+            entry.insert("t".into(), serde_json::json!(0));
+        } else {
+            entry.insert("h".into(), serde_json::Value::String(node.id.clone()));
+            entry.insert("t".into(), serde_json::json!(node.node_type as u8));
+            if let Some(parent_id) = &node.parent_id
+                && ids.contains(parent_id.as_str())
+            {
+                entry.insert("p".into(), serde_json::Value::String(parent_id.clone()));
+            }
+        }
+        entry.insert(
+            "a".into(),
+            serde_json::Value::String(encode_base64_url(&attributes)),
+        );
+        entry.insert(
+            "k".into(),
+            serde_json::Value::String(encode_base64_url(&encrypted)),
+        );
+        entries.push(serde_json::Value::Object(entry));
+    }
+    Ok(serde_json::json!({
+        "a": "p",
+        "t": root_id,
+        "n": entries,
+    }))
+}
+
+async fn mega_api_post(
+    client: &reqwest::Client,
+    session_id: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    let sequence = MEGA_API_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let response = client
+        .post("https://g.api.mega.co.nz/cs")
+        .query(&[
+            ("id", sequence.to_string()),
+            ("ak", "axhQiYyQ".to_owned()),
+            ("sid", session_id.to_owned()),
+        ])
+        .json(std::slice::from_ref(payload))
+        .send()
+        .await
+        .map_err(|_| AppError::Backend("MEGA API request failed.".into()))?
+        .error_for_status()
+        .map_err(|_| AppError::Backend("MEGA API request failed.".into()))?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|_| AppError::Backend("MEGA returned an invalid response.".into()))?;
+    let first = response
+        .as_array()
+        .and_then(|entries| entries.first())
+        .cloned()
+        .ok_or_else(|| AppError::Backend("MEGA returned an empty response.".into()))?;
+    if let Some(code) = first.as_i64()
+        && code != 0
+    {
+        return Err(AppError::Backend(format!(
+            "MEGA API request failed ({code})."
+        )));
+    }
+    Ok(first)
+}
+
+async fn mega_root_node_id(
+    client: &reqwest::Client,
+    session_id: &str,
+    master_key: &[u8],
+) -> Result<String, AppError> {
+    let first = mega_api_post(
+        client,
+        session_id,
+        &serde_json::json!({"a": "f", "c": 1, "r": 1}),
+    )
+    .await?;
+    let serialized = serde_json::to_string(&first).map_err(backend_error)?;
+    let nodes =
+        mega_client::node::decode_nodes(&serialized, master_key, &[]).map_err(backend_error)?;
+    nodes
+        .iter()
+        .find(|node| node.node_type == mega_client::node::NodeType::Root)
+        .map(|node| node.id.clone())
+        .ok_or_else(|| AppError::Backend("MEGA root node was not found.".into()))
 }
 
 fn spawn_download(
@@ -1056,7 +1856,7 @@ fn mega_public_node<'a>(
 
 async fn mega_download_source(
     node: &MegaPublicNode,
-    settings: &Settings,
+    client: &reqwest::Client,
 ) -> Result<MegaDownloadSource, AppError> {
     let public_node = node
         .mega_node
@@ -1075,7 +1875,6 @@ async fn mega_download_source(
         .clone()
         .ok_or_else(|| AppError::Backend("MEGA file MAC is missing.".into()))?;
 
-    let client = configured_http_client(settings)?;
     let sequence = MEGA_API_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let response = client
         .post("https://g.api.mega.co.nz/cs")
@@ -1115,12 +1914,15 @@ async fn mega_download_source(
     })
 }
 
-fn configured_http_client(settings: &Settings) -> Result<reqwest::Client, AppError> {
-    let network = network_configuration(settings);
+fn http_client_for_network(
+    network: &NetworkConfiguration,
+    timeout: Option<Duration>,
+) -> Result<reqwest::Client, AppError> {
     network.validate().map_err(backend_error)?;
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(u64::from(
-        settings.connect_timeout_seconds,
-    )));
+    let mut builder = reqwest::Client::builder().connect_timeout(network.connect_timeout);
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
     match network.proxy_mode {
         ProxyMode::Direct => builder = builder.no_proxy(),
         ProxyMode::System => {}
@@ -1135,7 +1937,7 @@ fn configured_http_client(settings: &Settings) -> Result<reqwest::Client, AppErr
         }
     }
     if network.dns_provider != DnsProviderMode::System {
-        let resolver = cfb_net::dns::ConfiguredDnsResolver::new(&network, network.connect_timeout)
+        let resolver = cfb_net::dns::ConfiguredDnsResolver::new(network, network.connect_timeout)
             .map_err(backend_error)?;
         builder = builder.dns_resolver(Arc::new(resolver));
     }
@@ -1365,7 +2167,190 @@ fn validate_settings(settings: &Settings) -> Result<(), AppError> {
     Ok(())
 }
 
-fn network_configuration(settings: &Settings) -> NetworkConfiguration {
+/// A health-check target before conversion to the `cfb-net` type (that
+/// crate does not re-export `ProviderHealthTarget` by name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthTargetDraft {
+    pub route_key: String,
+    pub display_name: String,
+    pub endpoint: reqwest::Url,
+}
+
+/// Mirrors `ProviderHealthCheckService.CreateTargets`: built-in definitions,
+/// WebDAV accounts, FogLink, FlareSolverr; query/fragment stripped and
+/// credentialed endpoints dropped via `create_safe_target`; deduped by
+/// display name + endpoint (OrdinalIgnoreCase).
+pub fn build_provider_health_targets(
+    definitions: &[cfb_providers::CloudProviderHealthDefinition],
+    accounts: &[(bool, &str, &str)],
+    fog_link_address: Option<&str>,
+    flare_solverr_enabled: bool,
+    flare_solverr_address: Option<&str>,
+) -> Vec<HealthTargetDraft> {
+    let mut drafts: Vec<HealthTargetDraft> = Vec::new();
+    let push_safe =
+        |route_key: &str, display_name: &str, value: &str, drafts: &mut Vec<HealthTargetDraft>| {
+            if let Some(target) = ProviderHealthCheckService::create_safe_target(
+                route_key.to_owned(),
+                display_name.to_owned(),
+                value,
+            ) {
+                drafts.push(HealthTargetDraft {
+                    route_key: target.route_key.clone(),
+                    display_name: target.display_name.clone(),
+                    endpoint: target.endpoint.clone(),
+                });
+            }
+        };
+    for definition in definitions {
+        push_safe(
+            &definition.route_key.clone(),
+            &definition.display_name.clone(),
+            definition.endpoint.as_str(),
+            &mut drafts,
+        );
+    }
+    for (is_webdav, display_name, server_url) in accounts {
+        if !is_webdav {
+            continue;
+        }
+        let name = if display_name.trim().is_empty() {
+            "WebDAV".to_owned()
+        } else {
+            format!("WebDAV — {}", display_name.trim())
+        };
+        push_safe("WebDav", &name.clone(), server_url, &mut drafts);
+    }
+    if let Some(fog_link) = fog_link_address {
+        push_safe("FogLink", "FogLink", fog_link, &mut drafts);
+    }
+    if flare_solverr_enabled && let Some(address) = flare_solverr_address {
+        push_safe("FlareSolverr", "FlareSolverr", address, &mut drafts);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    drafts.retain(|draft| {
+        let key = format!(
+            "{}\n{}",
+            draft.display_name.to_ascii_lowercase(),
+            draft.endpoint.as_str().to_ascii_lowercase()
+        );
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    drafts
+}
+
+async fn system_lookup_addresses(host: &str) -> Result<Vec<std::net::IpAddr>, AppError> {
+    let mut addresses = tokio::net::lookup_host((host, 0))
+        .await
+        .map_err(backend_error)?
+        .map(|address| address.ip())
+        .collect::<Vec<_>>();
+    addresses.dedup();
+    if addresses.is_empty() {
+        return Err(AppError::Backend(format!(
+            "DNS lookup for {host} returned no addresses."
+        )));
+    }
+    Ok(addresses)
+}
+
+/// DNS step of `AppHttpClientFactory.TestAsync`: configured resolver first,
+/// system fallback when enabled (reported in the diagnostic result).
+async fn resolve_diagnostics_addresses(
+    network: &NetworkConfiguration,
+) -> Result<(Vec<std::net::IpAddr>, bool), AppError> {
+    if network.dns_provider == DnsProviderMode::System {
+        return system_lookup_addresses("example.com")
+            .await
+            .map(|a| (a, false));
+    }
+    let resolved = match network.dns_transport {
+        DnsTransport::Udp => {
+            let endpoint =
+                DnsServerEndpoint::parse(&network.custom_dns_server).map_err(backend_error)?;
+            CustomDnsResolver::new(endpoint, network.connect_timeout)
+                .resolve("example.com", network.prefer_ipv6, None)
+                .await
+        }
+        DnsTransport::Https | DnsTransport::Tls => {
+            SecureDnsResolver::new(network, network.connect_timeout)
+                .map_err(backend_error)?
+                .resolve("example.com", network.prefer_ipv6, None)
+                .await
+        }
+    };
+    match resolved {
+        Ok(addresses) => Ok((addresses, false)),
+        Err(error) if network.fallback_to_system_dns => {
+            match system_lookup_addresses("example.com").await {
+                Ok(addresses) => Ok((addresses, true)),
+                Err(_) => Err(backend_error(error)),
+            }
+        }
+        Err(error) => Err(backend_error(error)),
+    }
+}
+
+fn stored_to_accounts(rule: &StoredProxyRule) -> AccountsProxyRule {
+    AccountsProxyRule {
+        route_key: rule.route_key.clone(),
+        mode: rule.mode,
+        proxy_url: rule.proxy_url.clone(),
+        username: rule.username.clone(),
+        protected_password: rule.protected_password.clone(),
+        bypass_local: rule.bypass_local,
+    }
+}
+
+fn accounts_to_stored(rule: &AccountsProxyRule) -> StoredProxyRule {
+    StoredProxyRule {
+        route_key: rule.route_key.clone(),
+        mode: rule.mode,
+        proxy_url: rule.proxy_url.clone(),
+        username: rule.username.clone(),
+        protected_password: rule.protected_password.clone(),
+        bypass_local: rule.bypass_local,
+    }
+}
+
+fn stored_to_net_rule(
+    rule: &StoredProxyRule,
+    protector: &dyn SecretProtector,
+) -> cfb_net::ProviderProxyRule {
+    let accounts_rule = stored_to_accounts(rule);
+    cfb_net::ProviderProxyRule {
+        route_key: rule.route_key.clone(),
+        mode: ProxyMode::from_i32(rule.mode).unwrap_or_default(),
+        proxy_url: rule.proxy_url.clone(),
+        username: rule.username.clone(),
+        password: accounts_rule.password(protector),
+        protected_password: rule.protected_password.clone(),
+        bypass_local: rule.bypass_local,
+    }
+}
+
+fn proxy_rule_view(rule: &StoredProxyRule) -> ProviderProxyRuleView {
+    ProviderProxyRuleView {
+        route_key: rule.route_key.clone(),
+        route_name: cfb_accounts::ProviderRouteCatalog::get_display_name(&rule.route_key),
+        mode: u8::try_from(rule.mode).unwrap_or(1),
+        proxy_url: rule.proxy_url.clone(),
+        username: rule.username.clone(),
+        has_password: !rule.protected_password.is_empty(),
+        bypass_local: rule.bypass_local,
+    }
+}
+
+fn network_configuration(
+    settings: &Settings,
+    proxy_rules: &[StoredProxyRule],
+    protector: &dyn SecretProtector,
+) -> NetworkConfiguration {
     NetworkConfiguration {
         dns_provider: match settings.dns_provider {
             1 => DnsProviderMode::Cloudflare,
@@ -1392,6 +2377,10 @@ fn network_configuration(settings: &Settings) -> NetworkConfiguration {
         proxy_username: settings.proxy_username.clone(),
         bypass_proxy_for_local: settings.proxy_bypass_local,
         connect_timeout: Duration::from_secs(u64::from(settings.connect_timeout_seconds)),
+        provider_proxy_rules: proxy_rules
+            .iter()
+            .map(|rule| stored_to_net_rule(rule, protector))
+            .collect(),
         ..NetworkConfiguration::default()
     }
 }
@@ -1500,6 +2489,7 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
         flare_solverr_url: settings.flare_solverr_url.clone(),
         flare_solverr_timeout_seconds: settings.flare_solverr_timeout_seconds as i32,
         use_progress_bar: settings.use_progress_bar,
+        fog_link_address: settings.fog_link_address.clone(),
         preferred_debrid_account_id: route_ids::account_id_from_route_id(
             &settings.preferred_debrid_route_id,
         )
@@ -1546,6 +2536,7 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
             route_ids::for_account(settings.preferred_debrid_account_id.trim())
         },
         use_progress_bar: settings.use_progress_bar,
+        fog_link_address: settings.fog_link_address.clone(),
     }
 }
 
@@ -1583,6 +2574,7 @@ impl Default for Settings {
             flare_solverr_timeout_seconds: 60,
             preferred_debrid_route_id: "auto".into(),
             use_progress_bar: true,
+            fog_link_address: String::new(),
         }
     }
 }

@@ -12,11 +12,19 @@ Segoe UI Semibold headings) → CSS variables in `src/styles.css`
 (`:root` = light, `:root[data-theme="dark"]` = dark; `System` follows
 `prefers-color-scheme`, mirroring the `AppsUseLightTheme` registry read).
 
-Fonts use the pt → px conversion at 96 dpi (1 pt = 96/72 px):
-Segoe UI 9 pt = 12 px (body, buttons, inputs, tree rows/headers),
-Segoe UI Semibold 9.5 pt = 13 px (section titles, compare-bar buttons),
-10 pt = 13 px (file-pane titles), 13 pt = 17 px (header title), and the
-version link's Designer Microsoft Sans Serif 8.25 pt Bold = 11 px.
+Fonts use pt → px at 96 dpi **× 1.5 DPI scale** (= pt × 2), matching the
+`docs/screenshots/main-window.png` capture on a 150%-DPI monitor whose
+glyphs measure ~1.5× the plain 96-dpi sizes: Segoe UI 9 pt = 18 px (body,
+buttons, inputs, tree rows/headers), Segoe UI Semibold 9.5 pt = 19 px
+(section titles, compare-bar buttons), 10 pt = 20 px (file-pane titles),
+13 pt = 26 px (header title), and the version link's Designer Microsoft
+Sans Serif 8.25 pt Bold = 17 px. Layout boxes keep their logical (DIP)
+sizes from the C# forms; only the text follows the screenshot scale
+(checkboxes 19 px and tree rows 30 px were bumped so 18 px text does not
+clip; tree date/size columns widened 112/112/90 → 150/150/110 px for the
+same reason — size cells otherwise truncate, and tree date cells now use
+the C# `ColumnNode.ToShortDateString()` short-date form instead of a
+date-time string).
 Two non-palette colours are sampled from the screenshot because native
 WinForms controls draw them, not `AppTheme`: `--frame-border` is the
 `BorderStyle.FixedSingle` OS frame grey (`#646464` dark — section/pane/
@@ -110,11 +118,11 @@ Root grid rows are the ModernUi ones: 68 header / 154 source / 52 filter /
 
 | WinForms | HTML |
 |---|---|
-| Columns Name/Created/Modified/Size, widths 300/112/112/90 (Size right, ModernUi `ConfigureTreeColumns`), Sortable; header height 32 (`AppTheme` load pass), 9 pt regular header text | `.tree-header` grid `1fr 112px 112px 90px`, 32px, 12px regular; header buttons sort siblings |
+| Columns Name/Created/Modified/Size, widths 300/112/112/90 (Size right, ModernUi `ConfigureTreeColumns`), Sortable; header height 32 (`AppTheme` load pass), 9 pt regular header text | `.tree-header` grid `1fr 150px 150px 110px` (date/size widened from 112/112/90 for the 1.5× text, see Fonts), 32px, 18px regular; header buttons sort siblings |
 | `NodeCheckBox1` (`CheckState`, tri-state) on cloud tree only | checkbox per row; setting a folder propagates to descendants and recomputes parents to indeterminate |
 | `NodeStateIcon1`, expander glyphs, folder/file icons | SVG folder/file icons + ▸/▾ expander buttons; double-click toggles folders |
 | `contextMenuStrip1`: Check all / Check none / Expand all / Collapse all | right-click menu on cloud tree |
-| `syncFolderTree_contextMenuStrip`: Refresh folder / Open in exporer (designer spelling kept) | right-click menu on local tree; both re-fetch the snapshot (stub) |
+| `syncFolderTree_contextMenuStrip`: Refresh folder / Open in exporer (designer spelling kept) | right-click menu on local tree; Refresh re-fetches the snapshot, Open in exporer opens the sync folder root via the opener plugin |
 | Filter by name + From/To dates, Flat list | options re-render the tree; folders stay visible when a descendant matches |
 
 Date pickers (`createDateField` in `mainWindow.ts`): ModernUi sets
@@ -152,7 +160,7 @@ ModernUi: 1120×720, header 54px "Sync results" + Settings button; workspace
 | `flatList2_checkBox` → "Flat file list" | checkbox flattens the results tree |
 | "Download route" + `downloadRouteComboBox` | label + select from snapshot routes (default = settings preferred route) |
 | `getJdLinks_button` → "Export JDownloader links" | downloads `jdownloader-links.txt` (cloud path + save path per line) |
-| `importMega_button` → "Import to cloud storage" | button; toast stub (see Gaps) |
+| `importMega_button` → "Import to cloud storage" | button → `cloud_import_preview` (provider/account check; opens Accounts when unconnected, like C#) → Yes/No confirm "{n} new files found. Size: {MB} MB. Download?" → `import_to_cloud_storage` (MEGA import payload / Yandex save-to-disk) |
 | `downloadFiles_button` → "Download selected files" (primary) | `start_transfers` command |
 | "Transfer progress" + `DownloadProgress_label` "No transfer started yet" | section label + status line (file + speed + ETA) |
 | `label1..4` + `progressBar1..4` pairs | first 4 queue jobs as label+bar pairs (file, %, speed, ETA, status) |
@@ -168,7 +176,7 @@ Title "Download manager", heading "Persistent download history", subtitle
 | WinForms | HTML |
 |---|---|
 | Grid: Status(95) Provider(90) Route(125) File(190) Local path(fill) Bytes(105, N0) Updated(145, g) Error(210) | `table.grid`, same columns/order; status rendered as badge |
-| "Refresh" / "Clear completed" / "Open folder" / "Resume / retry" (primary) / "Close" | footer buttons → `list_history`, `clear_completed_history`, toast stub for folder, `retry_history`, close |
+| "Refresh" / "Clear completed" / "Open folder" / "Resume / retry" (primary) / "Close" | footer buttons → `list_history`, `clear_completed_history`, `openFolder(parentDirectory(savePath))` via the Tauri opener plugin (silent with no selection, like `Open_Click`), `retry_history`, close |
 | Row multi-select (FullRowSelect) | checkbox column (web equivalent) |
 
 ## AccountManagerForm + CloudAccountEditorForm → `src/views/accounts.ts`
@@ -195,13 +203,13 @@ Title "Download and network settings" (ModernUi), 1040×820.
 | Card "Download behavior" — Concurrent downloads, Segments per large file (1–8), Existing file (None/Overwrite all/Overwrite older/Ask), Use a dated "New Files" folder, Speed limit (KiB/s) | card with matching fields |
 | Card "File verification" — Verify downloaded file size, Store and verify SHA-256 integrity manifest, Accepted size ratio | card |
 | Card "Recovery policy" — Maximum retries, Base delay (ms), exponential-backoff note | card |
-| Card "Cloudflare access" — Use FlareSolverr when challenged, Server URL, Timeout (seconds), Test connection, status "Direct mode is active" | card; test is a stub refresh of the status line |
+| Card "Cloudflare access" — Use FlareSolverr when challenged, Server URL, Timeout (seconds), Test connection, status "Direct mode is active" | card; URL/timeout/test disabled while unchecked (`UpdateFlareSolverrControls`); Test → `test_flare_solverr` (real `FlareSolverrClient` session for example.com), status "Testing..." → "Ready ({n} cookies)" / "Failed: …" with success/danger colours |
 | Card "DNS resolver" — Resolver (System (Windows)/Cloudflare (1.1.1.1)/Google (8.8.8.8)/Quad9 (9.9.9.9)/AdGuard (94.140.14.14)/Custom), Protocol (DNS (UDP)/DNS-over-HTTPS/DNS-over-TLS), Custom endpoint, Fall back to Windows DNS if unavailable, Prefer IPv6 addresses, TLS note | card; enable/disable + placeholder rules copied from `UpdateNetworkControls` |
-| Card "Proxy" — Mode (Direct (no proxy)/System proxy/Custom proxy), Proxy URL, Username, Password, Connect timeout, Bypass proxy for local addresses, note, "Proxy rules..." | card; fields enabled only in Custom mode; proxy password is local-only (not in the stub model) |
-| Diagnostics bar: "Test DNS and HTTPS with these settings.", Clear cache, Providers, Run test (primary) | bar; Run test → `run_network_test`, Clear cache → status text, Providers → Provider health stub dialog |
+| Card "Proxy" — Mode (Direct (no proxy)/System proxy/Custom proxy), Proxy URL, Username, Password, Connect timeout, Bypass proxy for local addresses, note, "Proxy rules..." | card; fields enabled only in Custom mode; "Proxy rules..." → `ProviderProxyRulesForm` replica (`src/views/proxyRules.ts`): Provider/Mode/Proxy/Auth list, Add rule/Edit/Remove, editor with Provider combo (`ProviderRouteCatalog`), Mode, Proxy URL, Username, Password (blank keeps the stored one; never sent back), BypassLocal; Done → `save_provider_proxy_rules` (validated by `cfb-accounts`, persisted in `provider-proxy-rules.json`, applied via `NetworkConfiguration.provider_proxy_rules`, included in encrypted backups) |
+| Diagnostics bar: "Test DNS and HTTPS with these settings.", Clear cache, Providers, Run test (primary) | bar; Run test → `run_network_diagnostics` with the current controls (like `BuildNetworkConfigurationFromControls`), status "Ready — DNS {x} ms; HTTPS {code} in {y} ms", then the Network diagnostics report dialog; Clear cache → `clear_dns_cache` + "DNS cache cleared"; Providers → settings saved first (like `ProviderHealth_Click`), then the Provider health dialog (`check_provider_health`) |
 | Card "Transfer engine" — Enable segmented downloads, Downloads per host, auto-applied note | Advanced tab card |
 | Card "Post-processing" — Extract completed archives, Run PAR2 repair before extraction, 7-Zip executable, PAR2 executable, Archive password, 7-Zip/PAR2 note | Advanced tab card; archive password local-only |
-| Footer: Export backup / Import backup (left), Done (primary, right) | JSON download/upload of settings; Done → `save_settings` |
+| Footer: Export backup / Import backup (left), Done (primary, right) | Export: controls saved first, then `BackupPasswordForm` (confirm) → `export_settings_backup` → `CloudFolderBrowser-backup-{yyyyMMdd}.cfbackup` download. Import: file pick → `BackupPasswordForm` (open) → `preview_settings_backup` → OK/Cancel merge confirmation with the account count → `import_settings_backup` → theme reapplied + settings dialog reopened with the imported values. Done → `save_settings` |
 
 ## Secondary dialogs (`src/views/smallDialogs.ts` + inline)
 
@@ -210,28 +218,29 @@ Title "Download and network settings" (ModernUi), 1040×820.
 | FogLinkForm — "FogLink server adress" (designer spelling), "URL encryption", "encrypt", "save" | FogLink dialog; server saved = toast (stub) | default `https://foglink.onrender.com/` |
 | EditLinkForm — "Add/Edit link", Name, URL, Save/Cancel | share Add/Edit dialog in main window | grid: labels/same order |
 | PasswordForm — "Link may be protected by password", Password, OK (FF: "Continue")/CANCEL | `openPasswordDialog` (defined; wired to a future backend prompt) | designer OK/CANCEL kept |
-| DownloadsFinishedForm — "Finished", message labels, Close, Open folder | `openDownloadsFinishedDialog` toast-dialog stub | real file opening is a backend task |
+| DownloadsFinishedForm — "Finished", message labels, Close, Open folder | `openDownloadsFinishedDialog`: Close (subtle) / Open folder (primary) via the opener plugin, then closes (C# roles/behaviour) | auto-popup after live transfers still pending (see Gaps) |
 | LoginMegaForm — "MEGA.NZ", Email, Password, Remember password, Sign in, burner-account warning | **No separate dialog** — MEGA sign-in is the Accounts editor (Mega provider with "MEGA email"/"MEGA password" labels) | see Gaps |
 | LoginForm (empty designer stub) | — | no controls in C# either |
-| BackupPasswordForm (settings backup password) | — | backup is plain JSON export in the stub; see Gaps |
+| BackupPasswordForm — "Protect encrypted backup" / "Open encrypted backup", Password (+Confirm), Export/Open, Cancel; ≥8 chars, match check | `openBackupPasswordDialog` in `smallDialogs.ts` with the same titles, notes and inline validation texts ("Password too short: Use at least 8 characters.", "Check password: The passwords do not match.") | — |
 | ErrorForm / ErrorLogForm ("Error Logs", rich text box) | global toast area (`.toast`, error variant) | see Gaps |
-| NetworkDiagnosticsForm — "Network diagnostics", monospace report, Copy/Copied, Close | **Stub**: the Providers/Run-test area of settings shows the result line instead of a report dialog | see Gaps |
-| ProviderHealthForm — "Provider health", Provider/State/Latency/HTTP/Route/Detail, Retest/Close | stub dialog from the settings Providers button | see Gaps |
-| ProviderProxyRulesForm — "Provider proxy rules" + per-provider rows | stub dialog from "Proxy rules..." | see Gaps |
+| NetworkDiagnosticsForm — "Network diagnostics", monospace report, Copy/Copied, Close | `openNetworkDiagnosticsDialog`: `.diagnostics-report` pre (GenericMonospace 9.5 pt ⇒ 19 px), Copy → clipboard + "Copied", Close (primary) | TLS probe fields report "Unavailable" (see Gaps) |
+| ProviderHealthForm — "Provider health", Provider/State/Latency/HTTP/Route/Detail, Retest/Close | dialog in `settings.ts`: checks run on open, `{n} online • {n} degraded • {n} unreachable` status (danger/muted/success like C#), state cells coloured Online=Success/Degraded=Accent/Offline=Danger, latency "{ms} ms" / "{s:.1} s", HTTP "—" when none; Retest primary | — |
+| ProviderProxyRulesForm — "Provider proxy rules" + per-provider rows | `src/views/proxyRules.ts` (see Proxy card row) | — |
 
 ## Data layer
 
 | Layer | Files |
 |---|---|
-| TypeScript interface `Api` | `src/api.ts` — every method maps 1:1 to a `#[tauri::command]` name in `src-tauri/src/commands.rs` (`get_snapshot`, `set_theme_mode`, `save_share`, `compare_folders`, `save_comparison`, `start_transfers`, `control_transfer`, `retry_history`, `save_account`, `activate_account`, `remove_account`, `save_settings`, `run_network_test`, …) |
-| `TauriApi` | `invoke()` from `@tauri-apps/api/core`; folder picker via `@tauri-apps/plugin-dialog` |
-| `MockApi` | same semantics over `rust/app/mock-data.json` (validation messages and queue rules mirror `src-tauri/src/mock.rs`) for browser preview (`npm run dev`) |
-| Rust stubs | `src-tauri/src/{model,mock,commands}.rs` — in-memory `AppState` over the same JSON (`include_str!`), 28 unit tests in `src-tauri/src/tests.rs` |
+| TypeScript interface `Api` | `src/api.ts` — every method maps 1:1 to a `#[tauri::command]` name in `src-tauri/src/commands.rs` (`get_snapshot`, `set_theme_mode`, `save_share`, `compare_folders`, `save_comparison`, `start_transfers`, `control_transfer`, `retry_history`, `save_account`, `activate_account`, `remove_account`, `save_settings`, `run_network_test`, `export_settings_backup`, `import_settings_backup`, `preview_settings_backup`, `list_provider_proxy_rules`, `list_provider_route_options`, `save_provider_proxy_rules`, `check_provider_health`, `test_flare_solverr`, `run_network_diagnostics`, `clear_dns_cache`, `cloud_import_preview`, `import_to_cloud_storage`, …) |
+| `TauriApi` | `invoke()` from `@tauri-apps/api/core`; folder picker via `@tauri-apps/plugin-dialog`; open folder via `@tauri-apps/plugin-opener` (`openPath`, capability `opener:allow-open-path`) |
+| `MockApi` | same semantics over `rust/app/mock-data.json` for browser preview (`npm run dev`), incl. fixture implementations of backup round-trip (mock envelope), proxy rules, health rows (the C# `LoadPreviewRows` values), diagnostics report, FlareSolverr test and cloud import; `openFolder` throws the desktop-only message |
+| Rust backend | `src-tauri/src/{model,backend,commands}.rs` — `AppState` over `cfb-core`/`cfb-net`/`cfb-accounts` crates (shares/settings/proxy-rules JSON in the app-data dir, accounts + history stores, real provider/download wiring), 15 unit tests (`backend.rs` inline + `backend_tests.rs`) |
 
 ## Gaps / not yet replicated
 
-1. **No real backend wiring**: commands return mock data; `cfb-core` providers,
-   downloads and network probes replace `mock.rs` later without UI changes.
+1. **Backend wiring is real but partial**: `backend.rs` calls the service
+   crates (providers, downloads, accounts, network); the TypeScript
+   `MockApi` remains only for plain-browser preview.
 2. **`yadiskSpace_progressBar`** (Yandex quota, Free % text) has no stub data.
 3. **"Log in Yadisk" / "Make Archive"** designer buttons are not part of the
    ModernUi header; account login is covered by the Accounts dialog, archive
@@ -242,23 +251,36 @@ Title "Download and network settings" (ModernUi), 1040×820.
 5. **Open/Save list** use a home-grown `name<TAB>key` text format (JSON
    snapshot also accepted on open); the original `.mfdb`/list format and
    Tauri-side file IO are not implemented — browser download only.
-6. **Open folder / Open in exporer** are toasts; opening Explorer needs a
-   `cfb-core`/plugin command. The designer misspelling "exporer" is kept.
-7. **Import to cloud storage**, **FogLink encrypt**, **FlareSolverr test**,
-   **Provider health**, **Provider proxy rules**, **Network diagnostics
-   report**, **Backup password** and **encrypted backup export/import** are
-   stub dialogs/toasts with the original labels.
-8. **LoginMegaForm** as a standalone form (burner-account warning, Remember
+6. **Open folder** uses the Tauri opener plugin (`openPath` +
+   `opener:allow-open-path` capability); in the browser preview it reports
+   the desktop-only message. The designer misspelling "exporer" is kept.
+7. **Cloud-storage import limits**: the Yandex quota check is skipped when
+   the disk-info call fails (C# blocks on a zero `freeSpace`); the MEGA path
+   has no quota check. MEGA import rebuilds node attributes from the name
+   only (`mega-client`'s `encrypt_attributes` takes no preserved-attribute
+   payload like the C# `Attributes(Name, Attributes)`), and imported nodes
+   land in the account root (checked files only — folder nodes are implied
+   by their checked children, matching the checked-file set). The
+   FogLink-encrypted MEGA import variant (`ImportCheckedEncryptedToMega`,
+   used when `usingFogLink`) is not replicated; the direct account import
+   is always used.
+8. **Network diagnostics TLS probe**: `cfb-net` has no direct TLS probe, so
+   protocol/cipher/certificate fields report "Unavailable" with the note
+   "Direct TLS probe is not available in this build." (the DNS/HTTPS halves
+   are measured for real). Proxy-rule passwords cannot be cleared from the
+   editor (blank keeps the stored one); the backend accepts an explicit
+   empty string to clear.
+9. **LoginMegaForm** as a standalone form (burner-account warning, Remember
    password) is folded into the account editor.
-9. **DownloadsFinishedForm** auto-popup after a real transfer completes is
-   not hooked up (no live transfer events yet; progress events will arrive
-   via Tauri events from `cfb-core`).
-10. **Drag/resize** of the file panes (WinForms `SplitContainer`) is replaced
+10. **DownloadsFinishedForm** auto-popup after a real transfer completes is
+    not hooked up (no live transfer events yet; progress events will arrive
+    via Tauri events from `cfb-core`).
+11. **Drag/resize** of the file panes (WinForms `SplitContainer`) is replaced
     by a fixed 16px gutter; column resizing of TreeViewAdv is not implemented.
-11. **Progress overlay screenshot dimming** (`ProgressLoading_panel.BackgroundImage`
+12. **Progress overlay screenshot dimming** (`ProgressLoading_panel.BackgroundImage`
     snapshot) is approximated with a translucent overlay + spinner during
     busy operations only (startup frame is overlay-free).
-12. Date pickers are `yyyy-MM-dd` text fields with a hidden native calendar
+13. Date pickers are `yyyy-MM-dd` text fields with a hidden native calendar
     (see Date pickers above); the WinForms min/max bounds (2011–2022
     designer artefacts) are not reproduced.
 
@@ -279,10 +301,14 @@ layout/colour errors: the mock dataset is populated (share name, URLs,
 tree contents, "Selected: 2089.9 MB | 7 files", enabled Flat list) where
 the snapshot state is the empty first run (ExampleFolderName, empty
 trees, disabled Delete/Flat list — our Delete still disables itself at
-≤1 share); the share combo's blue focused-text highlight is a native
-WinForms focus artefact a `<select>` does not reproduce; and the
-screenshot's GDI text measures ~1.5× the 96 dpi pt sizes (title glyphs
-≈253px wide vs 162px at 17px) — a `DrawToBitmap` on a 150%-DPI monitor —
-so font sizes follow the specified pt→px@96 conversion (9 pt = 12px,
-13 pt = 17px) and browser text metrics shift the filter-bar right
-cluster (From/To labels, Selected) a few dozen px vs the GDI render.
+≤1 share); and the share combo's blue focused-text highlight is a native
+WinForms focus artefact a `<select>` does not reproduce.
+
+Font-scale follow-up (same pass): font sizes now follow the screenshot's
+150%-DPI metrics (pt × 96/72 × 1.5 = pt × 2 — 9 pt = 18 px, 13 pt =
+26 px) instead of the plain 96-dpi conversion above, per the later GUI
+request that the WinForms text is larger than ours. Layout boxes keep
+their logical sizes, so long labels (header buttons, compare-bar
+buttons at their fixed DIP widths) sit tighter than in the 96-dpi pass
+and browser text metrics still shift the filter-bar right cluster
+(From/To labels, Selected) a few dozen px vs the GDI render.

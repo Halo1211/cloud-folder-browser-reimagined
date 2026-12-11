@@ -153,6 +153,79 @@ export interface Settings {
   flareSolverrTimeoutSeconds: number;
   preferredDebridRouteId: string;
   useProgressBar: boolean;
+  /** Saved FogLink server address; "" = unset (App.config default). */
+  fogLinkAddress: string;
+}
+
+/** One saved per-provider proxy override (`ProviderProxyRulesForm` list row). */
+export interface ProviderProxyRuleView {
+  routeKey: string;
+  routeName: string;
+  /** 0 = Direct, 1 = System, 2 = Custom. */
+  mode: number;
+  proxyUrl: string;
+  username: string;
+  hasPassword: boolean;
+  bypassLocal: boolean;
+}
+
+/** Editor input; `password: null` keeps the stored password. */
+export interface ProviderProxyRuleInput {
+  routeKey: string;
+  mode: number;
+  proxyUrl: string;
+  username: string;
+  password: string | null;
+  bypassLocal: boolean;
+}
+
+export interface ProviderRouteOption {
+  key: string;
+  name: string;
+}
+
+export interface BackupPreview {
+  accountCount: number;
+}
+
+export interface FlareSolverrTestResult {
+  ok: boolean;
+  message: string;
+  cookieCount: number;
+}
+
+export interface ProviderHealthResultView {
+  provider: string;
+  /** "Online" | "Degraded" | "Offline" (C# cell texts). */
+  state: string;
+  latencyLabel: string;
+  latencyMs: number;
+  statusCode: number | null;
+  route: string;
+  detail: string;
+}
+
+export interface NetworkDiagnosticsView {
+  report: string;
+  dnsLatencyMs: number;
+  httpLatencyMs: number;
+  statusCode: number;
+  resolvedAddresses: string[];
+}
+
+export interface CloudImportPreview {
+  /** "Mega" | "YandexDisk" | "None". */
+  provider: string;
+  providerName: string;
+  needsAccount: boolean;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface CloudImportResult {
+  provider: string;
+  message: string;
+  importedCount: number;
 }
 
 export interface NetworkTestResult {

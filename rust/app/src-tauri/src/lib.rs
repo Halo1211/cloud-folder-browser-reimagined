@@ -26,6 +26,7 @@ pub fn run() {
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(state))
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -54,6 +55,16 @@ pub fn run() {
             commands::run_network_test,
             commands::export_settings_backup,
             commands::import_settings_backup,
+            commands::preview_settings_backup,
+            commands::list_provider_proxy_rules,
+            commands::list_provider_route_options,
+            commands::save_provider_proxy_rules,
+            commands::check_provider_health,
+            commands::test_flare_solverr,
+            commands::run_network_diagnostics,
+            commands::clear_dns_cache,
+            commands::cloud_import_preview,
+            commands::import_to_cloud_storage,
             commands::export_jdownloader,
             commands::export_foglink,
         ])

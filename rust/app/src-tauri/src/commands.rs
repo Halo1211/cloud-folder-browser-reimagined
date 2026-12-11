@@ -8,8 +8,11 @@ use crate::{
     backend::AppState,
     error::AppError,
     model::{
-        Account, ComparisonRow, HistoryEntry, NetworkTestResult, RouteOption, Settings, Share,
-        Snapshot, ThemeMode, TransferAction, TransferJob,
+        Account, BackupPreview, CloudImportPreview, CloudImportResult, ComparisonRow,
+        FlareSolverrTestResult, HistoryEntry, NetworkDiagnosticsView, NetworkTestResult,
+        ProviderHealthResultView, ProviderProxyRuleInput, ProviderProxyRuleView,
+        ProviderRouteOption, RouteOption, Settings, Share, Snapshot, ThemeMode, TransferAction,
+        TransferJob,
     },
 };
 
@@ -197,6 +200,82 @@ pub async fn import_settings_backup(
     password: String,
 ) -> Result<Snapshot, AppError> {
     state.import_settings_backup(&data, &password).await
+}
+
+#[tauri::command]
+pub async fn preview_settings_backup(
+    state: State<'_, Arc<AppState>>,
+    data: Vec<u8>,
+    password: String,
+) -> Result<BackupPreview, AppError> {
+    state.preview_settings_backup(&data, &password).await
+}
+
+#[tauri::command]
+pub async fn list_provider_proxy_rules(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ProviderProxyRuleView>, AppError> {
+    Ok(state.provider_proxy_rules().await)
+}
+
+#[tauri::command]
+pub async fn list_provider_route_options(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ProviderRouteOption>, AppError> {
+    Ok(state.provider_route_options())
+}
+
+#[tauri::command]
+pub async fn save_provider_proxy_rules(
+    state: State<'_, Arc<AppState>>,
+    rules: Vec<ProviderProxyRuleInput>,
+) -> Result<Vec<ProviderProxyRuleView>, AppError> {
+    state.save_provider_proxy_rules(rules).await
+}
+
+#[tauri::command]
+pub async fn check_provider_health(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ProviderHealthResultView>, AppError> {
+    state.check_provider_health().await
+}
+
+#[tauri::command]
+pub async fn test_flare_solverr(
+    state: State<'_, Arc<AppState>>,
+    url: String,
+    timeout_seconds: u32,
+) -> Result<FlareSolverrTestResult, AppError> {
+    state.test_flare_solverr(&url, timeout_seconds).await
+}
+
+#[tauri::command]
+pub async fn run_network_diagnostics(
+    state: State<'_, Arc<AppState>>,
+    settings: Settings,
+) -> Result<NetworkDiagnosticsView, AppError> {
+    state.run_network_diagnostics(settings).await
+}
+
+#[tauri::command]
+pub fn clear_dns_cache(state: State<'_, Arc<AppState>>) -> Result<(), AppError> {
+    state.clear_dns_cache()
+}
+
+#[tauri::command]
+pub async fn cloud_import_preview(
+    state: State<'_, Arc<AppState>>,
+    selected_paths: Vec<String>,
+) -> Result<CloudImportPreview, AppError> {
+    state.cloud_import_preview(&selected_paths).await
+}
+
+#[tauri::command]
+pub async fn import_to_cloud_storage(
+    state: State<'_, Arc<AppState>>,
+    selected_paths: Vec<String>,
+) -> Result<CloudImportResult, AppError> {
+    state.import_to_cloud_storage(&selected_paths).await
 }
 
 #[tauri::command]

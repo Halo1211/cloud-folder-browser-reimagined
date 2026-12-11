@@ -11,6 +11,7 @@ import { errorMessage, type Shell } from "../context";
 import { button, el, labeledCheckbox, openDialog } from "../dom";
 import { formatCount, formatEta, formatSize, formatSpeed, progressPercent } from "../format";
 import type { ComparisonRow, FileNode, TransferJob } from "../types";
+import { openAccountsDialog } from "./accounts";
 import { openSettingsDialog } from "./settings";
 
 function transferTree(rows: ComparisonRow[]): FileNode[] {
@@ -153,7 +154,49 @@ export function openSyncResultsDialog(shell: Shell): void {
             .catch((error: unknown) => shell.toast(errorMessage(error), true));
         }),
         button("Import to cloud storage", "subtle", () => {
-          shell.toast("Import to cloud storage is not available in the shell stub yet.");
+          // importMega_button_Click: checked files are imported into the
+          // signed-in account of the share's provider; without one the
+          // account manager opens instead. Confirmed with the C#
+          // "{n} new files found. Size: {MB} MB. Download?" prompt.
+          void (async () => {
+            const paths = tree.checkedFilePaths();
+            if (paths.length === 0) {
+              shell.toast("No files checked!");
+              return;
+            }
+            let preview;
+            try {
+              preview = await shell.api.cloudImportPreview(paths);
+            } catch (cause) {
+              shell.toast(errorMessage(cause), true);
+              return;
+            }
+            if (preview.provider === "None" || preview.needsAccount) {
+              openAccountsDialog(shell);
+              return;
+            }
+            const mb = Math.round(preview.totalBytes / 10_000) / 100;
+            openDialog("Import to cloud storage", (confirmBody, confirmClose) => {
+              confirmBody.append(
+                el("p", {}, [
+                  `${preview.fileCount} new files found. Size: ${mb} MB. Download?`,
+                ]),
+                el("div", { class: "dialog-footer" }, [
+                  el("span", { class: "spacer" }),
+                  button("No", "subtle", confirmClose),
+                  button("Yes", "primary", () => {
+                    confirmClose();
+                    void shell.api
+                      .importToCloudStorage(paths)
+                      .then((result) => shell.toast(result.message || "Finished"))
+                      .catch((cause: unknown) =>
+                        shell.toast(errorMessage(cause), true),
+                      );
+                  }),
+                ]),
+              );
+            }, { className: "small-dialog" });
+          })();
         }),
         button("Download selected files", "primary", () => {
           void (async () => {

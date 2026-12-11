@@ -14,6 +14,11 @@ import {
 } from "../dom";
 import type { Settings } from "../types";
 import { openAccountsDialog } from "./accounts";
+import { openProviderProxyRulesDialog } from "./proxyRules";
+import {
+  openBackupPasswordDialog,
+  openNetworkDiagnosticsDialog,
+} from "./smallDialogs";
 
 const OVERWRITE_LABELS = ["None", "Overwrite all", "Overwrite older", "Ask"];
 const DNS_PROVIDER_LABELS = [
@@ -135,6 +140,41 @@ export function openSettingsDialog(shell: Shell): void {
     });
     const flareTimeout = numberInput(current.flareSolverrTimeoutSeconds, { min: 5, max: 600 });
     const flareStatus = el("div", { class: "muted" }, ["Direct mode is active"]);
+    const flareTestButton = button("Test connection", "subtle", () => {
+      // flareSolverrTest_button_Click: "Testing..." → "Ready (N cookies)"
+      // or "Failed: {message}".
+      flareTestButton.disabled = true;
+      flareStatus.className = "muted";
+      flareStatus.textContent = "Testing...";
+      void shell.api
+        .testFlareSolverr(flareUrl.value.trim(), num(flareTimeout))
+        .then((result) => {
+          if (result.ok) {
+            flareStatus.className = "success-text";
+            flareStatus.textContent = result.message;
+          } else {
+            flareStatus.className = "danger-text";
+            flareStatus.textContent = `Failed: ${result.message}`;
+          }
+        })
+        .catch((cause: unknown) => {
+          flareStatus.className = "danger-text";
+          flareStatus.textContent = `Failed: ${errorMessage(cause)}`;
+        })
+        .finally(() => updateFlareControls());
+    });
+    // UpdateFlareSolverrControls: URL/timeout/test only when enabled.
+    function updateFlareControls(): void {
+      const enabled = flareEnabled.querySelector("input")?.checked ?? false;
+      flareUrl.disabled = !enabled;
+      flareTimeout.disabled = !enabled;
+      flareTestButton.disabled = !enabled;
+      if (!enabled) {
+        flareStatus.className = "muted";
+        flareStatus.textContent = "Direct mode is active";
+      }
+    }
+    flareEnabled.addEventListener("change", updateFlareControls);
     const flareCard = card(
       "Cloudflare access",
       "Optional FlareSolverr browser session",
@@ -142,19 +182,11 @@ export function openSettingsDialog(shell: Shell): void {
         flareEnabled,
         field("Server URL", flareUrl),
         field("Timeout (seconds)", flareTimeout),
-        button("Test connection", "subtle", () => {
-          flareStatus.textContent = flareEnabled.querySelector("input")?.checked
-            ? `Testing ${flareUrl.value}…`
-            : "Direct mode is active";
-          window.setTimeout(() => {
-            flareStatus.textContent = flareEnabled.querySelector("input")?.checked
-              ? "FlareSolverr reachable (stub)"
-              : "Direct mode is active";
-          }, 250);
-        }),
+        flareTestButton,
         flareStatus,
       ]),
     );
+    updateFlareControls();
 
     // ---- DNS and proxy tab controls ----
     const dnsProviderSelect = selectInput(
@@ -220,62 +252,155 @@ export function openSettingsDialog(shell: Shell): void {
         field("Connect timeout", connectTimeoutInput),
         proxyBypass,
         note("Passwords are encrypted for this Windows user."),
-        button("Proxy rules...", "subtle", () => {
-          openDialog("Provider proxy rules", (ruleBody, ruleClose) => {
-            ruleBody.append(
-              el("p", { class: "subtitle" }, [
-                "A provider rule overrides the global proxy. Providers without a rule keep the global setting.",
-              ]),
-              el("p", { class: "muted" }, [
-                "Per-provider proxy rules are not stored by the shell stub yet; the global proxy above applies to every provider.",
-              ]),
-              el("div", { class: "dialog-footer" }, [
-                el("span", { class: "spacer" }),
-                button("Save", "primary", ruleClose),
-                button("Cancel", "subtle", ruleClose),
-              ]),
-            );
-          }, { className: "small-dialog" });
-        }),
+        button("Proxy rules...", "subtle", () =>
+          openProviderProxyRulesDialog(shell),
+        ),
       ]),
     );
 
     const networkStatus = el("span", { class: "network-status" }, [
       "Test DNS and HTTPS with these settings.",
     ]);
+    const setNetworkStatus = (text: string, tone: "muted" | "success-text" | "danger-text"): void => {
+      networkStatus.className = `network-status ${tone}`;
+      networkStatus.textContent = text;
+    };
+
+    const openProviderHealth = (): void => {
+      // ProviderHealth_Click persists the controls first, then runs checks.
+      openDialog("Provider health", (healthBody, healthClose) => {
+        const status = el("div", { class: "muted selection-info" }, [
+          "Checking providers…",
+        ]);
+        const gridWrap = el("div", { class: "grid-wrap" });
+        const retest = button("Retest", "primary", () => runChecks());
+        const runChecks = (): void => {
+          retest.disabled = true;
+          status.className = "muted selection-info";
+          status.textContent = "Checking providers…";
+          gridWrap.replaceChildren();
+          void shell.api
+            .checkProviderHealth()
+            .then((results) => {
+              const table = el("table", { class: "grid" });
+              const head = el("thead");
+              head.append(
+                el("tr", {}, [
+                  el("th", { style: "width:180px" }, ["Provider"]),
+                  el("th", { style: "width:110px" }, ["State"]),
+                  el("th", { style: "width:100px" }, ["Latency"]),
+                  el("th", { style: "width:64px" }, ["HTTP"]),
+                  el("th", { style: "width:190px" }, ["Route"]),
+                  el("th", {}, ["Detail"]),
+                ]),
+              );
+              const tbody = el("tbody");
+              let online = 0;
+              let degraded = 0;
+              let unreachable = 0;
+              for (const result of results) {
+                if (result.state === "Online") online += 1;
+                else if (result.state === "Degraded") degraded += 1;
+                else unreachable += 1;
+                const stateClass =
+                  result.state === "Online"
+                    ? "success-text"
+                    : result.state === "Degraded"
+                      ? "accent-text"
+                      : "danger-text";
+                tbody.append(
+                  el("tr", {}, [
+                    el("td", {}, [result.provider]),
+                    el("td", { class: stateClass }, [result.state]),
+                    el("td", {}, [result.latencyLabel]),
+                    el("td", {}, [
+                      result.statusCode === null ? "—" : String(result.statusCode),
+                    ]),
+                    el("td", {}, [result.route]),
+                    el("td", { title: result.detail }, [result.detail]),
+                  ]),
+                );
+              }
+              table.append(head, tbody);
+              gridWrap.replaceChildren(table);
+              status.className =
+                unreachable > 0
+                  ? "danger-text selection-info"
+                  : degraded > 0
+                    ? "muted selection-info"
+                    : "success-text selection-info";
+              status.textContent = `${online} online • ${degraded} degraded • ${unreachable} unreachable`;
+            })
+            .catch((cause: unknown) => {
+              status.className = "danger-text selection-info";
+              status.textContent = `Failed: ${errorMessage(cause)}`;
+            })
+            .finally(() => {
+              retest.disabled = false;
+            });
+        };
+        healthBody.append(
+          el("p", { class: "subtitle" }, [
+            "Checks endpoint reachability through each provider DNS/proxy route. Credentials are not sent.",
+          ]),
+          gridWrap,
+          el("div", { class: "dialog-footer" }, [
+            status,
+            el("span", { class: "spacer" }),
+            retest,
+            button("Close", "subtle", healthClose),
+          ]),
+        );
+        runChecks();
+      }, { wide: true, className: "provider-health-dialog" });
+    };
+
+    const runTestButton = button("Run test", "primary", () => {
+      // TestNetwork_Click: build from the controls, then show the report.
+      runTestButton.disabled = true;
+      setNetworkStatus("Resolving example.com and testing HTTPS...", "muted");
+      void shell.api
+        .runNetworkDiagnostics(collect())
+        .then((result) => {
+          setNetworkStatus(
+            `Ready — DNS ${result.dnsLatencyMs} ms; HTTPS ${result.statusCode} in ${result.httpLatencyMs} ms`,
+            "success-text",
+          );
+          openNetworkDiagnosticsDialog(result.report);
+        })
+        .catch((cause: unknown) => {
+          setNetworkStatus(`Failed: ${errorMessage(cause)}`, "danger-text");
+        })
+        .finally(() => {
+          runTestButton.disabled = false;
+        });
+    });
+
     const diagnosticsBar = el("div", { class: "diagnostics-bar" }, [
       networkStatus,
       button("Clear cache", "subtle", () => {
-        networkStatus.textContent = "DNS cache cleared";
-      }),
-      button("Providers", "subtle", () => {
-        openDialog("Provider health", (healthBody, healthClose) => {
-          healthBody.append(
-            el("p", { class: "subtitle" }, [
-              "Checks endpoint reachability through each provider DNS/proxy route. Credentials are not sent.",
-            ]),
-            el("div", { class: "muted" }, ["Health checks are not run by the shell stub yet."]),
-            el("div", { class: "dialog-footer" }, [
-              el("span", { class: "spacer" }),
-              button("Retest", "subtle", () => shell.toast("Health check is a stub.")),
-              button("Close", "primary", healthClose),
-            ]),
-          );
-        }, { wide: true });
-      }),
-      button("Run test", "primary", () => {
-        networkStatus.textContent = "Resolving example.com and testing HTTPS...";
         void shell.api
-          .runNetworkTest()
-          .then((result) => {
-            networkStatus.textContent = result.ok
-              ? `${result.message} — ${result.latencyMs} ms (${result.resolvedAddresses.join(", ")})`
-              : `Failed: ${result.message}`;
-          })
-          .catch((error: unknown) => {
-            networkStatus.textContent = `Failed: ${errorMessage(error)}`;
+          .clearDnsCache()
+          .then(() => setNetworkStatus("DNS cache cleared", "success-text"))
+          .catch((cause: unknown) => {
+            setNetworkStatus(`Failed: ${errorMessage(cause)}`, "danger-text");
           });
       }),
+      button("Providers", "subtle", () => {
+        void (async () => {
+          try {
+            const saved = await shell.api.saveSettings(collect());
+            shell.setSnapshot({ ...shell.snapshot, settings: saved });
+            openProviderHealth();
+          } catch (cause) {
+            shell.toast(
+              `Invalid network settings: ${errorMessage(cause).replace(/^invalid input: /, "")}`,
+              true,
+            );
+          }
+        })();
+      }),
+      runTestButton,
     ]);
 
     const updateNetworkControls = (): void => {
@@ -425,25 +550,56 @@ export function openSettingsDialog(shell: Shell): void {
       flareSolverrTimeoutSeconds: num(flareTimeout),
       preferredDebridRouteId: routeSelect.value,
       useProgressBar: current.useProgressBar,
+      fogLinkAddress: current.fogLinkAddress ?? "",
     });
 
     const importInput = el("input", { type: "file", hidden: "hidden" }) as HTMLInputElement;
-    importInput.accept = ".json";
+    importInput.accept = ".cfbackup";
     importInput.addEventListener("change", () => {
       const file = importInput.files?.[0];
       importInput.value = "";
       if (!file) return;
       void (async () => {
-        try {
-          const text = await file.text();
-          const parsed = JSON.parse(text) as Settings;
-          const saved = await shell.api.saveSettings({ ...current, ...parsed });
-          shell.setSnapshot({ ...shell.snapshot, settings: saved });
-          shell.toast("Settings backup imported.");
-          close();
-        } catch (error) {
-          shell.toast(errorMessage(error), true);
-        }
+        const data = Array.from(new Uint8Array(await file.arrayBuffer()));
+        // ImportBackup_Click: pick file, ask password, confirm merge count,
+        // apply, then reload the controls from the imported settings.
+        openBackupPasswordDialog(shell, false, (password) => {
+          void (async () => {
+            try {
+              const preview = await shell.api.previewSettingsBackup(data, password);
+              openDialog("Import encrypted backup", (confirmBody, confirmClose) => {
+                confirmBody.append(
+                  el("p", {}, [
+                    `Import settings and merge ${preview.accountCount} account(s)? Existing accounts with matching IDs will be updated.`,
+                  ]),
+                  el("div", { class: "dialog-footer" }, [
+                    el("span", { class: "spacer" }),
+                    button("Cancel", "subtle", confirmClose),
+                    button("OK", "primary", () => {
+                      confirmClose();
+                      void (async () => {
+                        try {
+                          const next = await shell.api.importSettingsBackup(data, password);
+                          shell.setSnapshot(next);
+                          shell.applyTheme(next.themeMode);
+                          shell.toast(
+                            "Backup imported. Settings and account list are now active.",
+                          );
+                          close();
+                          openSettingsDialog(shell);
+                        } catch (cause) {
+                          shell.toast(errorMessage(cause), true);
+                        }
+                      })();
+                    }),
+                  ]),
+                );
+              }, { className: "small-dialog" });
+            } catch (cause) {
+              shell.toast(errorMessage(cause), true);
+            }
+          })();
+        });
       })();
     });
 
@@ -453,15 +609,36 @@ export function openSettingsDialog(shell: Shell): void {
         tabsRoot,
         el("div", { class: "settings-footer" }, [
           button("Export backup", "subtle", () => {
-            const blob = new Blob([JSON.stringify(collect(), null, 2)], {
-              type: "application/json",
-            });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = "cloud-folder-browser-settings.json";
-            link.click();
-            URL.revokeObjectURL(url);
+            void (async () => {
+              try {
+                // ExportBackup_Click persists the controls before capturing.
+                const saved = await shell.api.saveSettings(collect());
+                shell.setSnapshot({ ...shell.snapshot, settings: saved });
+              } catch (cause) {
+                shell.toast(errorMessage(cause), true);
+                return;
+              }
+              openBackupPasswordDialog(shell, true, (password) => {
+                void (async () => {
+                  try {
+                    const bytes = await shell.api.exportSettingsBackup(password);
+                    const blob = new Blob([new Uint8Array(bytes)], {
+                      type: "application/octet-stream",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement("a");
+                    link.href = url;
+                    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+                    link.download = `CloudFolderBrowser-backup-${stamp}.cfbackup`;
+                    link.click();
+                    URL.revokeObjectURL(url);
+                    shell.toast("Encrypted backup exported successfully.");
+                  } catch (cause) {
+                    shell.toast(errorMessage(cause), true);
+                  }
+                })();
+              });
+            })();
           }),
           button("Import backup", "subtle", () => importInput.click()),
           el("span", { class: "spacer" }),
