@@ -275,8 +275,98 @@ input[type="checkbox"] {
 .main-window {
   height: 100%;
   display: grid;
-  grid-template-rows: 68px 154px 52px minmax(0, 1fr) 78px;
+  grid-template-rows: 32px 68px 154px 52px minmax(0, 1fr) 78px;
   background: var(--window);
+}
+
+.window-titlebar {
+  height: 40px;
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, var(--accent) 12%), var(--surface));
+  color: var(--text);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
+  user-select: none;
+}
+.window-titlebar::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: .55;
+  pointer-events: none;
+}
+.window-titlebar-drag {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  padding: 0 14px;
+}
+.window-titlebar-icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 55%, transparent));
+}
+.window-titlebar-title {
+  overflow: hidden;
+  color: var(--text);
+  font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
+  font-size: 14px;
+  letter-spacing: .3px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.window-titlebar-controls {
+  display: flex;
+  flex: none;
+}
+.window-control {
+  width: 48px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted, var(--text));
+  cursor: default;
+  transition: background-color .15s ease, color .15s ease;
+}
+.window-control:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+.window-control:active {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.window-control svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+.window-control-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+.window-control-close:active {
+  background: #f1707a;
+}
+.window-control:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .app-header {

@@ -18,7 +18,9 @@
         "height": 900,
         "minWidth": 1060,
         "minHeight": 700,
+        "decorations": false,
         "resizable": true,
+        "shadow": true,
         "center": true,
         "theme": null,
         "backgroundColor": "#f6f5f1"

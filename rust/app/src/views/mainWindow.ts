@@ -16,6 +16,7 @@ import { openFogLinkDialog } from "./smallDialogs";
 import { openSettingsDialog } from "./settings";
 import { openSyncPreviewDialog } from "./syncPreview";
 import { openSyncResultsDialog } from "./syncResults";
+import { renderWindowTitlebar } from "./windowTitlebar";
 
 function activeShare(snapshot: Shell["snapshot"]): Share | undefined {
   return snapshot.shares.find((share) => share.id === snapshot.activeShareId);
@@ -105,6 +106,7 @@ function changedOnlyTree(
 export function renderMainWindow(shell: Shell): HTMLElement {
   const snapshot = shell.snapshot;
   const root = el("div", { class: "main-window" });
+  root.append(renderWindowTitlebar());
 
   // ---- Header (BuildHeader): title, version, actions, theme combo ----
   const header = el("div", { class: "app-header" });
