@@ -33,3 +33,7 @@ rust/
 
 ## Fase 4 — Rilis
 - [ ] Paritas fitur sesuai README, uji manual, bundel installer Windows, SHA256SUMS
+
+## Additional requirements (from the user, 2026-12-11)
+- **GUI as close to the original as possible**: replicate the WinForms layout, controls, menus, colours/theme (`Theming/`, `MainForm.ModernUi.cs`), icons (`Assets/`, `Branding/`) and the workflow from `docs/screenshots/`. Compare against the screenshots.
+- **Final bug-fix pass**: after all phases, run a bug-detection pass (agent picked by the lead), then the lead (Claude) judges each finding and fixes it.
