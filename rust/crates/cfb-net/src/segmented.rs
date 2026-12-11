@@ -272,8 +272,9 @@ impl AdaptiveSegmentedDownloader {
                         if let Some(index) = segments
                             .iter()
                             .position(|item| item.from == segment.from && item.to == segment.to)
+                            && let Some(hash_slot) = layout.sha256.get_mut(index)
                         {
-                            layout.sha256[index] = Some(hash);
+                            *hash_slot = Some(hash);
                         }
                         write_layout(&manifest_path, &layout).await?;
                     }
@@ -715,10 +716,9 @@ async fn prepare_layout(
     if let Some(previous) = read_layout(manifest_path).await
         && previous.same_ranges(&expected)
     {
-        return Ok(SegmentLayout {
-            sha256: previous.sha256,
-            ..expected
-        });
+        let mut sha256 = previous.sha256;
+        sha256.resize(expected.ranges.len(), None);
+        return Ok(SegmentLayout { sha256, ..expected });
     }
     remove_segment_artifacts(output).await?;
     Ok(expected)
@@ -1058,6 +1058,33 @@ mod tests {
 
         assert!(prepare_layout(&output, &manifest, new_layout).await.is_ok());
         assert!(fs::metadata(&old_segments[1].path).await.is_err());
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn resume_layout_normalizes_truncated_hash_manifest_to_segment_count() {
+        let root = test_directory("truncated-byte-map");
+        assert!(fs::create_dir_all(&root).await.is_ok());
+        let output = root.join("file.part");
+        let manifest = append_path(&output, ".segments.json");
+        let segments = make_segments(&output, 64, 2, "same-representation");
+        let expected = SegmentLayout::for_segments("repr", 64, &segments);
+        let corrupted = SegmentLayout {
+            sha256: vec![Some("hash-from-old-manifest".to_owned())],
+            ..expected.clone()
+        };
+        assert!(write_layout(&manifest, &corrupted).await.is_ok());
+
+        let prepared = prepare_layout(&output, &manifest, expected).await;
+
+        assert!(prepared.is_ok());
+        let prepared = prepared.unwrap_or_else(|_| SegmentLayout::for_segments("repr", 64, &[]));
+        assert_eq!(prepared.sha256.len(), segments.len());
+        assert_eq!(
+            prepared.sha256.first().and_then(Option::as_deref),
+            Some("hash-from-old-manifest")
+        );
+        assert_eq!(prepared.sha256.get(1), Some(&None));
         let _ = fs::remove_dir_all(root).await;
     }
 

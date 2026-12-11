@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MegaSessionToken {
     #[serde(rename = "SessionId", alias = "sessionId", default)]
     pub session_id: String,
@@ -13,6 +13,16 @@ pub struct MegaSessionToken {
         with = "base64_bytes"
     )]
     pub master_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for MegaSessionToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MegaSessionToken")
+            .field("session_id", &"[REDACTED]")
+            .field("master_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

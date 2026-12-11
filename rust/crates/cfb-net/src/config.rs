@@ -92,7 +92,7 @@ impl DnsTransport {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NetworkConfiguration {
     /// Persisted provider-specific proxy overrides made available to the
     /// client factory when `ClientOptions::route_key` is set.
@@ -108,6 +108,26 @@ pub struct NetworkConfiguration {
     pub proxy_password: String,
     pub bypass_proxy_for_local: bool,
     pub connect_timeout: Duration,
+}
+
+impl std::fmt::Debug for NetworkConfiguration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NetworkConfiguration")
+            .field("provider_proxy_rules", &self.provider_proxy_rules)
+            .field("dns_provider", &self.dns_provider)
+            .field("dns_transport", &self.dns_transport)
+            .field("custom_dns_server", &self.custom_dns_server)
+            .field("fallback_to_system_dns", &self.fallback_to_system_dns)
+            .field("prefer_ipv6", &self.prefer_ipv6)
+            .field("proxy_mode", &self.proxy_mode)
+            .field("proxy_url", &self.proxy_url)
+            .field("proxy_username", &self.proxy_username)
+            .field("proxy_password", &"[REDACTED]")
+            .field("bypass_proxy_for_local", &self.bypass_proxy_for_local)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl Default for NetworkConfiguration {
@@ -517,13 +537,23 @@ fn is_local_target(target: &Url) -> bool {
     let Some(host) = target.host_str() else {
         return false;
     };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
     if let Ok(address) = host.parse::<IpAddr>() {
-        return match address {
+        return match address.to_canonical() {
             IpAddr::V4(address) => {
-                address.is_loopback() || address.is_private() || address.is_link_local()
+                let octets = address.octets();
+                address.is_unspecified()
+                    || address.is_loopback()
+                    || address.is_private()
+                    || address.is_link_local()
+                    || (octets[0] == 100 && (64..=127).contains(&octets[1]))
             }
             IpAddr::V6(address) => {
-                address.is_loopback()
+                address.is_unspecified()
+                    || address.is_loopback()
                     || address.is_unique_local()
                     || address.is_unicast_link_local()
             }
@@ -785,6 +815,64 @@ fn utc_date_clock(time: SystemTime) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_configuration_debug_redacts_proxy_password() {
+        let configuration = NetworkConfiguration {
+            proxy_password: "do-not-log-this-proxy-password".to_owned(),
+            ..NetworkConfiguration::default()
+        };
+
+        let rendered = format!("{configuration:?}");
+
+        assert!(
+            !rendered.contains("do-not-log-this-proxy-password"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    }
+
+    #[test]
+    fn mega_session_token_debug_redacts_master_key() {
+        let token = crate::MegaSessionToken {
+            session_id: "do-not-log-this-session-id".to_owned(),
+            master_key: vec![231; 16],
+        };
+
+        let rendered = format!("{token:?}");
+
+        assert!(
+            !rendered.contains("do-not-log-this-session-id"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("231"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    }
+
+    #[test]
+    fn proxy_bypass_classifies_mapped_unspecified_and_cgnat_addresses_as_local() {
+        for value in [
+            "http://[::ffff:127.0.0.1]/",
+            "http://0.0.0.0/",
+            "http://[::]/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
+        ] {
+            let target = Url::parse(value);
+            assert!(
+                target.is_ok_and(|target| is_local_target(&target)),
+                "{value} should bypass the proxy"
+            );
+        }
+
+        for value in ["http://8.8.8.8/", "http://[2001:4860:4860::8888]/"] {
+            let target = Url::parse(value);
+            assert!(
+                target.is_ok_and(|target| !is_local_target(&target)),
+                "{value} should not bypass the proxy"
+            );
+        }
+    }
 
     fn parse_url(value: &str) -> Url {
         match Url::parse(value) {

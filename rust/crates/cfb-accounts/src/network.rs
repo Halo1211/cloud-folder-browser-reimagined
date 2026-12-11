@@ -8,6 +8,8 @@ use std::net::IpAddr;
 
 use url::Url;
 
+pub use cfb_net::ProviderRouteCatalog;
+
 use crate::secret::{
     PROXY_SECRET_PURPOSE, REDACTED_SECRET, SecretError, SecretProtector, protect_to_base64,
     unprotect_or_empty,
@@ -217,40 +219,6 @@ fn parse_dot_endpoint(value: &str) -> Result<DnsTlsEndpoint, NetworkConfigError>
     })
 }
 
-/// The provider route keys shown in the proxy-rule editor.
-pub struct ProviderRouteCatalog;
-
-impl ProviderRouteCatalog {
-    pub const OPTIONS: &'static [(&'static str, &'static str)] = &[
-        ("Mega", "MEGA"),
-        ("Yadisk", "Yandex Disk"),
-        ("h5ai", "h5ai index"),
-        ("Allsync", "AllSync / WebDAV share"),
-        ("QCloud", "Qloud"),
-        ("TheTrove", "The Trove"),
-        ("Dropbox", "Dropbox"),
-        ("GoogleDrive", "Google Drive"),
-        ("TeraBox", "TeraBox"),
-        ("Other", "Generic HTTP"),
-        ("WebDav", "WebDAV account"),
-        ("AllDebrid", "AllDebrid"),
-        ("RealDebrid", "Real-Debrid"),
-        ("DebridLink", "Debrid-Link"),
-        ("Premiumize", "Premiumize.me"),
-        ("TorBox", "TorBox"),
-        ("FogLink", "FogLink"),
-        ("FlareSolverr", "FlareSolverr"),
-    ];
-
-    #[must_use]
-    pub fn get_display_name(route_key: &str) -> String {
-        Self::OPTIONS
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(route_key))
-            .map_or_else(|| route_key.to_owned(), |(_, name)| (*name).to_owned())
-    }
-}
-
 /// Per-provider proxy override (C# `ProviderProxyRule`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderProxyRule {
@@ -317,17 +285,21 @@ pub(crate) fn validate_proxy_rule(
     mode: i32,
     proxy_url: &str,
 ) -> Result<(), NetworkConfigError> {
-    if !ProviderRouteCatalog::OPTIONS
-        .iter()
-        .any(|(key, _)| key.eq_ignore_ascii_case(route_key))
-    {
+    if !ProviderRouteCatalog::contains(route_key) {
         return Err(NetworkConfigError::UnsupportedProvider);
     }
-    let mode = ProxyMode::from_i32(mode).ok_or(NetworkConfigError::UnsupportedProxyMode)?;
-    if mode == ProxyMode::Custom {
-        validate_proxy_url(proxy_url)?;
-    }
-    Ok(())
+    let mode =
+        cfb_net::ProxyMode::from_i32(mode).ok_or(NetworkConfigError::UnsupportedProxyMode)?;
+    let rule = cfb_net::ProviderProxyRule {
+        route_key: route_key.to_owned(),
+        mode,
+        proxy_url: proxy_url.to_owned(),
+        username: String::new(),
+        password: String::new(),
+        protected_password: String::new(),
+        bypass_local: true,
+    };
+    cfb_net::ProviderProxyRuleStore::validate(&rule).map_err(|_| NetworkConfigError::InvalidProxy)
 }
 
 #[derive(Debug, thiserror::Error)]

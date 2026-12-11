@@ -13,16 +13,28 @@ pub enum ResourceType {
 }
 
 /// Status returned for long-running disk operations.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OperationStatus {
+    #[default]
     Success,
     Failure,
-    #[default]
-    #[serde(rename = "in-progress")]
     InProgress,
-    #[serde(other)]
-    Unknown,
+}
+
+impl<'de> Deserialize<'de> for OperationStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "success" => Self::Success,
+            "failure" => Self::Failure,
+            "in-progress" => Self::InProgress,
+            _ => Self::Success,
+        })
+    }
 }
 
 /// Read-only collection of most recently uploaded resources.

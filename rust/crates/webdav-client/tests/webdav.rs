@@ -15,6 +15,11 @@ const ROOT_RESPONSE: &str = r#"<d:multistatus xmlns:d="DAV:">
     <d:resourcetype><d:collection /></d:resourcetype>
   </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
 </d:multistatus>"#;
+const ROOT_RESPONSE_WITHOUT_TRAILING_SLASH: &str = r#"<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav</d:href><d:propstat><d:prop>
+    <d:resourcetype><d:collection /></d:resourcetype>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
     match result {
@@ -284,6 +289,30 @@ async fn shared_listing_excludes_the_requested_parent_collection() {
     assert_eq!(items.len(), 1);
     assert!(items[0].href.ends_with("/child/"));
     let _ = must(requests.await, "mock server exits");
+}
+
+#[tokio::test]
+async fn listing_only_treats_base_path_prefix_as_same_segment() {
+    let (server, requests) = must(
+        mock_server(vec![
+            (207, ROOT_RESPONSE_WITHOUT_TRAILING_SLASH),
+            (207, EMPTY_MULTISTATUS),
+        ])
+        .await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+
+    let items = client
+        .list("/dav2/x", Some(1))
+        .await
+        .unwrap_or_else(|error| panic!("listing succeeds: {error}"));
+
+    assert!(items.is_empty());
+    let requests = must(requests.await, "mock server exits");
+    assert_eq!(requests[1].line, "PROPFIND /dav/dav2/x/ HTTP/1.1");
 }
 
 #[tokio::test]

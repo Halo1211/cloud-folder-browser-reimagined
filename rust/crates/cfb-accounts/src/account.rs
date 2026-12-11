@@ -25,6 +25,26 @@ fn default_secret_kind() -> String {
     "token".to_owned()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_file_replacement_overwrites_existing_file_atomically() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("accounts.json.tmp");
+        let destination = directory.path().join("accounts.json");
+        std::fs::write(&source, br#"{"accounts":"new"}"#)?;
+        std::fs::write(&destination, br#"{"accounts":"old"}"#)?;
+
+        replace_file_atomically(&source, &destination)?;
+
+        assert_eq!(std::fs::read(&destination)?, br#"{"accounts":"new"}"#);
+        assert!(!source.exists());
+        Ok(())
+    }
+}
+
 /// A user-visible cloud account.
 ///
 /// JSON `null` fields are normalized the way the C# store does: strings
@@ -365,43 +385,11 @@ impl CloudAccountStore {
         let json = serde_json::to_string_pretty(accounts)?;
 
         let result = (|| -> std::io::Result<()> {
-            std::fs::write(&temporary_path, json)?;
-            match std::fs::rename(&temporary_path, &self.file_path) {
-                Ok(()) => Ok(()),
-                // Windows refuses to replace an existing destination. Swap
-                // the destination aside and restore it if the replace fails,
-                // so a failed save can never leave the store missing (the
-                // C# `File.Move(tmp, path, overwrite: true)` is a single
-                // replace; std has no portable equivalent). A destination
-                // that is not a regular file (for example a directory) is
-                // left untouched and the original error is reported.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
-                    ) && self.file_path.is_file() =>
-                {
-                    let mut backup_name = self.file_path.as_os_str().to_os_string();
-                    backup_name.push(format!(
-                        ".bak-{}-{}",
-                        std::process::id(),
-                        Utc::now().format("%Y%m%d%H%M%S%3f")
-                    ));
-                    let backup_path = PathBuf::from(backup_name);
-                    std::fs::rename(&self.file_path, &backup_path)?;
-                    match std::fs::rename(&temporary_path, &self.file_path) {
-                        Ok(()) => {
-                            let _ = std::fs::remove_file(&backup_path);
-                            Ok(())
-                        }
-                        Err(rename_error) => {
-                            let _ = std::fs::rename(&backup_path, &self.file_path);
-                            Err(rename_error)
-                        }
-                    }
-                }
-                Err(error) => Err(error),
-            }
+            let mut temporary_file = std::fs::File::create(&temporary_path)?;
+            std::io::Write::write_all(&mut temporary_file, json.as_bytes())?;
+            temporary_file.sync_all()?;
+            drop(temporary_file);
+            replace_file_atomically(&temporary_path, &self.file_path)
         })();
 
         if temporary_path.exists() {
@@ -473,6 +461,10 @@ impl CloudAccountStore {
             legacy_dpapi_secret,
         }
     }
+}
+
+fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(source, destination)
 }
 
 /// Returns `%LOCALAPPDATA%` on Windows (the C# `LocalApplicationData` folder),

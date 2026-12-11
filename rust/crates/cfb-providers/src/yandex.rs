@@ -14,6 +14,8 @@ use crate::{
 };
 
 const PAGE_SIZE: u32 = 200;
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(100);
+const API_BASE_URL: &str = "https://cloud-api.yandex.net/";
 
 pub struct YandexPublicFolderProvider {
     client: Option<RestClient>,
@@ -81,7 +83,7 @@ impl CloudProviderV2 for YandexPublicFolderProvider {}
 impl CloudFolderProviderV2 for YandexPublicFolderProvider {
     fn load<'a>(
         &'a self,
-        _context: &'a CloudProviderLoadContext,
+        context: &'a CloudProviderLoadContext,
         value: &'a str,
         progress: Option<ProgressCallback>,
         cancellation: &'a CancellationToken,
@@ -100,7 +102,18 @@ impl CloudFolderProviderV2 for YandexPublicFolderProvider {
             if let Some(report) = &progress {
                 report(0);
             }
-            let client = self.client.clone().unwrap_or_else(|| RestClient::new(""));
+            let http = crate::contracts::resolve_http_client(
+                context,
+                self.client.as_ref().map(RestClient::http_client),
+                REQUEST_TIMEOUT,
+                true,
+            );
+            let client = if let Some(client) = &self.client {
+                client.with_http_client_override(http)
+            } else {
+                RestClient::with_http_client(http, None, API_BASE_URL)
+                    .map_err(ProviderError::from)?
+            };
             let public_key = source.as_str();
             let first = get_page(&client, public_key, None, 0, cancellation).await?;
             let mut root = folder_from_resource_list(&first, public_key, &source);

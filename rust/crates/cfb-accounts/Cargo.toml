@@ -14,6 +14,7 @@ keyring = ["dep:keyring"]
 
 [dependencies]
 base64 = "0.22"
+cfb-net = { path = "../cfb-net" }
 chrono = { version = "0.4", features = ["serde"] }
 keyring = { version = "4", optional = true }
 percent-encoding = "2"

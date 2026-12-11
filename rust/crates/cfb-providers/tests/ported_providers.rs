@@ -1806,6 +1806,48 @@ async fn yandex_provider_pages_root_and_subfolders() {
     assert_eq!(root.size, 12);
 }
 
+#[tokio::test]
+async fn yandex_provider_uses_http_client_from_load_context() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/disk/public/resources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "Root",
+            "path": "/",
+            "total": 0,
+            "items": []
+        })))
+        .mount(&server)
+        .await;
+
+    let client = yandex_disk::RestClient::with_base_url("", server.uri())
+        .unwrap_or_else(|error| panic!("yandex client: {error}"));
+    let provider = YandexPublicFolderProvider::with_client(client);
+    let http = reqwest::Client::builder()
+        .user_agent("context-yandex-client")
+        .build()
+        .unwrap_or_else(|error| panic!("context HTTP client: {error}"));
+    let context = CloudProviderLoadContext::default().with_http_client(http);
+
+    provider
+        .load(&context, "https://yadi.sk/d/example", None, &token())
+        .await
+        .unwrap_or_else(|error| panic!("yandex load: {error}"));
+
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("mock server did not receive a request"));
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("user-agent")
+            .and_then(|value| value.to_str().ok()),
+        Some("context-yandex-client")
+    );
+}
+
 // ---------------------------------------------------------- Review fixes
 
 struct AccountV2Provider {

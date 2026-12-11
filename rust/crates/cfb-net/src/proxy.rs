@@ -98,6 +98,10 @@ impl ProviderRouteCatalog {
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case(route_key))
     }
+
+    pub fn get_display_name(route_key: &str) -> String {
+        Self::display_name(route_key).to_owned()
+    }
 }
 
 pub struct ProviderProxyRuleStore;

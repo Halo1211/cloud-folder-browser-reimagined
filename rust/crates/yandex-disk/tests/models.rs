@@ -79,6 +79,17 @@ fn disk_and_operation_models_decode_api_status_values() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn operation_defaults_to_success_for_missing_or_unknown_status()
+-> Result<(), Box<dyn std::error::Error>> {
+    let missing = Operation::parse("{}")?;
+    let unknown = Operation::parse(r#"{"status":"future-status"}"#)?;
+
+    assert_eq!(missing.status, OperationStatus::Success);
+    assert_eq!(unknown.status, OperationStatus::Success);
+    Ok(())
+}
+
+#[test]
 fn public_models_offer_fallible_parse_helpers() -> Result<(), Box<dyn std::error::Error>> {
     let resource = Resource::parse(r#"{"name":"parsed.bin","size":9}"#)?;
     let disk = Disk::parse(r#"{"total_space":99}"#)?;

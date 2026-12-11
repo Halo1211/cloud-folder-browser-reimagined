@@ -148,11 +148,18 @@ fn export_writes_package_entry_without_internal_helpers() -> Result<(), Box<dyn 
     let archive_path = export(root.path(), "fixture")?;
 
     let value: Value = serde_json::from_str(&read_entry(&archive_path, "000")?)?;
-    assert_eq!(value.get("packageID").and_then(Value::as_str), Some("/"));
-    assert_eq!(value.get("name").and_then(Value::as_str), Some("/"));
+    let expected_root = if cfg!(windows) { "\\" } else { "/" };
+    assert_eq!(
+        value.get("packageID").and_then(Value::as_str),
+        Some(expected_root)
+    );
+    assert_eq!(
+        value.get("name").and_then(Value::as_str),
+        Some(expected_root)
+    );
     assert_eq!(
         value.get("downloadFolder").and_then(Value::as_str),
-        Some("/")
+        Some(expected_root)
     );
     assert!(value.get("linksCount").is_none());
     assert!(value.get("numberId").is_none());
@@ -194,9 +201,10 @@ fn export_numbers_packages_and_links_in_input_order() -> Result<(), Box<dyn Erro
         vec!["000", "000_000", "000_001", "001", "001_000"]
     );
     let package: Value = serde_json::from_str(&read_entry(&archive_path, "001")?)?;
+    let expected_folder = if cfg!(windows) { "\\beta" } else { "/beta" };
     assert_eq!(
         package.get("downloadFolder").and_then(Value::as_str),
-        Some("/beta")
+        Some(expected_folder)
     );
     Ok(())
 }
@@ -231,4 +239,21 @@ fn jd_export_requires_a_public_url() {
         create_jd_export_link(&file),
         Err(ExportError::InvalidData(_))
     ));
+}
+
+#[cfg(windows)]
+#[test]
+fn export_package_folder_uses_windows_directory_separator() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let mut file = create_file();
+    file.path = "/a/b.bin".to_owned();
+
+    let archive_path = create_archive(&[file], "fixture", root.path(), create_jd_export_link)?;
+
+    let package: Value = serde_json::from_str(&read_entry(&archive_path, "000")?)?;
+    assert_eq!(
+        package.get("downloadFolder").and_then(Value::as_str),
+        Some("\\a")
+    );
+    Ok(())
 }

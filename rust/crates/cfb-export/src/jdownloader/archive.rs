@@ -146,7 +146,15 @@ fn write_entry<W: Write + Seek>(
 /// `Path.GetDirectoryName(file.Path)`: `"/a/b.bin"` maps to `"/a"`,
 /// `"b.bin"` maps to an empty folder name.
 fn directory_name(path: &str) -> String {
-    Path::new(path)
+    let directory = Path::new(path)
         .parent()
-        .map_or_else(String::new, |parent| parent.to_string_lossy().into_owned())
+        .map_or_else(String::new, |parent| parent.to_string_lossy().into_owned());
+    #[cfg(windows)]
+    {
+        directory.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        directory
+    }
 }

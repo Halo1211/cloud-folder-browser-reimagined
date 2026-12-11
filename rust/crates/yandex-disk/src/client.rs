@@ -74,6 +74,22 @@ impl RestClient {
         })
     }
 
+    /// Return the configured HTTP client.
+    pub fn http_client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Clone this client with a different HTTP transport.
+    ///
+    /// The access token and API base URL are preserved.
+    pub fn with_http_client_override(&self, client: Client) -> Self {
+        Self {
+            client,
+            access_token: self.access_token.clone(),
+            base_url: self.base_url.clone(),
+        }
+    }
+
     async fn execute<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -469,8 +485,8 @@ impl RestClient {
     pub async fn get_operation_status(&self, operation_id: &str) -> Result<Operation, ClientError> {
         self.execute(
             Method::GET,
-            "v1/disk/trash/resources/restore",
-            vec![("operation_id".to_owned(), operation_id.to_owned())],
+            &format!("v1/disk/operations/{}", encode_path_segment(operation_id)),
+            Vec::new(),
             true,
             None,
         )
@@ -521,4 +537,17 @@ fn add_true(query: &mut Query, name: &str, value: bool) {
     if value {
         query.push((name.to_owned(), "true".to_owned()));
     }
+}
+
+fn encode_path_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }

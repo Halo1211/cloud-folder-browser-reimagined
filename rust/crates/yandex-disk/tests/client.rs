@@ -113,3 +113,28 @@ async fn disk_request_supports_fields_query() -> Result<(), Box<dyn std::error::
     assert_eq!(disk.used_space, 200);
     Ok(())
 }
+
+#[tokio::test]
+async fn operation_status_uses_encoded_operations_endpoint_without_query()
+-> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "success"})))
+        .mount(&server)
+        .await;
+
+    let client = RestClient::with_base_url("token", server.uri())?;
+    let operation = client.get_operation_status("op/ id?").await?;
+    let requests = server
+        .received_requests()
+        .await
+        .ok_or("mock server did not receive a request")?;
+
+    assert_eq!(
+        operation.status,
+        yandex_disk::models::OperationStatus::Success
+    );
+    assert_eq!(requests[0].url.path(), "/v1/disk/operations/op%2F%20id%3F");
+    assert_eq!(requests[0].url.query(), None);
+    Ok(())
+}

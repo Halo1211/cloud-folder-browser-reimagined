@@ -878,14 +878,13 @@ fn child<'a, 'input>(
 }
 
 fn path_starts_with_base(path: &str, base_path: &str) -> bool {
-    path.trim_start_matches('/')
-        .to_ascii_lowercase()
-        .starts_with(
-            base_path
-                .trim_start_matches('/')
-                .to_ascii_lowercase()
-                .as_str(),
-        )
+    let path = path.trim_start_matches('/').to_ascii_lowercase();
+    let base = base_path.trim_matches('/').to_ascii_lowercase();
+    if base.is_empty() {
+        return true;
+    }
+    path.strip_prefix(&base)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }
 
 fn same_resource(parent: &Url, href: &str) -> bool {

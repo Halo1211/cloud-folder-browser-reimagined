@@ -1122,10 +1122,10 @@ impl AutomaticDownloadLinkResolver {
     pub fn report_success(&self, job_id: &str, source: &Url) {
         let host = source.host_str().unwrap_or_default().to_ascii_lowercase();
         let route_id = {
-            let Ok(states) = self.states.lock() else {
+            let Ok(mut states) = self.states.lock() else {
                 return;
             };
-            let Some(state) = states.get(job_id) else {
+            let Some(state) = states.remove(job_id) else {
                 return;
             };
             if state.current_is_direct {
@@ -1625,6 +1625,32 @@ mod tests {
             Ok("https://cdn.example/fresh".to_owned())
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn automatic_route_success_releases_per_job_state() {
+        let (resolver, _) = ok_stub("https://cdn.example/completed.bin");
+        let automatic = automatic(vec![(
+            route_ids::for_account("account"),
+            "Real-Debrid".into(),
+            resolver,
+        )]);
+        let source = parse_url("https://hoster.example/file");
+        assert!(
+            automatic
+                .resolve("finished-job", &source, true, &CancellationToken::new())
+                .await
+                .is_ok()
+        );
+
+        automatic.report_success("finished-job", &source);
+
+        assert!(
+            automatic
+                .states
+                .lock()
+                .is_ok_and(|states| states.is_empty())
+        );
     }
 
     #[tokio::test]

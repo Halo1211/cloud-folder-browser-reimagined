@@ -658,6 +658,46 @@ fn backup_types_redact_secrets_in_debug_output() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn shared_provider_routes_keep_settings_backup_json_compatible() -> Result<(), Box<dyn Error>> {
+    let accounts_keys: Vec<_> = cfb_accounts::ProviderRouteCatalog::OPTIONS
+        .iter()
+        .map(|(key, _)| *key)
+        .collect();
+    let net_keys: Vec<_> = cfb_net::ProviderRouteCatalog::OPTIONS
+        .iter()
+        .map(|(key, _)| *key)
+        .collect();
+    assert_eq!(accounts_keys, net_keys);
+    assert_eq!(
+        cfb_accounts::ProviderRouteCatalog::get_display_name("mega"),
+        "MEGA"
+    );
+
+    let backup = SettingsBackupDocument {
+        provider_proxy_rules: vec![PortableProxyRule {
+            route_key: "Mega".to_owned(),
+            mode: 2,
+            proxy_url: "http://127.0.0.1:8080".to_owned(),
+            username: "user".to_owned(),
+            password: "backup-only-password".to_owned(),
+            bypass_local: false,
+        }],
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&backup)?;
+    let reparsed: SettingsBackupDocument = serde_json::from_str(&json)?;
+    assert_eq!(reparsed.provider_proxy_rules[0].route_key, "Mega");
+    assert_eq!(reparsed.provider_proxy_rules[0].mode, 2);
+    assert_eq!(
+        reparsed.provider_proxy_rules[0].password,
+        "backup-only-password"
+    );
+    assert!(json.contains(r#""ProviderProxyRules""#));
+    assert!(json.contains(r#""Mode":2"#));
+    Ok(())
+}
+
+#[test]
 fn dot_endpoint_preserves_the_server_name() -> Result<(), Box<dyn Error>> {
     let cloudflare = dot_endpoint(DnsProviderMode::Cloudflare, "")?;
     assert_eq!(cloudflare.host, "1.1.1.1");
