@@ -9,6 +9,16 @@ async function readAppFile(path) {
 }
 
 describe("Tauri window titlebar", () => {
+it("opens at a compact size and can fit a short desktop work area", async () => {
+  const config = JSON.parse(await readAppFile("src-tauri/tauri.conf.json"));
+  const [mainWindow] = config.app.windows;
+
+  expect(mainWindow.width).toBeLessThanOrEqual(1120);
+  expect(mainWindow.height).toBeLessThanOrEqual(720);
+  expect(mainWindow.minWidth).toBeLessThanOrEqual(900);
+  expect(mainWindow.minHeight).toBeLessThanOrEqual(600);
+});
+
 it("is undecorated, shadowed, and remains resizable", async () => {
   const config = JSON.parse(await readAppFile("src-tauri/tauri.conf.json"));
   const [mainWindow] = config.app.windows;

@@ -1293,11 +1293,71 @@ dialog.diagnostics-dialog {
   max-height: 420px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1120px), (max-height: 720px) {
+  .app-header {
+    padding: 6px 12px;
+  }
+  .app-title {
+    font-size: 21px;
+  }
+  .header-btn,
+  .accounts-btn {
+    min-width: 0;
+    margin-left: 0;
+  }
+  .theme-select {
+    width: 108px;
+    margin-left: 0;
+  }
+  .source-bar,
+  .file-workspace {
+    grid-template-columns: minmax(0, 1fr) 10px minmax(0, 1fr);
+    padding-inline: 12px;
+  }
+  .source-bar {
+    padding-block: 6px;
+  }
+  .section {
+    padding: 6px 8px;
+  }
+  .section-title,
+  .pane-title {
+    font-size: 16px;
+  }
+  .pane-title {
+    height: 30px;
+  }
+  .share-row {
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+  }
+  .app-header .btn,
+  .source-bar .btn,
+  .source-bar .input {
+    height: 32px;
+    font-size: 15px;
+  }
+  .filter-bar,
+  .compare-bar {
+    padding: 6px 12px;
+    font-size: 14px;
+  }
+  .filter-input,
+  .date-text {
+    font-size: 15px;
+  }
+  .filter-input,
+  .filter-bar .check {
+    margin-right: 8px;
+  }
   .date-field {
-    width: 130px;
+    width: 112px;
+    margin-right: 8px;
   }
   .compare-bar {
-    grid-template-columns: minmax(0, 1fr) auto auto 170px 120px 150px;
+    grid-template-columns: minmax(0, 1fr) repeat(5, auto);
+  }
+  .compare-bar .btn {
+    font-size: 15px;
+    padding-inline: 9px;
   }
 }
