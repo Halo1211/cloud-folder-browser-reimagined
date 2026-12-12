@@ -59,7 +59,7 @@ mod tests {
         }
     }
 
-    struct PanicLinkResolver;
+    struct PanicLinkResolver(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
     impl DownloadLinkResolver for PanicLinkResolver {
         fn display_name(&self) -> &str {
@@ -72,7 +72,10 @@ mod tests {
             _cancellation: &'a tokio_util::sync::CancellationToken,
         ) -> Pin<Box<dyn Future<Output = Result<DebridResolvedLink, DebridError>> + Send + 'a>>
         {
-            Box::pin(async { panic!("fixture resolver panic") })
+            Box::pin(async {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                panic!("fixture resolver panic")
+            })
         }
     }
 
@@ -1486,9 +1489,17 @@ mod tests {
     #[tokio::test]
     async fn panicked_worker_releases_host_slot_and_is_reported_as_failed() {
         let server = MockServer::start().await;
+        let resolver_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let resolver_called_on_request = resolver_called.clone();
         Mock::given(method("GET"))
             .and(path("/next"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"next".to_vec()))
+            .respond_with(move |_: &Request| {
+                if resolver_called_on_request.load(std::sync::atomic::Ordering::Relaxed) {
+                    ResponseTemplate::new(200).set_body_bytes(b"next".to_vec())
+                } else {
+                    ResponseTemplate::new(400)
+                }
+            })
             .expect(1)
             .mount(&server)
             .await;
@@ -1501,6 +1512,7 @@ mod tests {
                 directory.path().join("panic.bin"),
                 None,
             );
+            job.priority = 10;
             job.requires_link_resolver = true;
             job
         };
@@ -1515,20 +1527,22 @@ mod tests {
             DownloadConfig {
                 max_concurrent: 2,
                 max_concurrent_per_host: 1,
+                max_retries: 0,
                 ..DownloadConfig::default()
             },
             None,
         )
-        .with_link_resolver(std::sync::Arc::new(PanicLinkResolver));
-        let (events, _receiver) = mpsc::channel(16);
+        .with_link_resolver(std::sync::Arc::new(PanicLinkResolver(resolver_called)));
+        let (events, mut receiver) = mpsc::channel(16);
 
-        let report = tokio::time::timeout(
-            Duration::from_secs(2),
-            manager.run(vec![panic_job, next_job], events),
-        )
+        let report = tokio::time::timeout(Duration::from_secs(10), async {
+            let run =
+                tokio::spawn(async move { manager.run(vec![panic_job, next_job], events).await });
+            while receiver.recv().await.is_some() {}
+            run.await.unwrap().unwrap()
+        })
         .await
-        .unwrap()
-        .unwrap();
+        .expect("scheduler did not finish after the worker panic");
 
         assert_eq!(report.failed, 1);
         assert_eq!(report.completed, 1);
