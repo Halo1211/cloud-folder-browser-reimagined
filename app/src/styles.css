@@ -559,13 +559,61 @@ input[type="checkbox"] {
   margin-left: auto;
 }
 
-/* File workspace: Cloud files / Local files panes */
+/* File workspace: Cloud files / Local files panes. The middle track is
+   the panel separator (inserted by panelResize.ts); --file-split-ratio
+   is the cloud pane's share of the available width, kept inside the
+   valid range per width by the separator code and re-clamped here by
+   the 300px track minima before JS runs. */
 .file-workspace {
   display: grid;
-  grid-template-columns: 1fr 16px 1fr;
+  grid-template-columns: minmax(300px, calc((100% - 16px) * var(--file-split-ratio, 0.5))) 16px minmax(300px, 1fr);
   padding: 0 20px;
   min-height: 0;
   background: var(--window);
+}
+.panel-separator {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+}
+.panel-separator::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--frame-border);
+}
+.panel-separator::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 38px;
+  transform: translate(-50%, -50%);
+  border-radius: 3px;
+  background-color: var(--muted);
+  background-image: radial-gradient(circle, var(--surface) 1px, transparent 1.4px);
+  background-size: 6px 8px;
+  background-position: center;
+  background-repeat: repeat-y;
+}
+.panel-separator:hover::before,
+.panel-separator-dragging::before {
+  background: var(--accent);
+}
+.panel-separator:hover::after,
+.panel-separator-dragging::after {
+  background-color: var(--accent);
+}
+.panel-separator:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
 }
 .file-pane {
   background: var(--surface);
@@ -1319,9 +1367,13 @@ dialog.diagnostics-dialog {
     width: 108px;
     margin-left: 0;
   }
-  .source-bar,
-  .file-workspace {
+  .source-bar {
     grid-template-columns: minmax(0, 1fr) 10px minmax(0, 1fr);
+    padding-inline: 12px;
+  }
+  .file-workspace {
+    /* Same split ratio as the desktop rule, minus the 10px separator. */
+    grid-template-columns: minmax(300px, calc((100% - 10px) * var(--file-split-ratio, 0.5))) 10px minmax(300px, 1fr);
     padding-inline: 12px;
   }
   .source-bar {
@@ -1381,5 +1433,27 @@ dialog.diagnostics-dialog {
   .compare-bar .btn {
     font-size: 15px;
     padding-inline: 9px;
+  }
+}
+
+@container (min-width: 720px) {
+  .tree-header,
+  .tree-row {
+    grid-template-columns: minmax(0, 1fr) repeat(2, clamp(150px, 17.5cqi, 190px)) clamp(140px, 15cqi, 170px);
+  }
+}
+
+@container (max-width: 390px) {
+  .tree-header,
+  .tree-row {
+    grid-template-columns: minmax(0, 1fr) 88px 84px;
+  }
+  .tree-col,
+  .tree-row {
+    font-size: 14px;
+  }
+  .tree-header > :nth-child(2),
+  .tree-row > :nth-child(2) {
+    display: none;
   }
 }

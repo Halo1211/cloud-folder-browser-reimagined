@@ -5,6 +5,7 @@
 import "./styles.css";
 
 import { createApi } from "./api";
+import { enhanceFileWorkspace } from "./components/panelResize";
 import type { Shell } from "./context";
 import { errorMessage } from "./context";
 import { el } from "./dom";
@@ -111,6 +112,8 @@ async function main(): Promise<void> {
     });
 
   host.append(renderMainWindow(shell));
+  const workspace = host.querySelector<HTMLElement>(".file-workspace");
+  if (workspace) enhanceFileWorkspace(workspace);
 }
 
 void main();
