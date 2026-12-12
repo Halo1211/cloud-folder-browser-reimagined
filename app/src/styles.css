@@ -275,7 +275,7 @@ input[type="checkbox"] {
 .main-window {
   height: 100%;
   display: grid;
-  grid-template-rows: 32px 68px 154px 52px minmax(0, 1fr) 78px;
+  grid-template-rows: 40px 60px 144px 48px minmax(0, 1fr) 70px;
   background: var(--window);
 }
 
@@ -693,14 +693,21 @@ input[type="checkbox"] {
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  container-type: inline-size;
   background: var(--surface);
   color: var(--text);
 }
+.tree-header,
+.tree-row {
+  grid-template-columns: minmax(0, 1fr) repeat(2, clamp(84px, 17.5cqi, 150px)) clamp(78px, 13cqi, 110px);
+}
+.tree-header,
+.tree-body {
+  scrollbar-gutter: stable;
+}
 .tree-header {
   display: grid;
-  /* C# DIP widths 112/112/90 widened so the 1.5× text fits the
-     "dd/mm/yyyy hh:mm" cells instead of truncating them. */
-  grid-template-columns: minmax(0, 1fr) 150px 150px 110px;
+  overflow: hidden;
   /* AppTheme StyleControl sets TreeViewAdv ColumnHeaderHeight = 32
      (samples as 31px in the screenshot); that load-time pass wins. */
   height: 32px;
@@ -739,7 +746,6 @@ input[type="checkbox"] {
 }
 .tree-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 150px 110px;
   /* 26px logical row + room for the 1.5× text (18px) without clipping. */
   height: 30px;
   align-items: center;
@@ -770,6 +776,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
 }
 .tree-expander {
   background: none;
@@ -1294,6 +1301,9 @@ dialog.diagnostics-dialog {
 }
 
 @media (max-width: 1120px), (max-height: 720px) {
+  .main-window {
+    grid-template-rows: 40px 49px 116px 42px minmax(0, 1fr) 58px;
+  }
   .app-header {
     padding: 6px 12px;
   }
@@ -1326,6 +1336,18 @@ dialog.diagnostics-dialog {
   }
   .pane-title {
     height: 30px;
+  }
+  .tree-header,
+  .tree-row {
+    height: 26px;
+  }
+  .tree-col,
+  .tree-row {
+    font-size: 14px;
+  }
+  .tree-row .col-date,
+  .tree-row .col-size {
+    padding-inline: 6px;
   }
   .share-row {
     grid-template-columns: minmax(0, 1fr) repeat(3, auto);

@@ -14,8 +14,8 @@
       {
         "title": "Cloud Folder Browser Reimagined",
         "label": "main",
-        "width": 1100,
-        "height": 680,
+        "width": 1040,
+        "height": 650,
         "minWidth": 900,
         "minHeight": 560,
         "decorations": false,

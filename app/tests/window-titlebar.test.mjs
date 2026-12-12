@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
 
 const appRoot = new URL("../", import.meta.url);
 
@@ -13,8 +12,8 @@ it("opens at a compact size and can fit a short desktop work area", async () => 
   const config = JSON.parse(await readAppFile("src-tauri/tauri.conf.json"));
   const [mainWindow] = config.app.windows;
 
-  expect(mainWindow.width).toBeLessThanOrEqual(1120);
-  expect(mainWindow.height).toBeLessThanOrEqual(720);
+  expect(mainWindow.width / mainWindow.height).toBeCloseTo(16 / 10);
+  expect(mainWindow.height).toBeLessThanOrEqual(650);
   expect(mainWindow.minWidth).toBeLessThanOrEqual(900);
   expect(mainWindow.minHeight).toBeLessThanOrEqual(600);
 });

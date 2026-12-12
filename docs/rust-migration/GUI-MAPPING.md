@@ -1,8 +1,8 @@
 # GUI Mapping — WinForms → Tauri (app)
 
-The Tauri window opens at 1100 × 680 logical pixels and can resize down to
-900 × 560. At compact sizes, the main controls use reduced spacing while the
-cloud and local panes remain side by side.
+The Tauri window opens at 1040 × 650 logical pixels (16:10) and can resize down
+to 900 × 560. Compact controls leave more vertical space for both file panes.
+Date and size columns scale with their pane width, leaving space for the name.
 
 Every WinForms form named in `old/CloudFolderBrowser/` and its controls mapped to
 the HTML/Tauri replica in `app/src/`. Layout, label text and order follow

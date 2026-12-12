@@ -256,7 +256,7 @@ export class FileTreeView {
 
     const icon = el("span", { class: `tree-icon kind-${node.kind}` });
     icon.innerHTML = node.kind === "folder" ? FOLDER_SVG : FILE_SVG;
-    nameCell.append(icon, el("span", { class: "tree-label" }, [node.name]));
+    nameCell.append(icon, el("span", { class: "tree-label", title: node.name }, [node.name]));
 
     row.append(
       nameCell,
