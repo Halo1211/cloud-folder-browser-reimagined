@@ -913,7 +913,12 @@ async fn execute_job(
                 return Ok(DownloadStatus::Completed);
             }
             Err(DownloadError::Cancelled) => {
-                cleanup_segment_sidecars(&job).await;
+                // Keep the .part file and any segmented-download
+                // sidecars (segment files and their manifest) so a
+                // later run can resume this transfer, mirroring the
+                // C# behaviour on cancellation. Stale sidecars that no
+                // longer match the remote representation are discarded
+                // by the segmented downloader when it next runs.
                 let history_job = job_for_history(&job, &active_job);
                 update_history_with(history, &history_job, DownloadStatus::Paused, "").await;
                 emit_status(&events, &job.id, DownloadStatus::Paused).await;
@@ -1657,14 +1662,6 @@ fn mega_chunk_positions(size: u64) -> Vec<u64> {
         positions.push(chunk_start);
     }
     positions
-}
-
-async fn cleanup_segment_sidecars(job: &DownloadJob) {
-    let partial = partial_path(Path::new(&job.save_path));
-    remove_segment_artifacts(&partial).await;
-    if matches!(&job.source, DownloadSource::Mega(_)) {
-        remove_segment_artifacts(&suffix_path(&partial, ".encrypted")).await;
-    }
 }
 
 async fn clear_integrity_artifacts(job: &DownloadJob) {

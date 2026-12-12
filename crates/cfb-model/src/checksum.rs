@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ModelError;
 
+static MANIFEST_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
 /// One recorded file checksum (C# `ChecksumManifestEntry`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -126,9 +128,13 @@ impl ChecksumManifestStore {
             updated_utc: Utc::now(),
         };
 
+        // Multiple download runs can hold separate stores for the same file.
+        // Keep the read, merge and atomic write together across those stores.
+        let _writer = MANIFEST_WRITE_LOCK.lock().map_err(|_| {
+            ModelError::InvalidInput("checksum manifest write lock poisoned".to_owned())
+        })?;
         let mut guard = self.lock_entries()?;
-        let current = self.ensure_loaded(&mut guard)?.clone();
-        let mut updated = current;
+        let mut updated = self.load_from_disk();
         updated.insert(normalize_key(path)?, entry.clone());
         self.save(&updated)?;
         *guard = Some(updated);

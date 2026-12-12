@@ -184,6 +184,64 @@ fn checksum_failed_initial_write_does_not_publish_an_unstored_baseline()
 }
 
 #[test]
+fn checksum_records_from_two_instances_preserve_each_other() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let first = root.path().join("first.bin");
+    let second = root.path().join("second.bin");
+    std::fs::write(&first, [1_u8, 2, 3])?;
+    std::fs::write(&second, [4_u8, 5, 6])?;
+    let manifest = root.path().join("checksums.json");
+
+    // Two store instances over one manifest (the app creates a fresh
+    // store per download run and per sync comparison). Instance A loads
+    // its empty snapshot before instance B records the first file, so
+    // A's later save must not erase B's baseline.
+    let store_a = ChecksumManifestStore::new(manifest.clone());
+    let store_b = ChecksumManifestStore::new(manifest.clone());
+    assert!(store_a.find(&first)?.is_none());
+    store_b.record_file(&first)?;
+    store_a.record_file(&second)?;
+
+    let fresh = ChecksumManifestStore::new(manifest);
+    assert_eq!(fresh.verify_file(&first)?, Some(true));
+    assert_eq!(fresh.verify_file(&second)?, Some(true));
+    Ok(())
+}
+
+#[test]
+fn concurrent_stores_preserve_each_checksum_baseline() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let manifest = root.path().join("checksums.json");
+    let files: Vec<_> = (0..8)
+        .map(|index| root.path().join(format!("file-{index}.bin")))
+        .collect();
+    for file in &files {
+        std::fs::write(file, [1_u8, 2, 3])?;
+    }
+    let start = std::sync::Barrier::new(files.len());
+    std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
+        let mut workers = Vec::new();
+        for file in &files {
+            let store = ChecksumManifestStore::new(&manifest);
+            let start = &start;
+            workers.push(scope.spawn(move || {
+                start.wait();
+                store.record_file(file)
+            }));
+        }
+        for worker in workers {
+            worker.join().map_err(|_| "checksum worker panicked")??;
+        }
+        Ok(())
+    })?;
+    let store = ChecksumManifestStore::new(manifest);
+    for file in files {
+        assert_eq!(store.verify_file(&file)?, Some(true));
+    }
+    Ok(())
+}
+
+#[test]
 fn checksum_failed_replacement_keeps_previous_baseline() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let file = root.path().join("payload.bin");

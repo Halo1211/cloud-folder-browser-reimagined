@@ -94,11 +94,13 @@ macro_rules! web_provider_impl {
                     if !self.can_handle(&source_uri) {
                         return Err(ProviderError::invalid_input(format!("This is not a supported {} link.", $name)));
                     }
-                    let root_uri = if $kind == IndexKind::Trove {
-                        normalize_trove_root(&source_uri)
-                    } else {
-                        source_uri.clone()
-                    };
+                    // Both index roots are directories: a pasted link
+                    // without a trailing slash (or ending in
+                    // index.html) must still resolve its relative hrefs
+                    // underneath the root instead of replacing the
+                    // root's last segment (which dropped every row).
+                    let root_uri = normalize_index_root(&source_uri);
+                    let first_page = if $kind == IndexKind::H5Ai { &source_uri } else { &root_uri };
                     let folder_name = if $kind == IndexKind::Trove {
                         folder_name(&root_uri, "")
                     } else {
@@ -118,7 +120,7 @@ macro_rules! web_provider_impl {
                     root.original_string = Some(source_uri.to_string());
                     let mut visited = HashSet::new();
                     load_index_page(
-                        &http, &root_uri, &root_uri, &mut root, &mut visited,
+                        &http, &root_uri, first_page, &mut root, &mut visited,
                         if $kind == IndexKind::H5Ai { 2000 } else { 5000 },
                         $kind, cancellation,
                     ).await?;
@@ -202,11 +204,13 @@ async fn load_index_page(
             }
         })
     })?;
+    let normalized_page = (kind == IndexKind::H5Ai).then(|| normalize_index_root(page_uri));
+    let relative_base = normalized_page.as_ref().unwrap_or(page_uri);
     for row in rows {
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let Some(item_uri) = page_uri.join(&row.href).ok() else {
+        let Some(item_uri) = relative_base.join(&row.href).ok() else {
             continue;
         };
         if !is_within_root(root_uri, &item_uri) {
@@ -953,7 +957,7 @@ fn folder_name(uri: &Url, fallback: &str) -> String {
     }
 }
 
-fn normalize_trove_root(source: &Url) -> Url {
+fn normalize_index_root(source: &Url) -> Url {
     let mut root = source.clone();
     root.set_fragment(None);
     if root.path().to_ascii_lowercase().ends_with("/index.html") {

@@ -291,6 +291,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_segmented_download_keeps_segment_sidecars_for_resume() {
+        const SIZE: usize = 16 * 1024 * 1024;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/large"))
+            .and(header("range", "bytes=0-0"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", format!("bytes 0-0/{SIZE}"))
+                    .insert_header("etag", "\"large-fixture\"")
+                    .set_body_bytes(vec![1]),
+            )
+            .mount(&server)
+            .await;
+        for (range, content_range, byte) in [
+            (
+                format!("bytes=0-{}", SIZE / 2 - 1),
+                format!("bytes 0-{}/{SIZE}", SIZE / 2 - 1),
+                1_u8,
+            ),
+            (
+                format!("bytes={}-{}", SIZE / 2, SIZE - 1),
+                format!("bytes {}-{}/{SIZE}", SIZE / 2, SIZE - 1),
+                2_u8,
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/large"))
+                .and(header("range", range.as_str()))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .set_delay(Duration::from_millis(500))
+                        .insert_header("content-range", content_range)
+                        .insert_header("etag", "\"large-fixture\"")
+                        .set_body_bytes(vec![byte; SIZE / 2]),
+                )
+                .mount(&server)
+                .await;
+        }
+        let directory = TempDir::new().unwrap();
+        let output = directory.path().join("large.bin");
+        let config = DownloadConfig {
+            maximum_segments_per_file: 2,
+            ..DownloadConfig::default()
+        };
+        let server_uri = server.uri();
+        let new_job = |output: &std::path::Path| {
+            DownloadJob::http(
+                "large-cancelled",
+                "large.bin",
+                format!("{server_uri}/large"),
+                output,
+                Some(SIZE as u64),
+            )
+        };
+        let manager = DownloadManager::new(config.clone(), None);
+        let control = manager.control();
+        let (events, receiver) = mpsc::channel(32);
+        let drain_events = tokio::spawn(async move {
+            let mut receiver = receiver;
+            while receiver.recv().await.is_some() {}
+        });
+        let first_job = new_job(&output);
+        let run = tokio::spawn(async move { manager.run(vec![first_job], events).await });
+
+        // Wait until the segmented transfer is in flight: its manifest
+        // and at least one segment sidecar exist on disk.
+        let manifest = directory.path().join("large.bin.part.segments.json");
+        let started = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let has_segment = std::fs::read_dir(directory.path()).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .contains(".part.segment.")
+                    })
+                });
+                if manifest.exists() && has_segment {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "segmented download did not start in time");
+
+        control.cancel();
+        let report = run.await.unwrap().unwrap();
+        assert_eq!(report.paused, 1);
+
+        // Cancelling must keep the partial transfer state, like the
+        // single-stream path keeps its .part file, so a later run can
+        // resume the segmented download instead of starting over.
+        assert!(
+            manifest.exists(),
+            "segment manifest was discarded on cancel"
+        );
+        let segment_count = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".part.segment.")
+            })
+            .count();
+        assert!(
+            segment_count >= 1,
+            "segment sidecars were discarded on cancel"
+        );
+
+        // A fresh manager (as after an app restart) resumes and completes.
+        let manager = DownloadManager::new(config, None);
+        let (events, receiver) = mpsc::channel(32);
+        let drain_events_2 = tokio::spawn(async move {
+            let mut receiver = receiver;
+            while receiver.recv().await.is_some() {}
+        });
+        let report = manager.run(vec![new_job(&output)], events).await.unwrap();
+        assert_eq!(report.completed, 1, "resume report: {report:?}");
+        let bytes = tokio::fs::read(&output).await.unwrap();
+        assert_eq!(bytes.len(), SIZE);
+        assert!(bytes[..SIZE / 2].iter().all(|byte| *byte == 1));
+        assert!(bytes[SIZE / 2..].iter().all(|byte| *byte == 2));
+        drain_events.await.unwrap();
+        drain_events_2.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn paused_manager_does_not_start_jobs_until_resumed() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))

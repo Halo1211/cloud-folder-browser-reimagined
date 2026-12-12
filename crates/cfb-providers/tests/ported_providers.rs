@@ -764,6 +764,39 @@ async fn h5ai_provider_parses_nested_index_without_main_form() {
 }
 
 #[tokio::test]
+async fn h5ai_root_link_without_trailing_slash_still_lists_nested_files() {
+    let server = LoopbackServer::start(|req: &LoopbackRequest| {
+        if req.path() == "/h5ailink/nested/" {
+            LoopbackResponse::text(200, H5AI_NESTED)
+        } else if req.path() == "/h5ailink" {
+            LoopbackResponse::text(200, H5AI_ROOT)
+        } else {
+            LoopbackResponse::text(404, "<html><body><table></table></body></html>")
+        }
+    });
+    let provider = H5AiIndexProvider::with_http_client(reqwest::Client::new());
+    // A pasted h5ai link commonly has no trailing slash. Relative hrefs
+    // on that page must still resolve under the index root instead of
+    // being dropped as outside it.
+    let loaded = provider
+        .load(
+            &CloudProviderLoadContext::default(),
+            server.url("h5ailink").as_ref(),
+            None,
+            &token(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("h5ai load: {e}"));
+    let root = loaded.folder;
+    assert_eq!(root.files.len(), 1, "root file resolved: {:?}", root.files);
+    assert_eq!(root.files[0].name, "root.bin");
+    assert_eq!(root.subfolders.len(), 1, "nested folder resolved");
+    assert_eq!(root.subfolders[0].files.len(), 1);
+    assert_eq!(root.subfolders[0].files[0].name, "child.bin");
+    assert_eq!(root.subfolders[0].files[0].path, "/nested/child.bin");
+}
+
+#[tokio::test]
 async fn h5ai_skips_malformed_link_and_keeps_valid_files() {
     let html = "<html><body><table>\
         <tr><td><img alt=\"file\"></td><td><a href=\"http://[\">broken.bin</a></td><td>2026-01-01</td><td>1 KB</td></tr>\
