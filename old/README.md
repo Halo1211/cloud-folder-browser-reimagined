@@ -12,5 +12,7 @@ dotnet build CloudFolderBrowser.sln -c Release --no-restore -p:TreatWarningsAsEr
 dotnet test CloudFolderBrowser.Tests/CloudFolderBrowser.Tests.csproj -c Release --no-build --no-restore
 ```
 
-The original release, branding, and snapshot tools live in `tools/`. The
-[repo test guide](../docs/testing.md) lists checks for both editions.
+The original release, branding, and snapshot tools live in `tools/`.
+The legacy release script writes its packages to `old/release/` relative to
+the repository root. The [repo test guide](../docs/testing.md) lists checks
+for both editions.

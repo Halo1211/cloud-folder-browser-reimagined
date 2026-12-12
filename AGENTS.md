@@ -31,5 +31,5 @@ Kode C# yang ada adalah **spesifikasi acuan**. Jangan diubah atau dihapus.
 | `old/CloudFolderBrowser/Download` | Antrean, resume, segmented, riwayat | `crates/cfb-download` |
 | `old/CloudFolderBrowser/Sync`, `Folder` | Perbandingan folder lokal vs remote | `crates/cfb-model` |
 | `old/CloudFolderBrowser/Accounts` | Akun terenkripsi | `crates/cfb-accounts` |
-| `JDownloader`, `FogLink` | Ekspor/integrasi | `crates/cfb-export` |
-| `FormsMain`, `FormsSecondary`, `MainForm*`, `Theming`, `TreeviewAdv`, `Aga.Controls` | UI WinForms | `app/` (Tauri + frontend) |
+| `old/CloudFolderBrowser/JDownloader`, `old/CloudFolderBrowser/FogLink` | Ekspor/integrasi | `crates/cfb-export` |
+| `old/CloudFolderBrowser/` (form, tema, dan tree view), `old/Aga.Controls` | UI WinForms | `app/` (Tauri + frontend) |
