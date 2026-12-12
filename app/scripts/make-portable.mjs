@@ -30,8 +30,13 @@ writeFileSync(join(stage, "README-portable.txt"), [
   "current user; on another PC you must enter them again.",
   "",
 ].join("\r\n"));
+// Pass the paths through the environment instead of interpolating them into
+// the PowerShell command: a clone path containing an apostrophe (for example
+// C:\Users\O'Brien\...) would otherwise terminate the single-quoted string
+// and break Compress-Archive.
 execFileSync("powershell", ["-NoProfile", "-Command",
-  `Compress-Archive -Path '${stage}' -DestinationPath '${zip}' -Force`], { stdio: "inherit" });
+  "Compress-Archive -LiteralPath $env:CFB_PORTABLE_STAGE -DestinationPath $env:CFB_PORTABLE_ZIP -Force"],
+  { stdio: "inherit", env: { ...process.env, CFB_PORTABLE_STAGE: stage, CFB_PORTABLE_ZIP: zip } });
 const digest = createHash("sha256").update(readFileSync(zip)).digest("hex");
 writeFileSync(join(outDir, "SHA256SUMS.txt"), `${digest} *${basename(zip)}\n`);
 console.log(zip);

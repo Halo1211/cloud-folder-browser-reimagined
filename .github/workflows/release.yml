@@ -21,6 +21,7 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release package
+        id: package
         shell: pwsh
         run: ./tools/Build-Release.ps1 -ExpectedVersion ($env:GITHUB_REF_NAME -replace '^v', '')
       - name: Publish GitHub release assets
@@ -29,8 +30,4 @@ jobs:
           fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
-          files: |
-            release/*.msi
-            release/*-setup.exe
-            release/*-portable-x64.zip
-            release/SHA256SUMS.txt
+          files: ${{ steps.package.outputs.files }}
