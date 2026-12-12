@@ -408,6 +408,12 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
                         if !password.is_empty() && remember_password {
                             passwords.insert(scope.clone(), password.clone());
                             (self.save_passwords)(&passwords)?;
+                        } else if !remember_password && passwords.contains_key(&scope) {
+                            // A wrong saved password was rejected and the user
+                            // chose not to remember the replacement: clear the
+                            // stale saved secret so the next load does not retry it.
+                            passwords.remove(&scope);
+                            (self.save_passwords)(&passwords)?;
                         }
                         if let Some(report) = &progress {
                             report(1);

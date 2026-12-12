@@ -43,6 +43,28 @@ mod tests {
         assert!(!source.exists());
         Ok(())
     }
+
+    #[test]
+    fn prepare_upserts_json_rejects_corrupt_existing_store() -> Result<(), AccountError> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("accounts.json");
+        std::fs::write(&path, "{not valid json")?;
+        let store = CloudAccountStore::new(
+            &path,
+            Arc::new(crate::secret::AesGcmSecretProtector::new(&[7_u8; 32])?),
+        )?;
+        let profile = CloudAccountProfile {
+            display_name: "New".to_owned(),
+            ..CloudAccountProfile::default()
+        };
+
+        let result = store.prepare_upserts_json(&[profile]);
+        assert!(
+            result.is_err(),
+            "corrupt existing store must not be silently replaced"
+        );
+        Ok(())
+    }
 }
 
 /// A user-visible cloud account.
@@ -301,7 +323,7 @@ impl CloudAccountStore {
         profiles: &[CloudAccountProfile],
     ) -> Result<Vec<u8>, AccountError> {
         let _state = self.lock()?;
-        let mut accounts = self.read_persisted_without_recovery();
+        let mut accounts = self.read_persisted_without_recovery()?;
         for profile in profiles {
             if profile.display_name.trim().is_empty() {
                 return Err(AccountError::DisplayNameRequired);
@@ -329,13 +351,13 @@ impl CloudAccountStore {
         serde_json::to_vec_pretty(&accounts).map_err(AccountError::from)
     }
 
-    fn read_persisted_without_recovery(&self) -> Vec<PersistedAccount> {
-        let Ok(json) = std::fs::read_to_string(&self.file_path) else {
-            return Vec::new();
-        };
-        serde_json::from_str::<Vec<Option<PersistedAccount>>>(&json)
-            .map(|accounts| accounts.into_iter().flatten().collect())
-            .unwrap_or_default()
+    fn read_persisted_without_recovery(&self) -> Result<Vec<PersistedAccount>, AccountError> {
+        if !self.file_path.exists() {
+            return Ok(Vec::new());
+        }
+        let json = std::fs::read_to_string(&self.file_path)?;
+        let accounts = serde_json::from_str::<Vec<Option<PersistedAccount>>>(&json)?;
+        Ok(accounts.into_iter().flatten().collect())
     }
 
     /// Activates the account `id` for `provider`.

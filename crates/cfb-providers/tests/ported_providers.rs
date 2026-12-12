@@ -2145,6 +2145,55 @@ impl SecretProtector for FailOnProtect {
 }
 
 #[tokio::test]
+async fn rejected_saved_password_is_removed_when_replacement_not_remembered() {
+    let server = LoopbackServer::start(|req: &LoopbackRequest| {
+        if req.header("authorization") == Some("Basic c2hhcmU6Y29ycmVjdC1wYXNzd29yZA==") {
+            LoopbackResponse::new(207, ALLSYNC_XML.as_bytes().to_vec())
+                .header("Content-Type", "application/xml; charset=utf-8")
+        } else {
+            LoopbackResponse::new(401, Vec::new())
+        }
+    });
+    let source = server.url("s/share");
+    let scope = ShareCredentialCacheCodec::scope_key(&source, "share");
+    let (provider, saved) = allsync_provider(BTreeMap::from([(
+        scope.clone(),
+        "stale-password".to_owned(),
+    )]));
+
+    struct NoRememberBroker;
+    impl CredentialBroker for NoRememberBroker {
+        fn request<'a>(&'a self, _prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>> {
+            Box::pin(async {
+                Some(Credentials {
+                    password: "correct-password".to_owned(),
+                    remember: false,
+                    ..Credentials::default()
+                })
+            })
+        }
+    }
+
+    let context =
+        CloudProviderLoadContext::default().with_credential_broker(Arc::new(NoRememberBroker));
+    let loaded = provider
+        .load(&context, source.as_ref(), None, &token())
+        .await
+        .unwrap_or_else(|e| panic!("allsync load: {e}"));
+
+    assert_eq!(loaded.folder.name, "share");
+    assert_eq!(server.request_count(), 2);
+    let saved_map = saved
+        .lock()
+        .map_or_else(|_| None, |slot| slot.clone())
+        .unwrap_or_else(|| panic!("password store should be rewritten"));
+    assert!(
+        !saved_map.contains_key(&scope),
+        "stale saved password must be removed when replacement is not remembered: {saved_map:?}"
+    );
+}
+
+#[tokio::test]
 async fn allsync_failed_password_save_is_not_silently_discarded() {
     let xml = "<d:multistatus xmlns:d='DAV:'><d:response><d:href>/public.php/webdav/file.bin</d:href><d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>";
     let server = LoopbackServer::start(|_req: &LoopbackRequest| {
