@@ -11,6 +11,10 @@ use tokio::sync::Mutex;
 
 const HISTORY_SECRET_PURPOSE: &[u8] = b"CloudFolderBrowser.DownloadHistory.v1";
 
+/// C# `CloudServiceType.Mega` value persisted in `CloudService`.
+const MEGA_CLOUD_SERVICE: i32 = 1;
+const MEGA_NATIVE_ROUTE_NAME: &str = "MEGA native";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DownloadStatus {
     #[default]
@@ -121,7 +125,32 @@ impl DownloadHistoryEntry {
         }
     }
 
+    /// Whether this entry came from a native MEGA download. Its persisted
+    /// `source_url` is the CDN URL of the *encrypted* payload; the file
+    /// key, IV and meta-MAC needed to decrypt it are not part of the
+    /// history entry, so it can never be faithfully retried from history
+    /// (mirrors the C# retry filter, which excludes every
+    /// `CloudServiceType.Mega` entry). Any one of the markers written by
+    /// the native MEGA path — the Mega cloud service (also the only
+    /// marker on legacy entries predating the route fields) or the
+    /// `mega-native` effective route — identifies such an entry.
+    #[must_use]
+    pub fn is_native_mega(&self) -> bool {
+        self.cloud_service == MEGA_CLOUD_SERVICE
+            || self
+                .effective_route_id
+                .trim()
+                .eq_ignore_ascii_case(cfb_net::route_ids::MEGA_NATIVE)
+            || self
+                .effective_route_name
+                .trim()
+                .eq_ignore_ascii_case(MEGA_NATIVE_ROUTE_NAME)
+    }
+
     pub fn to_retry_job(&self) -> Option<crate::DownloadJob> {
+        if self.is_native_mega() {
+            return None;
+        }
         let url = reqwest::Url::parse(&self.source_url).ok()?;
         if !matches!(url.scheme(), "http" | "https")
             || self.expected_size < 0

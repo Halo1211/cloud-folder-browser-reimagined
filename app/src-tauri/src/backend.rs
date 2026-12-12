@@ -159,6 +159,10 @@ impl AppState {
             &settings.protected_archive_password,
         );
         let theme_mode = settings.theme_mode;
+        // C# restores `lastSyncFolderPath` into the sync-folder box on
+        // startup (`MainForm` constructor); mirror that here.
+        let local_folder = (!settings.last_sync_folder_path.trim().is_empty())
+            .then(|| PathBuf::from(&settings.last_sync_folder_path));
         let global_limits = Arc::new(global_limits_from_settings(&settings));
         let provider_proxy_rules = read_json_or_default::<Vec<StoredProxyRule>>(
             &data_directory.join("provider-proxy-rules.json"),
@@ -179,7 +183,7 @@ impl AppState {
                 shares,
                 remote_folder: None,
                 mega_nodes: Vec::new(),
-                local_folder: None,
+                local_folder,
                 comparison: Vec::new(),
                 plan: Vec::new(),
                 queue: HashMap::new(),
@@ -289,7 +293,13 @@ impl AppState {
         let mut state = self.backend.lock().await;
         let mut settings = state.settings.clone();
         settings.theme_mode = mode;
-        write_json(&self.data_directory.join("settings.json"), &settings)?;
+        // The in-memory settings carry the *plaintext* proxy/archive
+        // passwords; only their protected forms may reach disk (as in
+        // `save_settings`).
+        write_json(
+            &self.data_directory.join("settings.json"),
+            &persisted_settings(&settings),
+        )?;
         state.theme_mode = mode;
         state.settings = settings;
         Ok(mode)
@@ -433,7 +443,16 @@ impl AppState {
             ));
         }
         let mut state = self.backend.lock().await;
+        // C# `browseSyncFolder_button_Click` persists the chosen folder to
+        // `lastSyncFolderPath` and restores it on the next start.
+        let mut settings = state.settings.clone();
+        settings.last_sync_folder_path = path.to_string_lossy().into_owned();
+        write_json(
+            &self.data_directory.join("settings.json"),
+            &persisted_settings(&settings),
+        )?;
         state.local_folder = Some(path);
+        state.settings = settings;
         state.comparison.clear();
         state.plan.clear();
         drop(state);
@@ -551,7 +570,7 @@ impl AppState {
         self: &Arc<Self>,
         app: tauri::AppHandle,
     ) -> Result<Vec<TransferJob>, AppError> {
-        let (plan, settings, mega_nodes) = {
+        let (plan, settings, mega_nodes, local_folder) = {
             let state = self.backend.lock().await;
             (
                 state
@@ -562,6 +581,7 @@ impl AppState {
                     .collect::<Vec<_>>(),
                 state.settings.clone(),
                 state.mega_nodes.clone(),
+                state.local_folder.clone(),
             )
         };
         let config = download_configuration(&settings);
@@ -577,7 +597,10 @@ impl AppState {
                 .map_err(backend_error)?;
             if settings.folder_new_files {
                 let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
-                destination = new_files_destination(&destination, &day, &file_name);
+                let root = local_folder
+                    .as_deref()
+                    .unwrap_or_else(|| destination.parent().unwrap_or_else(|| Path::new(".")));
+                destination = new_files_destination(root, &item.file.path, &file_name, &day)?;
             }
             let mut file = item.file;
             file.local_name_override.clone_from(&file_name);
@@ -647,10 +670,30 @@ impl AppState {
     }
 
     pub async fn control_transfer(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         action: TransferAction,
+        app: tauri::AppHandle,
     ) -> Result<Vec<TransferJob>, AppError> {
+        // A paused transfer whose manager run already finished has no
+        // control left to resume; restart it from its history `.part`
+        // instead of reporting it missing. (While the run is still alive
+        // the control exists and resume happens in place below.) Native
+        // MEGA rows are refused by `retry_history` there, since their
+        // history URL alone cannot decrypt the CDN payload.
+        if action == TransferAction::Resume {
+            let stale_paused = {
+                let state = self.backend.lock().await;
+                !state.controls.contains_key(id)
+                    && state
+                        .queue
+                        .get(id)
+                        .is_some_and(|job| job.status == DownloadJobStatus::Paused)
+            };
+            if stale_paused {
+                return self.retry_history(&[id.to_owned()], app).await;
+            }
+        }
         let mut state = self.backend.lock().await;
         let control = state
             .controls
@@ -711,21 +754,13 @@ impl AppState {
                 .iter()
                 .find(|entry| &entry.id == id)
                 .ok_or_else(|| AppError::NotFound(format!("history entry {id}")))?;
-            let job = entry.to_retry_job().ok_or_else(|| {
-                AppError::Validation(format!("{} cannot be resumed.", entry.file_name))
-            })?;
+            let job = history_retry_job(entry)?;
             {
                 let state = self.backend.lock().await;
-                if state.controls.contains_key(id)
-                    || state.queue.get(id).is_some_and(|job| {
-                        matches!(
-                            job.status,
-                            DownloadJobStatus::Queued
-                                | DownloadJobStatus::Downloading
-                                | DownloadJobStatus::Paused
-                        )
-                    })
-                {
+                if retry_is_blocked(
+                    state.controls.contains_key(id),
+                    state.queue.get(id).map(|job| job.status),
+                ) {
                     return Err(AppError::Validation(format!(
                         "Download {id} is already active."
                     )));
@@ -758,16 +793,10 @@ impl AppState {
             let control = manager.control();
             {
                 let mut state = self.backend.lock().await;
-                if state.controls.contains_key(id)
-                    || state.queue.get(id).is_some_and(|job| {
-                        matches!(
-                            job.status,
-                            DownloadJobStatus::Queued
-                                | DownloadJobStatus::Downloading
-                                | DownloadJobStatus::Paused
-                        )
-                    })
-                {
+                if retry_is_blocked(
+                    state.controls.contains_key(id),
+                    state.queue.get(id).map(|job| job.status),
+                ) {
                     return Err(AppError::Validation(format!(
                         "Download {id} is already active."
                     )));
@@ -1012,6 +1041,11 @@ impl AppState {
         if settings.archive_password.is_empty() {
             settings.archive_password = previous.archive_password;
         }
+        // The settings dialog has no field for the sync folder; an empty
+        // value means "unchanged", like the password fields above.
+        if settings.last_sync_folder_path.trim().is_empty() {
+            settings.last_sync_folder_path = previous.last_sync_folder_path;
+        }
         settings.protected_proxy_password = cfb_accounts::protect_to_base64(
             self.protector.as_ref(),
             cfb_accounts::PROXY_SECRET_PURPOSE,
@@ -1024,9 +1058,7 @@ impl AppState {
             &settings.archive_password,
         )
         .map_err(backend_error)?;
-        let mut persisted = settings.clone();
-        persisted.proxy_password.clear();
-        persisted.archive_password.clear();
+        let persisted = persisted_settings(&settings);
         write_json(&self.data_directory.join("settings.json"), &persisted)?;
         let mut state = self.backend.lock().await;
         state.theme_mode = settings.theme_mode;
@@ -1507,6 +1539,11 @@ impl AppState {
             cfb_accounts::PROXY_SECRET_PURPOSE,
             &app_settings.protected_proxy_password,
         );
+        // `ui_settings` starts the protected forms empty; carry the prepared
+        // ones over or the persisted settings lose both passwords on the
+        // next start (only the plaintext, kept in memory, would survive).
+        settings.protected_proxy_password = app_settings.protected_proxy_password.clone();
+        settings.protected_archive_password = app_settings.protected_archive_password.clone();
         settings.theme_mode = match document.settings.theme_mode {
             1 => ThemeMode::Light,
             2 => ThemeMode::Dark,
@@ -1531,9 +1568,7 @@ impl AppState {
                     .map_err(backend_error)?,
             )
             .map_err(backend_error)?;
-        let mut persisted_settings = settings.clone();
-        persisted_settings.proxy_password.clear();
-        persisted_settings.archive_password.clear();
+        let persisted_settings = persisted_settings(&settings);
         let files = [
             ImportFile {
                 target: self.data_directory.join("accounts.json"),
@@ -1564,6 +1599,8 @@ impl AppState {
         let mut state = self.backend.lock().await;
         state.settings = settings;
         state.theme_mode = state.settings.theme_mode;
+        state.local_folder = (!state.settings.last_sync_folder_path.trim().is_empty())
+            .then(|| PathBuf::from(&state.settings.last_sync_folder_path));
         state.provider_proxy_rules = stored_rules;
         state.shares = shares;
         state.remote_folder = None;
@@ -2229,6 +2266,16 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AppError> {
     }
 }
 
+/// Settings as written to `settings.json`: the plaintext proxy/archive
+/// passwords are blanked (only their `protected_*` forms are stored), every
+/// other field is persisted as-is.
+fn persisted_settings(settings: &Settings) -> Settings {
+    let mut persisted = settings.clone();
+    persisted.proxy_password.clear();
+    persisted.archive_password.clear();
+    persisted
+}
+
 struct ImportFile {
     target: PathBuf,
     contents: Vec<u8>,
@@ -2424,13 +2471,56 @@ fn mega_download_request(node_id: &str) -> serde_json::Value {
     serde_json::json!({"a": "g", "g": 1, "n": node_id})
 }
 
-fn new_files_destination(destination: &Path, day: &str, file_name: &str) -> PathBuf {
-    destination
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("0_New Files")
-        .join(day)
-        .join(file_name)
+/// `<local root>/0_New Files/<day>/<cloud path>`, mirroring the C#
+/// constructors: `DownloadFolderPath` is `<base>/0_New Files/<date>` and
+/// the file's save path is
+/// `GetSafeDownloadPath(DownloadFolderPath, ApplyFileNameOverride(path, override))`.
+/// The override substitution applies the established rename handling
+/// (the sanitized target name replaces the final segment) and
+/// `get_safe_download_path` sanitizes every remaining segment — nested
+/// folders included — and guarantees the result stays under the dated
+/// folder, instead of joining the raw cloud path by hand.
+fn new_files_destination(
+    local_root: &Path,
+    cloud_path: &str,
+    file_name: &str,
+    day: &str,
+) -> Result<PathBuf, AppError> {
+    let dated_root = local_root.join("0_New Files").join(day);
+    let effective_cloud_path = cfb_model::paths::apply_file_name_override(cloud_path, file_name);
+    cfb_model::paths::get_safe_download_path(&dated_root, &effective_cloud_path)
+        .map_err(backend_error)
+}
+
+/// Builds the retry job for a history entry. Native MEGA entries are
+/// refused with the C# guidance (their persisted URL is the encrypted
+/// CDN payload, without the node metadata needed to decrypt it); plain
+/// HTTP entries retry as before.
+fn history_retry_job(entry: &DownloadHistoryEntry) -> Result<DownloadJob, AppError> {
+    entry.to_retry_job().ok_or_else(|| {
+        if entry.is_native_mega() {
+            AppError::Validation(
+                "MEGA jobs need their encrypted node metadata. Reload the original \
+                 MEGA share, then compare again to retry those files."
+                    .into(),
+            )
+        } else {
+            AppError::Validation(format!("{} cannot be resumed.", entry.file_name))
+        }
+    })
+}
+
+/// Whether a history retry must be refused because the transfer is still
+/// live: a registered control (manager run in flight, possibly paused and
+/// resumable in place) or a queued/downloading queue row. A paused row
+/// with no control is the leftover of a finished-but-paused run; retrying
+/// it from `.part` is exactly how it resumes.
+fn retry_is_blocked(has_control: bool, queue_status: Option<DownloadJobStatus>) -> bool {
+    has_control
+        || matches!(
+            queue_status,
+            Some(DownloadJobStatus::Queued | DownloadJobStatus::Downloading)
+        )
 }
 
 fn retry_status_allowed(status: DownloadStatus) -> bool {
@@ -3075,6 +3165,14 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
         flare_solverr_timeout_seconds: settings.flare_solverr_timeout_seconds as i32,
         use_progress_bar: settings.use_progress_bar,
         fog_link_address: settings.fog_link_address.clone(),
+        // C# captures `value.themeMode` / `value.lastSyncFolderPath`; both
+        // were previously left at the snapshot default and lost on import.
+        theme_mode: match settings.theme_mode {
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+            ThemeMode::System => 0,
+        },
+        last_sync_folder_path: settings.last_sync_folder_path.clone(),
         preferred_debrid_account_id: route_ids::account_id_from_route_id(
             &settings.preferred_debrid_route_id,
         )
@@ -3127,6 +3225,7 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
         },
         use_progress_bar: settings.use_progress_bar,
         fog_link_address: settings.fog_link_address.clone(),
+        last_sync_folder_path: settings.last_sync_folder_path.clone(),
     }
 }
 
@@ -3170,6 +3269,7 @@ impl Default for Settings {
             preferred_debrid_route_id: "auto".into(),
             use_progress_bar: true,
             fog_link_address: String::new(),
+            last_sync_folder_path: String::new(),
         }
     }
 }
@@ -3238,15 +3338,105 @@ mod app_regression_tests {
     }
 
     #[test]
-    fn new_files_are_placed_under_dated_subfolder() {
+    fn new_files_are_placed_under_dated_subfolder() -> Result<(), AppError> {
+        // C# `DownloadFolderPath` is `<sync root>/0_New Files/<date>` and the
+        // file's relative cloud path is appended below it (via
+        // `GetSafeDownloadPath`, which absolutizes the root), so a nested
+        // file lands under the sync root, not inside its mirrored subfolder.
+        let root = std::path::absolute(Path::new("Downloads")).map_err(backend_error)?;
+        let dated_root = root.join("0_New Files").join("2026-12-12");
+        assert_eq!(
+            new_files_destination(&root, "/videos/2026/clip.mp4", "clip.mp4", "2026-12-12")?,
+            dated_root.join("videos").join("2026").join("clip.mp4")
+        );
+        assert_eq!(
+            new_files_destination(&root, "/example.zip", "example.zip", "2026-12-12")?,
+            dated_root.join("example.zip")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn new_files_destination_sanitizes_nested_folders_and_file_names() -> Result<(), AppError> {
+        // Ordinary Windows-illegal names — a reserved device name and
+        // invalid filename characters, in nested folders as well as in the
+        // file name itself — must be sanitized by the same
+        // `GetSafeDownloadPath` handling used for regular destinations,
+        // not joined onto the dated folder verbatim.
+        let root = std::path::absolute(Path::new("Downloads")).map_err(backend_error)?;
+        let dated_root = root.join("0_New Files").join("2026-12-12");
+        assert_eq!(
+            new_files_destination(&root, "/videos/2026/CON.txt", "CON.txt", "2026-12-12")?,
+            dated_root.join("videos").join("2026").join("_CON.txt")
+        );
         assert_eq!(
             new_files_destination(
-                Path::new("Downloads/example.zip"),
-                "2026-12-12",
-                "example.zip"
-            ),
-            PathBuf::from("Downloads/0_New Files/2026-12-12/example.zip")
+                &root,
+                "/my:videos/2026/clip*.mp4",
+                "clip*.mp4",
+                "2026-12-12"
+            )?,
+            dated_root.join("my_videos").join("2026").join("clip_.mp4")
         );
+        // The rename override replaces the final cloud segment (and is
+        // sanitized as part of the same established handling).
+        assert_eq!(
+            new_files_destination(&root, "/videos/2026/clip.mp4", "renamed?.mp4", "2026-12-12")?,
+            dated_root.join("videos").join("2026").join("renamed_.mp4")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn history_retry_refuses_native_mega_but_retains_http_retries() {
+        // The stale-Resume path delegates to `retry_history`, which builds
+        // its jobs through `history_retry_job`: a native MEGA entry (whose
+        // persisted URL is the encrypted CDN payload) must be refused,
+        // while plain HTTP entries keep retrying.
+        let mut mega = DownloadHistoryEntry::new(
+            "mega.bin",
+            std::env::temp_dir()
+                .join("mega.bin")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        mega.cloud_service = 1;
+        mega.effective_route_id = "mega-native".into();
+        mega.effective_route_name = "MEGA native".into();
+        mega.source_url = "https://cdn.example/mega.bin".into();
+        let refused = history_retry_job(&mega);
+        assert!(
+            matches!(&refused, Err(AppError::Validation(message)) if message.contains("encrypted node metadata"))
+        );
+
+        let mut plain = DownloadHistoryEntry::new(
+            "plain.bin",
+            std::env::temp_dir()
+                .join("plain.bin")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        plain.cloud_service = 6;
+        plain.source_url = "https://files.example/plain.bin".into();
+        let retried = history_retry_job(&plain);
+        assert!(
+            matches!(&retried, Ok(job) if job.source_url() == "https://files.example/plain.bin")
+        );
+    }
+
+    #[test]
+    fn retry_is_blocked_only_by_a_live_or_active_transfer() {
+        // A paused row whose manager already finished (control removed) is
+        // stale: history retry must be allowed to restart it from `.part`.
+        assert!(!retry_is_blocked(false, Some(DownloadJobStatus::Paused)));
+        assert!(retry_is_blocked(true, Some(DownloadJobStatus::Paused)));
+        assert!(retry_is_blocked(
+            false,
+            Some(DownloadJobStatus::Downloading)
+        ));
+        assert!(retry_is_blocked(false, Some(DownloadJobStatus::Queued)));
+        assert!(!retry_is_blocked(false, None));
+        assert!(!retry_is_blocked(false, Some(DownloadJobStatus::Completed)));
     }
 
     #[test]

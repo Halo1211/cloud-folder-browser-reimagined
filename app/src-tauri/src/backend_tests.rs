@@ -72,6 +72,102 @@ async fn settings_passwords_are_protected_on_disk_and_round_trip_through_backup(
 }
 
 #[tokio::test]
+async fn theme_mode_change_does_not_write_plaintext_passwords_to_disk()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("theme-plaintext")?;
+    let state = AppState::for_test(&directory)?;
+    let mut settings = state.get_settings().await;
+    settings.proxy_password = "theme-proxy-secret".into();
+    settings.archive_password = "theme-archive-secret".into();
+    state.save_settings(settings).await?;
+
+    state.set_theme_mode(crate::model::ThemeMode::Dark).await?;
+
+    let persisted = std::fs::read_to_string(directory.join("settings.json"))?;
+    assert!(!persisted.contains("theme-proxy-secret"));
+    assert!(!persisted.contains("theme-archive-secret"));
+    drop(state);
+
+    let restored = AppState::for_test(&directory)?;
+    let settings = restored.get_settings().await;
+    assert_eq!(settings.proxy_password, "theme-proxy-secret");
+    assert_eq!(settings.archive_password, "theme-archive-secret");
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_round_trip_preserves_the_theme_mode() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("backup-theme-source")?;
+    let source = AppState::for_test(&directory)?;
+    source.set_theme_mode(crate::model::ThemeMode::Dark).await?;
+    let backup = source.export_settings_backup("backup-password").await?;
+
+    let restored_directory = temporary_directory("backup-theme-target")?;
+    let restored = AppState::for_test(&restored_directory)?;
+    restored
+        .import_settings_backup(&backup, "backup-password")
+        .await?;
+
+    assert_eq!(
+        restored.snapshot().await?.theme_mode,
+        crate::model::ThemeMode::Dark
+    );
+    std::fs::remove_dir_all(directory)?;
+    std::fs::remove_dir_all(restored_directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn imported_settings_passwords_survive_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("backup-passwords-source")?;
+    let source = AppState::for_test(&directory)?;
+    let mut settings = source.get_settings().await;
+    settings.proxy_password = "imported-proxy-pass".into();
+    settings.archive_password = "imported-archive-pass".into();
+    source.save_settings(settings).await?;
+    let backup = source.export_settings_backup("backup-password").await?;
+
+    let target_directory = temporary_directory("backup-passwords-target")?;
+    let target = AppState::for_test(&target_directory)?;
+    target
+        .import_settings_backup(&backup, "backup-password")
+        .await?;
+    drop(target);
+
+    let restored = AppState::for_test(&target_directory)?;
+    let settings = restored.get_settings().await;
+    assert_eq!(settings.proxy_password, "imported-proxy-pass");
+    assert_eq!(settings.archive_password, "imported-archive-pass");
+    let persisted = std::fs::read_to_string(target_directory.join("settings.json"))?;
+    assert!(!persisted.contains("imported-proxy-pass"));
+    assert!(!persisted.contains("imported-archive-pass"));
+    std::fs::remove_dir_all(directory)?;
+    std::fs::remove_dir_all(target_directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_folder_is_restored_after_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("local-folder-persist")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    std::fs::write(local.join("kept.txt"), b"kept")?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+    drop(state);
+
+    let restored = AppState::for_test(&directory)?;
+    let snapshot = restored.snapshot().await?;
+    assert_eq!(snapshot.local_folder_path, local.to_string_lossy());
+    assert_eq!(snapshot.local_tree[0].children.len(), 1);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shares_are_saved_reloaded_and_last_share_cannot_be_deleted()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = temporary_directory("shares")?;

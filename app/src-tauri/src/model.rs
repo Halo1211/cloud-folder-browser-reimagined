@@ -299,6 +299,11 @@ pub struct Settings {
     /// provider health checks add no FogLink target (C# default).
     #[serde(default)]
     pub fog_link_address: String,
+    /// Last local sync folder (`lastSyncFolderPath` in C#), restored on
+    /// startup; empty = never chosen. The settings dialog does not edit it,
+    /// so an empty value on save keeps the stored one.
+    #[serde(default)]
+    pub last_sync_folder_path: String,
 }
 
 impl Settings {

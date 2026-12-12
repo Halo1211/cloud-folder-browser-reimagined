@@ -920,6 +920,62 @@ mod tests {
     }
 
     #[test]
+    fn history_retry_job_refuses_native_mega_entries() {
+        let directory = TempDir::new().unwrap();
+
+        // A native MEGA job round-tripped through history: the persisted
+        // `SourceUrl` is the CDN URL for the encrypted payload, without the
+        // file key/IV/MAC needed to decrypt it, so it must never be retried
+        // as a plain HTTP download (that would write ciphertext to disk).
+        let job = DownloadJob::mega(
+            "mega-retry",
+            "mega.bin",
+            MegaDownloadSource {
+                url: "https://cdn.example/mega.bin".into(),
+                file_key: vec![7; 16],
+                iv: vec![9; 8],
+                meta_mac: vec![0; 8],
+                expected_cipher_size: Some(10),
+            },
+            directory.path().join("mega.bin"),
+            Some(10),
+        );
+        let entry = job.history_entry();
+        assert!(entry.is_native_mega());
+        assert!(entry.to_retry_job().is_none());
+
+        // Legacy MEGA entries (C# `CloudServiceType.Mega` = 1) may lack the
+        // newer route fields entirely and must still be refused.
+        let mut legacy = history_entry(directory.path().join("legacy.bin"));
+        legacy.cloud_service = 1;
+        legacy.effective_route_id.clear();
+        legacy.effective_route_name.clear();
+        assert!(legacy.is_native_mega());
+        assert!(legacy.to_retry_job().is_none());
+
+        // The native route marker alone (service lost or mislabelled) must
+        // also refuse the retry.
+        let mut routed = history_entry(directory.path().join("routed.bin"));
+        routed.effective_route_id = cfb_net::route_ids::MEGA_NATIVE.into();
+        assert!(routed.is_native_mega());
+        assert!(routed.to_retry_job().is_none());
+    }
+
+    #[test]
+    fn history_retry_job_still_retries_plain_http_entries() {
+        let directory = TempDir::new().unwrap();
+        let mut entry = history_entry(directory.path().join("plain.bin"));
+        entry.effective_route_id = "direct".into();
+        entry.effective_route_name = "Direct".into();
+
+        assert!(!entry.is_native_mega());
+        let retry = entry.to_retry_job().unwrap();
+
+        assert!(matches!(retry.source, DownloadSource::Http { .. }));
+        assert_eq!(retry.source_url(), entry.source_url);
+    }
+
+    #[test]
     fn bandwidth_configuration_uses_cfb_net_limiter() {
         let limiter = BandwidthLimiter::new(64);
         assert!(limiter.is_limited());

@@ -115,10 +115,11 @@ pub async fn list_queue(state: State<'_, Arc<AppState>>) -> Result<Vec<TransferJ
 #[tauri::command]
 pub async fn control_transfer(
     state: State<'_, Arc<AppState>>,
+    app: AppHandle,
     id: String,
     action: TransferAction,
 ) -> Result<Vec<TransferJob>, AppError> {
-    state.control_transfer(&id, action).await
+    state.inner().control_transfer(&id, action, app).await
 }
 
 #[tauri::command]
