@@ -285,6 +285,45 @@ impl AppState {
         })
     }
 
+    /// Starts a comparison generation. A result may only be committed while
+    /// its generation is still the latest one.
+    fn begin_comparison(&self) -> u64 {
+        self.comparison_requests.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn comparison_is_current(&self, request_id: u64) -> bool {
+        self.comparison_requests.load(Ordering::Relaxed) == request_id
+    }
+
+    /// Supersedes a comparison that is still running so its result cannot
+    /// repopulate the preview after the share, local folder, or saved state
+    /// it was computed from changed. Called under the backend lock, after
+    /// the state switch, so a comparison that starts afterwards reads the
+    /// new state.
+    fn invalidate_comparison(&self) {
+        self.comparison_requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Publishes a finished comparison only when no newer request (or state
+    /// switch) superseded it while it was running.
+    async fn commit_comparison(
+        &self,
+        request_id: u64,
+        rows: Vec<ComparisonRow>,
+        plan: Vec<SyncPlanItem>,
+    ) -> Result<Vec<ComparisonRow>, AppError> {
+        if !self.comparison_is_current(request_id) {
+            return Err(comparison_superseded());
+        }
+        let mut state = self.backend.lock().await;
+        if !self.comparison_is_current(request_id) {
+            return Err(comparison_superseded());
+        }
+        state.comparison.clone_from(&rows);
+        state.plan = plan;
+        Ok(rows)
+    }
+
     pub async fn theme_mode(&self) -> ThemeMode {
         self.backend.lock().await.theme_mode
     }
@@ -346,6 +385,7 @@ impl AppState {
         state.mega_nodes.clear();
         state.comparison.clear();
         state.plan.clear();
+        self.invalidate_comparison();
         write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         Ok(state.shares.shares.clone())
     }
@@ -374,6 +414,7 @@ impl AppState {
         state.mega_nodes.clear();
         state.comparison.clear();
         state.plan.clear();
+        self.invalidate_comparison();
         write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         Ok(state.shares.shares.clone())
     }
@@ -430,6 +471,7 @@ impl AppState {
         state.mega_nodes = mega_nodes;
         state.comparison.clear();
         state.plan.clear();
+        self.invalidate_comparison();
         write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         drop(state);
         self.snapshot().await
@@ -455,6 +497,7 @@ impl AppState {
         state.settings = settings;
         state.comparison.clear();
         state.plan.clear();
+        self.invalidate_comparison();
         drop(state);
         self.snapshot().await
     }
@@ -466,7 +509,7 @@ impl AppState {
         if selected_paths.is_empty() {
             return Ok(Vec::new());
         }
-        let request_id = self.comparison_requests.fetch_add(1, Ordering::Relaxed) + 1;
+        let request_id = self.begin_comparison();
         let (remote, local_path, settings) = {
             let state = self.backend.lock().await;
             (
@@ -509,24 +552,14 @@ impl AppState {
             )
         })
         .await?;
-        if self.comparison_requests.load(Ordering::Relaxed) != request_id {
-            return Err(AppError::Validation(
-                "Comparison was superseded by a newer request.".into(),
-            ));
+        if !self.comparison_is_current(request_id) {
+            return Err(comparison_superseded());
         }
         let mut rows: Vec<ComparisonRow> = plan.iter().map(comparison_row).collect();
         for row in &mut rows {
             row.id = format!("{request_id}:{}", row.id);
         }
-        let mut state = self.backend.lock().await;
-        if self.comparison_requests.load(Ordering::Relaxed) != request_id {
-            return Err(AppError::Validation(
-                "Comparison was superseded by a newer request.".into(),
-            ));
-        }
-        state.comparison.clone_from(&rows);
-        state.plan = plan;
-        Ok(rows)
+        self.commit_comparison(request_id, rows, plan).await
     }
 
     pub async fn save_comparison(
@@ -1607,6 +1640,7 @@ impl AppState {
         state.mega_nodes.clear();
         state.comparison.clear();
         state.plan.clear();
+        self.invalidate_comparison();
         if let Ok(mut limits) = self.global_limits.write() {
             *limits = Arc::new(global_limits_from_settings(&state.settings));
         }
@@ -2363,6 +2397,10 @@ fn cleanup_import_files(temporaries: &[PathBuf]) {
     for temporary in temporaries {
         let _ = fs::remove_file(temporary);
     }
+}
+
+fn comparison_superseded() -> AppError {
+    AppError::Validation("Comparison was superseded by a newer request.".into())
 }
 
 fn backend_error(error: impl std::fmt::Display) -> AppError {
@@ -3451,6 +3489,119 @@ mod app_regression_tests {
         settings.flare_solverr_timeout_seconds = 0;
         let enabled = provider_load_context(&settings, network);
         assert!(format!("{enabled:?}").contains("has_flare_solverr: true"));
+    }
+
+    #[tokio::test]
+    async fn switching_the_local_folder_invalidates_an_in_flight_comparison() -> Result<(), AppError>
+    {
+        let directory = scratch_directory();
+        fs::create_dir_all(&directory).map_err(backend_error)?;
+        let first = directory.join("first");
+        let second = directory.join("second");
+        fs::create_dir_all(&first).map_err(backend_error)?;
+        fs::create_dir_all(&second).map_err(backend_error)?;
+        let state = AppState::for_test(&directory)?;
+        state
+            .select_local_folder(first.to_string_lossy().as_ref())
+            .await?;
+        let request_id = state.begin_comparison();
+
+        state
+            .select_local_folder(second.to_string_lossy().as_ref())
+            .await?;
+
+        assert!(
+            state
+                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .await
+                .is_err()
+        );
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saving_a_share_invalidates_an_in_flight_comparison() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        fs::create_dir_all(&directory).map_err(backend_error)?;
+        let state = AppState::for_test(&directory)?;
+        let request_id = state.begin_comparison();
+
+        state
+            .save_share(Share {
+                id: "share-in-flight".into(),
+                name: "In flight".into(),
+                provider: "MEGA".into(),
+                key: "https://mega.nz/folder/in-flight#key".into(),
+                created_utc: "2026-01-01T00:00:00Z".into(),
+            })
+            .await?;
+
+        assert!(
+            state
+                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .await
+                .is_err()
+        );
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_a_share_invalidates_an_in_flight_comparison() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        fs::create_dir_all(&directory).map_err(backend_error)?;
+        let state = AppState::for_test(&directory)?;
+        for id in ["first-share", "second-share"] {
+            state
+                .save_share(Share {
+                    id: id.into(),
+                    name: id.into(),
+                    provider: "MEGA".into(),
+                    key: format!("https://mega.nz/folder/{id}#key"),
+                    created_utc: "2026-01-01T00:00:00Z".into(),
+                })
+                .await?;
+        }
+        let request_id = state.begin_comparison();
+
+        state.delete_share("first-share").await?;
+
+        assert!(
+            state
+                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .await
+                .is_err()
+        );
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn importing_a_backup_invalidates_an_in_flight_comparison() -> Result<(), AppError> {
+        let source_directory = scratch_directory();
+        fs::create_dir_all(&source_directory).map_err(backend_error)?;
+        let source = AppState::for_test(&source_directory)?;
+        let backup = source.export_settings_backup("backup-password").await?;
+
+        let target_directory = scratch_directory();
+        fs::create_dir_all(&target_directory).map_err(backend_error)?;
+        let target = AppState::for_test(&target_directory)?;
+        let request_id = target.begin_comparison();
+
+        target
+            .import_settings_backup(&backup, "backup-password")
+            .await?;
+
+        assert!(
+            target
+                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .await
+                .is_err()
+        );
+        fs::remove_dir_all(source_directory).map_err(backend_error)?;
+        fs::remove_dir_all(target_directory).map_err(backend_error)?;
+        Ok(())
     }
 }
 
