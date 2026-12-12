@@ -14,9 +14,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-dotnet@v6.0.0
+      - uses: actions/setup-node@v4
         with:
-          global-json-file: global.json
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build release package
         shell: pwsh
         run: ./tools/Build-Release.ps1 -ExpectedVersion ($env:GITHUB_REF_NAME -replace '^v', '')
@@ -25,9 +28,9 @@ jobs:
         with:
           fail_on_unmatched_files: true
           make_latest: true
-          body_path: release/RELEASE_NOTES.md
+          generate_release_notes: true
           files: |
-            release/CloudFolderBrowser.exe
-            release/CloudFolderBrowser.dll.config
-            release/CloudFolderBrowser-Reimagined-v*-win-x64.zip
+            release/*.msi
+            release/*-setup.exe
+            release/*-portable-x64.zip
             release/SHA256SUMS.txt

@@ -1,23 +1,24 @@
 <div align="center">
-  <img src="CloudFolderBrowser/Assets/cloud-browser-icon.png" width="144" alt="Cloud Folder Browser Reimagined logo">
+  <img src="app/src-tauri/icons/128x128.png" width="128" alt="Cloud Folder Browser Reimagined logo">
   <h1>Cloud Folder Browser Reimagined</h1>
   <p>Browse public cloud shares, compare them with a local folder, and download the files you need.</p>
   <p>
     <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest"><img src="https://img.shields.io/badge/version-1.0.4-D6A15B" alt="Version 1.0.4"></a>
-    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/ci.yml"><img src="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/ci.yml/badge.svg" alt="Build status"></a>
+    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml"><img src="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml/badge.svg" alt="Rust build status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-20201D" alt="GPL-3.0 license"></a>
     <a href="#requirements"><img src="https://img.shields.io/badge/platform-Windows%20x64-20201D" alt="Windows x64"></a>
   </p>
 </div>
 
-![Main window](docs/screenshots/main-window.png)
+Rust and Tauri v2 are the primary application. The original C# WinForms solution is preserved under [old/](old/README.md) as a feature and test reference.
 
 ## Download
 
-Download the EXE or portable ZIP from the
-[latest release](https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest).
-Extract the ZIP into a writable folder and keep `CloudFolderBrowser.dll.config`
-beside the executable. The self-contained package includes the .NET runtime.
+Use the MSI, NSIS installer, or portable ZIP when available on the
+[releases page](https://github.com/Halo1211/cloud-folder-browser-reimagined/releases).
+Older releases may contain the WinForms edition. To run the portable Tauri
+edition, extract the ZIP to a writable folder and keep the `portable` marker
+beside the executable.
 
 1. Open the application and add a cloud share.
 2. Choose a local folder and select the remote folders to compare.
@@ -38,7 +39,7 @@ The executable is unsigned. Check `SHA256SUMS.txt` from the release before runni
 - DNS-over-HTTPS/TLS, custom DNS, HTTP(S)/SOCKS proxies, and per-provider routes.
 - Password-encrypted settings backups, JDownloader exports, and optional archive
   extraction and PAR2 repair.
-- Light, dark, and system themes, plus a versioned provider plug-in interface.
+- Light, dark, and system themes.
 
 See the [changelog](CHANGELOG.md) for the changes in v1.0.4.
 
@@ -62,8 +63,8 @@ Access depends on the provider, account plan, and supported host list.
 
 ## Requirements
 
-- Windows 10 or Windows 11, x64.
-- For source builds: the .NET 9 SDK selected by [global.json](global.json).
+- Windows 10 or Windows 11, x64, with Microsoft Edge WebView2 Runtime.
+- For source builds: stable Rust, Node.js 22 with npm, and the Visual Studio C++ build tools with a Windows SDK.
 
 Optional tools:
 
@@ -77,9 +78,11 @@ Optional tools:
 ```powershell
 git clone https://github.com/Halo1211/cloud-folder-browser-reimagined.git
 cd cloud-folder-browser-reimagined
-dotnet restore CloudFolderBrowser.sln
-dotnet build CloudFolderBrowser.sln -c Release --no-restore -p:TreatWarningsAsErrors=true
-dotnet test CloudFolderBrowser.Tests/CloudFolderBrowser.Tests.csproj -c Release --no-build --no-restore
+cargo test --locked --workspace
+Push-Location app
+npm ci
+npm run tauri -- dev
+Pop-Location
 ```
 
 Create the Windows x64 release package:
@@ -88,10 +91,8 @@ Create the Windows x64 release package:
 ./tools/Build-Release.ps1
 ```
 
-The script runs the tests, publishes the executable, and creates the ZIP,
-release notes, and SHA-256 checksums under `release/`. Local `portable.config`
-settings are preserved and excluded from the package. Version tags publish
-these assets through GitHub Actions.
+The script builds the MSI, NSIS installer, portable ZIP, and SHA-256 manifest
+under `release/`. The tag workflow publishes those assets.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development instructions and
 [docs/testing.md](docs/testing.md) for test coverage and known limits.
@@ -99,20 +100,19 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development instructions and
 ## Data and privacy
 
 Account data, download history, and checksum manifests are stored under
-`%LOCALAPPDATA%\CloudFolderBrowser`. Portable settings and saved folder lists
-can also reside beside the application or in its working directory.
-Credentials and history source URLs use Windows user-scoped encryption.
-Exported `.cfbackup` files use password-derived AES-GCM encryption.
+`%LOCALAPPDATA%\CloudFolderBrowser`. Portable mode uses a `data` directory
+beside the executable. Saved secrets use Windows Credential Manager and can
+require re-entry on a different PC. Exported `.cfbackup` files use
+password-derived AES-GCM encryption.
 
 Download destinations must use physical folders rather than junctions or
-symbolic links. Provider plug-ins execute in-process; install trusted DLLs only.
+symbolic links.
 See [SECURITY.md](SECURITY.md) before sharing logs or reporting a vulnerability.
 
-## Provider plug-ins
+## Provider extensions
 
-Place provider DLLs in a `Providers` directory beside the executable.
-Implement `ICloudFolderProviderV2` with a public parameterless constructor.
-The v1 interface remains supported.
+The Tauri app registers providers through [cfb-providers](crates/cfb-providers).
+The WinForms DLL plug-in interface belongs to the legacy edition.
 
 ## Credits and license
 

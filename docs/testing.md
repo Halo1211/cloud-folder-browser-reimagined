@@ -2,7 +2,32 @@
 
 ## Run the checks
 
-Run on Windows with the SDK selected by `global.json`:
+Run on Windows from the repository root:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+Push-Location app
+npm ci
+npm test
+npm run build
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+Pop-Location
+```
+
+The [Rust workflow](../.github/workflows/rust.yml) runs those checks on
+Windows. To exercise the UI with local fixture data, run `npm run dev` in
+`app/` and open the URL printed by Vite. For desktop smoke testing, run
+`npm run tauri -- dev` from the same directory or extract the portable ZIP
+into a fresh writable folder. Check the main panes, compare action, and
+dialogs at the default and minimum window sizes.
+
+## Legacy WinForms checks
+
+Run in `old/` with the SDK selected by `old/global.json`:
 
 ```powershell
 dotnet restore CloudFolderBrowser.sln
@@ -18,7 +43,7 @@ The suite covers transfers and resume, segment assembly, checksums, routing,
 provider parsing, Windows path validation, synchronization, persisted data,
 encrypted backups, DNS/proxy configuration, UI workflows, and archive exports.
 
-Generate local UI snapshots with:
+Generate reference WinForms UI snapshots from `old/` with:
 
 ```powershell
 dotnet run --project tools/UiSnapshots/UiSnapshots.csproj -c Release -- artifacts/ui-snapshots
@@ -33,7 +58,4 @@ dotnet run --project tools/UiSnapshots/UiSnapshots.csproj -c Release -- artifact
   when no remote version validator has been retained.
 - Filesystem checks reject existing junctions and symbolic links; they do not
   provide an OS-enforced defense against another process racing to change paths.
-- Provider plug-ins execute inside the application and are not sandboxed.
-
-Passing tests do not establish that every provider is available or that the
-application has no remaining defects.
+- The legacy WinForms DLL plug-in interface executes providers in-process.

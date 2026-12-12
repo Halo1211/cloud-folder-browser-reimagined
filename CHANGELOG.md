@@ -2,6 +2,14 @@
 
 All notable changes to Cloud Folder Browser Reimagined are documented here.
 
+## [Unreleased]
+
+- Make the Rust workspace and Tauri desktop application the primary project.
+  Preserve the original WinForms solution, tests, and build tools under `old/`.
+- Open the desktop window at 1100 × 680 logical pixels and make its controls
+  fit the 900 × 560 minimum window.
+- Build MSI, NSIS, and portable Windows packages with SHA-256 checksums.
+
 ## [1.0.4] - 2026-10-14
 
 ### Fixed

@@ -2,23 +2,24 @@
 
 Struktur target:
 ```
-rust/
+./
   Cargo.toml            (workspace)
   crates/mega-client    crates/webdav-client    crates/yandex-disk
-  crates/cfb-core       (providers, net, download, sync, accounts, export, settings)
+  crates/cfb-*          (providers, net, download, model, accounts, export)
+  old/                  (solusi WinForms dan test acuan)
   app/                  (Tauri v2: src-tauri + frontend)
 ```
 
 ## Fase 0 — Persiapan
-- [x] Buat workspace `rust/`, aktifkan `cargo fmt`/`clippy`, dan tambahkan job CI di `.github/workflows`
-- [x] Inventaris semua test C# di `CloudFolderBrowser.Tests` → `docs/rust-migration/test-inventory.md`
+- [x] Buat workspace Rust, sekarang di root, aktifkan `cargo fmt`/`clippy`, dan tambahkan job CI di `.github/workflows`
+- [x] Inventaris semua test C# di `old/CloudFolderBrowser.Tests` → `docs/rust-migration/test-inventory.md`
 
 ## Fase 1 — Library klien (tanpa UI)
-- [x] `webdav-client` (port dari `WebDAVClient/`)
-- [x] `yandex-disk` (port dari `YandexDiskSharp/`)
-- [x] `mega-client` (port dari `MegaApiClient/`: kripto, login, node, public folder)
+- [x] `webdav-client` (port dari `old/WebDAVClient/`)
+- [x] `yandex-disk` (port dari `old/YandexDiskSharp/`)
+- [x] `mega-client` (port dari `old/MegaApiClient/`: kripto, login, node, public folder)
 
-## Fase 2 — `cfb-core`
+## Fase 2 — Crate inti Rust
 - [x] `settings` + `accounts` (penyimpanan terenkripsi, backup settings terenkripsi kata sandi)
 - [x] `net`: HTTP client factory, proxy HTTP/SOCKS, DNS kustom/DoH/DoT, bandwidth limiter, FlareSolverr, debrid
 - [x] `providers`: kontrak + registry + MEGA/Allsync/publik/portable

@@ -3,6 +3,8 @@
 ## Supported versions
 
 Security fixes are provided for the latest v1.x release.
+The primary application is Rust/Tauri. The WinForms source under `old/` is
+retained for reference.
 
 | Version | Supported |
 | --- | :---: |

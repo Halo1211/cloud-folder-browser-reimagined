@@ -1,9 +1,13 @@
 # Migration decisions
 
-- 2026-12-11: `cfb-core` is split into small crates so workers can run in parallel without conflicts:
+- 2026-12-12: The Rust workspace moved to the repository root, the desktop app
+  to `app/`, and the original WinForms projects and tools to `old/`. The
+  primary release workflow packages Tauri.
+
+- 2026-12-11: The planned `cfb-core` responsibilities were split into small crates so workers could work in parallel:
   `cfb-model` (Folder/ + Sync/: folder tree, comparison/sync plan, checksum manifest) and
   `cfb-accounts` (Accounts/ + ShareCredentialCacheCodec + SettingsBackupService).
-  `cfb-core` re-exports these crates.
+  The Tauri backend depends on the service crates directly.
 - DPAPI (ProtectedData) is replaced by a key in the OS keyring (crate `keyring`) + AES-GCM.
 - 2026-12-11: networking lives in its own crate `cfb-net` (parallel work). Clients must support streaming + byte ranges + progress/cancellation; add these where missing in phase 2.
 - 2026-12-11: OpenCode Go weekly quota exhausted -> porter switched to muse-ember-1.1-free, reviewer to deepseek-v4.1-flash-free (switch back to Luna / deepseek-v4-pro when the quota returns).

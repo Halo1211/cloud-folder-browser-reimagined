@@ -1,5 +1,5 @@
 ---
-description: Ports one C# file/class/module from this repo into the Rust workspace under rust/, test-first. Give it exactly one task from docs/rust-migration/PLAN.md.
+description: Ports one C# file/class/module from this repo into the Rust workspace at the repository root, test-first. Give it exactly one task from docs/rust-migration/PLAN.md.
 mode: all
 model: opencode/subq-savant-1.4-free
 ---

@@ -3,7 +3,6 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: windows-latest
-    defaults: { run: { working-directory: rust } }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -14,14 +13,14 @@ jobs:
 
   tauri:
     runs-on: windows-latest
-    defaults: { run: { working-directory: rust/app } }
+    defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: rust/app/package-lock.json
+          cache-dependency-path: app/package-lock.json
       - run: npm ci
       - run: npm test
       - run: npm run build

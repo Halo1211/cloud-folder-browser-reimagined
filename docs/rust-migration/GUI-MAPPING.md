@@ -1,7 +1,11 @@
-# GUI Mapping — WinForms → Tauri (rust/app)
+# GUI Mapping — WinForms → Tauri (app)
 
-Every WinForms form named in `CloudFolderBrowser/` and its controls mapped to
-the HTML/Tauri replica in `rust/app/src/`. Layout, label text and order follow
+The Tauri window opens at 1100 × 680 logical pixels and can resize down to
+900 × 560. At compact sizes, the main controls use reduced spacing while the
+cloud and local panes remain side by side.
+
+Every WinForms form named in `old/CloudFolderBrowser/` and its controls mapped to
+the HTML/Tauri replica in `app/src/`. Layout, label text and order follow
 `MainForm.Designer.cs` + `MainForm.ModernUi.cs` (the runtime layout; the
 Designer is superseded by `ConfigureModernUi()`), `FormsMain/*.ModernUi.cs`,
 `FormsSecondary/SyncSettingsForm.ModernUi.cs`, the code-built forms
@@ -233,7 +237,7 @@ Title "Download and network settings" (ModernUi), 1040×820.
 |---|---|
 | TypeScript interface `Api` | `src/api.ts` — every method maps 1:1 to a `#[tauri::command]` name in `src-tauri/src/commands.rs` (`get_snapshot`, `set_theme_mode`, `save_share`, `compare_folders`, `save_comparison`, `start_transfers`, `control_transfer`, `retry_history`, `save_account`, `activate_account`, `remove_account`, `save_settings`, `run_network_test`, `export_settings_backup`, `import_settings_backup`, `preview_settings_backup`, `list_provider_proxy_rules`, `list_provider_route_options`, `save_provider_proxy_rules`, `check_provider_health`, `test_flare_solverr`, `run_network_diagnostics`, `clear_dns_cache`, `cloud_import_preview`, `import_to_cloud_storage`, …) |
 | `TauriApi` | `invoke()` from `@tauri-apps/api/core`; folder picker via `@tauri-apps/plugin-dialog`; open folder via `@tauri-apps/plugin-opener` (`openPath`, capability `opener:allow-open-path`) |
-| `MockApi` | same semantics over `rust/app/mock-data.json` for browser preview (`npm run dev`), incl. fixture implementations of backup round-trip (mock envelope), proxy rules, health rows (the C# `LoadPreviewRows` values), diagnostics report, FlareSolverr test and cloud import; `openFolder` throws the desktop-only message |
+| `MockApi` | same semantics over `app/mock-data.json` for browser preview (`npm run dev`), incl. fixture implementations of backup round-trip (mock envelope), proxy rules, health rows (the C# `LoadPreviewRows` values), diagnostics report, FlareSolverr test and cloud import; `openFolder` throws the desktop-only message |
 | Rust backend | `src-tauri/src/{model,backend,commands}.rs` — `AppState` over `cfb-core`/`cfb-net`/`cfb-accounts` crates (shares/settings/proxy-rules JSON in the app-data dir, accounts + history stores, real provider/download wiring), 15 unit tests (`backend.rs` inline + `backend_tests.rs`) |
 
 ## Gaps / not yet replicated

@@ -1,8 +1,8 @@
 # AGENTS.md — Konversi Cloud Folder Browser ke Rust + Tauri
 
 ## Tujuan
-Mem-port aplikasi C#/.NET WinForms (`CloudFolderBrowser.sln`, ~47 ribu baris) ke
-**Rust (backend) + Tauri v2 (UI web)** di folder `rust/`, dengan fitur yang setara.
+Mem-port aplikasi C#/.NET WinForms (`old/CloudFolderBrowser.sln`, ~47 ribu baris) ke
+**Rust (backend) + Tauri v2 (UI web)** di root workspace (`crates/` dan `app/`), dengan fitur yang setara.
 Kode C# yang ada adalah **spesifikasi acuan**. Jangan diubah atau dihapus.
 
 ## Aturan wajib
@@ -13,7 +13,7 @@ Kode C# yang ada adalah **spesifikasi acuan**. Jangan diubah atau dihapus.
    apa pun (tauri, tokio, reqwest, serde, dsb.). Jangan mengandalkan ingatan.
 3. **Ikuti urutan fase** di `docs/rust-migration/PLAN.md`. Kerjakan satu fase
    sampai selesai, lalu centang progresnya di file itu.
-4. **Setiap modul punya test.** Port juga test dari `CloudFolderBrowser.Tests` ke
+4. **Setiap modul punya test.** Port juga test dari `old/CloudFolderBrowser.Tests` ke
    `#[cfg(test)]` atau `tests/`. Sebelum menyatakan suatu pekerjaan selesai, jalankan:
    `cargo fmt --all && cargo clippy --workspace -- -D warnings && cargo test --workspace`
 5. Jangan pakai `unwrap()`/`expect()` di kode produksi. Gunakan `thiserror` di
@@ -23,13 +23,13 @@ Kode C# yang ada adalah **spesifikasi acuan**. Jangan diubah atau dihapus.
 ## Peta proyek sumber
 | C# | Isi | Target Rust |
 |---|---|---|
-| `MegaApiClient/` | Klien API MEGA (kripto AES, node) | crate `mega-client` |
-| `WebDAVClient/` | Klien WebDAV | crate `webdav-client` |
-| `YandexDiskSharp/` | Klien Yandex Disk | crate `yandex-disk` |
-| `CloudFolderBrowser/Providers` | Kontrak provider + registry | `cfb-core::providers` |
-| `CloudFolderBrowser/Networking` | HTTP, DNS DoH/DoT, proxy, debrid, checksum, bandwidth | `cfb-core::net` |
-| `CloudFolderBrowser/Download` | Antrean, resume, segmented, riwayat | `cfb-core::download` |
-| `CloudFolderBrowser/Sync`, `Folder` | Perbandingan folder lokal vs remote | `cfb-core::sync` |
-| `CloudFolderBrowser/Accounts` | Akun terenkripsi | `cfb-core::accounts` |
-| `JDownloader`, `FogLink` | Ekspor/integrasi | `cfb-core::export` |
-| `FormsMain`, `FormsSecondary`, `MainForm*`, `Theming`, `TreeviewAdv`, `Aga.Controls` | UI WinForms | `rust/app` (Tauri + frontend) |
+| `old/MegaApiClient/` | Klien API MEGA (kripto AES, node) | crate `mega-client` |
+| `old/WebDAVClient/` | Klien WebDAV | crate `webdav-client` |
+| `old/YandexDiskSharp/` | Klien Yandex Disk | crate `yandex-disk` |
+| `old/CloudFolderBrowser/Providers` | Kontrak provider + registry | `crates/cfb-providers` |
+| `old/CloudFolderBrowser/Networking` | HTTP, DNS DoH/DoT, proxy, debrid, checksum, bandwidth | `crates/cfb-net` |
+| `old/CloudFolderBrowser/Download` | Antrean, resume, segmented, riwayat | `crates/cfb-download` |
+| `old/CloudFolderBrowser/Sync`, `Folder` | Perbandingan folder lokal vs remote | `crates/cfb-model` |
+| `old/CloudFolderBrowser/Accounts` | Akun terenkripsi | `crates/cfb-accounts` |
+| `JDownloader`, `FogLink` | Ekspor/integrasi | `crates/cfb-export` |
+| `FormsMain`, `FormsSecondary`, `MainForm*`, `Theming`, `TreeviewAdv`, `Aga.Controls` | UI WinForms | `app/` (Tauri + frontend) |

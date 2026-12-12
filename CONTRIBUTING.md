@@ -4,15 +4,20 @@ Thank you for improving Cloud Folder Browser Reimagined. Bug fixes, provider com
 
 ## Development setup
 
-Install the .NET SDK selected by `global.json`, then run:
+Install stable Rust, Node.js 22 with npm, and the Windows prerequisites in
+[README.md](README.md), then run:
 
 ```powershell
-dotnet restore CloudFolderBrowser.sln
-dotnet build CloudFolderBrowser.sln -c Release --no-restore
-dotnet test CloudFolderBrowser.Tests/CloudFolderBrowser.Tests.csproj -c Release --no-build
+cargo test --locked --workspace
+Push-Location app
+npm ci
+npm run tauri -- dev
+Pop-Location
 ```
 
-The project targets Windows because the desktop application uses Windows Forms and Windows user-scoped data protection.
+The main Cargo workspace is at the repository root. The Tauri backend lives
+in `app/src-tauri/` and the frontend in `app/src/`. See the
+[test guide](docs/testing.md) for the full Windows checks and the legacy suite.
 
 ## Pull requests
 
@@ -22,10 +27,12 @@ The project targets Windows because the desktop application uses Windows Forms a
 - Preserve compatibility with saved settings and download history unless the change includes a documented migration.
 - Run the full test suite before opening the pull request.
 
-## Provider plug-ins
+## Providers
 
-New out-of-tree providers should implement `ICloudFolderProviderV2`, avoid UI dependencies, and use the host-provided network configuration where possible. Provider DLLs run in-process and must not treat the load context as a security boundary.
+Implement new Rust providers in `crates/cfb-providers/` and register them in
+the default registry. Keep provider logic independent of the UI.
 
 ## Branding assets
 
-Run `./tools/GenerateBrandAssets.ps1` to regenerate the PNG, multi-size Windows icon, and animated loading indicator. The script requires `ffmpeg` on `PATH` only for GIF generation.
+Tauri icons live in `app/src-tauri/icons/`. The WinForms asset generator
+lives in `old/tools/GenerateBrandAssets.ps1` and uses `ffmpeg` for GIF generation.
