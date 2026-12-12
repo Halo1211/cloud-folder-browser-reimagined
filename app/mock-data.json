@@ -26,11 +26,18 @@
       "provider": "Mega",
       "key": "https://mega.nz/folder/zZ9yY8xX#1a2b3c4d5e6f7g8h9i0j",
       "createdUtc": "2022-01-19T11:05:00Z"
+    },
+    {
+      "id": "share-broken",
+      "name": "MEGA / Expired link (demo)",
+      "provider": "Mega",
+      "key": "https://mega.nz/folder/expired#demo",
+      "createdUtc": "2024-01-01T00:00:00Z"
     }
   ],
   "cloudTree": [
     {
-      "id": "cloud-root",
+      "id": "/",
       "name": "Family archive 2024",
       "kind": "folder",
       "createdUtc": "2023-04-11T08:15:00Z",
@@ -38,7 +45,7 @@
       "checkState": "checked",
       "children": [
         {
-          "id": "cloud-photos",
+          "id": "/Photos",
           "name": "Photos",
           "kind": "folder",
           "createdUtc": "2023-04-11T08:16:00Z",
@@ -46,7 +53,7 @@
           "checkState": "checked",
           "children": [
             {
-              "id": "cloud-img-2041",
+              "id": "/Photos/IMG_2041.jpg",
               "name": "IMG_2041.jpg",
               "kind": "file",
               "createdUtc": "2024-05-18T09:12:00Z",
@@ -55,7 +62,7 @@
               "checkState": "checked"
             },
             {
-              "id": "cloud-img-2042",
+              "id": "/Photos/IMG_2042.jpg",
               "name": "IMG_2042.jpg",
               "kind": "file",
               "createdUtc": "2024-05-18T09:14:00Z",
@@ -64,7 +71,7 @@
               "checkState": "checked"
             },
             {
-              "id": "cloud-img-2043",
+              "id": "/Photos/IMG_2043.HEIC",
               "name": "IMG_2043.HEIC",
               "kind": "file",
               "createdUtc": "2024-06-02T11:58:00Z",
@@ -73,7 +80,7 @@
               "checkState": "checked"
             },
             {
-              "id": "cloud-kyoto",
+              "id": "/Photos/Trip to Kyoto",
               "name": "Trip to Kyoto",
               "kind": "folder",
               "createdUtc": "2024-04-03T07:21:00Z",
@@ -81,7 +88,7 @@
               "checkState": "checked",
               "children": [
                 {
-                  "id": "cloud-dsc-0101",
+                  "id": "/Photos/Trip to Kyoto/DSC_0101.jpg",
                   "name": "DSC_0101.jpg",
                   "kind": "file",
                   "createdUtc": "2024-04-04T06:32:00Z",
@@ -90,7 +97,7 @@
                   "checkState": "checked"
                 },
                 {
-                  "id": "cloud-dsc-0102",
+                  "id": "/Photos/Trip to Kyoto/DSC_0102.jpg",
                   "name": "DSC_0102.jpg",
                   "kind": "file",
                   "createdUtc": "2024-04-04T06:35:00Z",
@@ -103,7 +110,7 @@
           ]
         },
         {
-          "id": "cloud-videos",
+          "id": "/Videos",
           "name": "Videos",
           "kind": "folder",
           "createdUtc": "2023-04-11T08:20:00Z",
@@ -111,7 +118,7 @@
           "checkState": "checked",
           "children": [
             {
-              "id": "cloud-birthday",
+              "id": "/Videos/birthday-2024.mp4",
               "name": "birthday-2024.mp4",
               "kind": "file",
               "createdUtc": "2024-07-19T20:29:00Z",
@@ -120,7 +127,7 @@
               "checkState": "checked"
             },
             {
-              "id": "cloud-kyoto-walk",
+              "id": "/Videos/kyoto-walk.mp4",
               "name": "kyoto-walk.mp4",
               "kind": "file",
               "createdUtc": "2024-05-30T18:44:00Z",
@@ -131,7 +138,7 @@
           ]
         },
         {
-          "id": "cloud-documents",
+          "id": "/Documents",
           "name": "Documents",
           "kind": "folder",
           "createdUtc": "2023-04-12T10:02:00Z",
@@ -139,7 +146,7 @@
           "checkState": "indeterminate",
           "children": [
             {
-              "id": "cloud-family-tree",
+              "id": "/Documents/family-tree.pdf",
               "name": "family-tree.pdf",
               "kind": "file",
               "createdUtc": "2023-11-02T14:22:00Z",
@@ -148,7 +155,7 @@
               "checkState": "checked"
             },
             {
-              "id": "cloud-recipes",
+              "id": "/Documents/recipes.docx",
               "name": "recipes.docx",
               "kind": "file",
               "createdUtc": "2023-06-21T16:40:00Z",
@@ -159,7 +166,7 @@
           ]
         },
         {
-          "id": "cloud-index",
+          "id": "/archive-index.txt",
           "name": "archive-index.txt",
           "kind": "file",
           "createdUtc": "2023-04-11T08:19:00Z",
@@ -620,9 +627,21 @@
     }
   ],
   "routes": [
-    { "id": "auto", "name": "Automatic", "kind": "automatic" },
-    { "id": "direct", "name": "Direct HTTP", "kind": "direct" },
-    { "id": "mega-native", "name": "MEGA (native)", "kind": "native" },
+    {
+      "id": "auto",
+      "name": "Automatic",
+      "kind": "automatic"
+    },
+    {
+      "id": "direct",
+      "name": "Direct HTTP",
+      "kind": "direct"
+    },
+    {
+      "id": "mega-native",
+      "name": "MEGA (native)",
+      "kind": "native"
+    },
     {
       "id": "debrid-account-real",
       "name": "Real-Debrid / Personal",
@@ -667,7 +686,10 @@
   "networkTest": {
     "ok": true,
     "message": "DNS and HTTPS reachable via DNS-over-HTTPS (1.1.1.1)",
-    "resolvedAddresses": ["188.114.96.5", "2a06:98c1:3121::5"],
+    "resolvedAddresses": [
+      "188.114.96.5",
+      "2a06:98c1:3121::5"
+    ],
     "latencyMs": 38
   }
 }

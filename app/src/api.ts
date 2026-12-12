@@ -410,8 +410,17 @@ class MockApi implements Api {
   }
 
   async selectShare(id: string): Promise<Snapshot> {
-    if (!this.data.shares.some((share) => share.id === id)) {
+    const share = this.data.shares.find((item) => item.id === id);
+    if (!share) {
       throw new Error(`not found: share ${id}`);
+    }
+    // Browser-preview failure scenario: the demo "expired" share simulates a
+    // load error so the failed-then-successful flow can be exercised locally
+    // without any real network/cloud account.
+    if (share.id === "share-broken" && share.key === "https://mega.nz/folder/expired#demo") {
+      throw new Error(
+        "Failed to load share: the link is unavailable or expired. Check the key and try again.",
+      );
     }
     this.data.activeShareId = id;
     return this.snapshot();
@@ -432,8 +441,18 @@ class MockApi implements Api {
     return this.snapshot();
   }
 
-  async compareFolders(_selectedPaths: string[] = []): Promise<ComparisonRow[]> {
-    return clone(this.data.comparison);
+  async compareFolders(selectedPaths: string[] = []): Promise<ComparisonRow[]> {
+    if (selectedPaths.length === 0) return clone(this.data.comparison);
+    const selected = new Set(selectedPaths);
+    return clone(
+      this.data.comparison.filter((row) => {
+        if (selected.has(row.cloudPath)) return true;
+        // Allow folder selections to match contained files.
+        return selectedPaths.some(
+          (path) => path !== "" && row.cloudPath.startsWith(path.endsWith("/") ? path : `${path}/`),
+        );
+      }),
+    );
   }
 
   async saveComparison(rows: ComparisonRow[]): Promise<ComparisonRow[]> {
@@ -609,8 +628,17 @@ class MockApi implements Api {
 
   async saveSettings(settings: Settings): Promise<Settings> {
     validateSettings(settings);
-    this.data.settings = clone(settings);
-    return clone(settings);
+    const previous = this.data.settings;
+    const next = clone(settings);
+    // Match backend semantics: an empty password means "keep the existing one".
+    if (next.proxyPassword === "" && previous.proxyPassword !== "") {
+      next.proxyPassword = previous.proxyPassword;
+    }
+    if (next.archivePassword === "" && previous.archivePassword !== "") {
+      next.archivePassword = previous.archivePassword;
+    }
+    this.data.settings = next;
+    return clone(next);
   }
 
   async runNetworkTest(): Promise<NetworkTestResult> {

@@ -351,7 +351,12 @@ export function renderMainWindow(shell: Shell): HTMLElement {
           100,
         );
       } catch (error) {
-        if (shareLoadRequests.isCurrent(generation)) shell.toast(errorMessage(error), true);
+        if (shareLoadRequests.isCurrent(generation)) {
+          // Restore the dropdown/key to the still-active share so a failed
+          // connect does not leave the UI showing a share that never loaded.
+          fillShares();
+          shell.toast(errorMessage(error), true);
+        }
       } finally {
         if (shareLoadRequests.isCurrent(generation)) {
           if (connectButton) connectButton.disabled = false;

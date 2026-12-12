@@ -39,4 +39,14 @@ describe("transfer and connection flows", () => {
     expect(source).toMatch(/compareButton\.disabled = true/);
     expect(source).toMatch(/comparisonRequests\.isCurrent\(generation\)/);
   });
+
+  it("Connect failure restores the share dropdown to the active share", async () => {
+    const source = await readFile(new URL("./views/mainWindow.ts", import.meta.url), "utf8");
+    const connect = source.slice(
+      source.indexOf('connectButton = button("Connect"'),
+      source.indexOf('const cloudSection = el("section"'),
+    );
+    expect(connect).toMatch(/catch \(error\) \{[\s\S]*?fillShares\(\)/);
+    expect(connect).toMatch(/catch \(error\) \{[\s\S]*?shell\.toast\(errorMessage\(error\), true\)/);
+  });
 });
