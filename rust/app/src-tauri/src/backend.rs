@@ -410,9 +410,9 @@ impl AppState {
             .shares
             .iter()
             .find(|current| current.id == share.id);
-        if current_share.is_none_or(|current| {
-            current.key != share.key || current.provider != share.provider
-        }) {
+        if current_share
+            .is_none_or(|current| current.key != share.key || current.provider != share.provider)
+        {
             return Err(AppError::Validation("Share loading was superseded.".into()));
         }
         state.shares.active_share_id = share.id;
@@ -491,7 +491,9 @@ impl AppState {
         })
         .await?;
         if self.comparison_requests.load(Ordering::Relaxed) != request_id {
-            return Err(AppError::Validation("Comparison was superseded by a newer request.".into()));
+            return Err(AppError::Validation(
+                "Comparison was superseded by a newer request.".into(),
+            ));
         }
         let mut rows: Vec<ComparisonRow> = plan.iter().map(comparison_row).collect();
         for row in &mut rows {
@@ -499,7 +501,9 @@ impl AppState {
         }
         let mut state = self.backend.lock().await;
         if self.comparison_requests.load(Ordering::Relaxed) != request_id {
-            return Err(AppError::Validation("Comparison was superseded by a newer request.".into()));
+            return Err(AppError::Validation(
+                "Comparison was superseded by a newer request.".into(),
+            ));
         }
         state.comparison.clone_from(&rows);
         state.plan = plan;
@@ -877,16 +881,17 @@ impl AppState {
         profile: &CloudAccountProfile,
     ) -> Result<(), AppError> {
         if profile.secret.trim().is_empty() {
-            return Err(AppError::Validation("Enter a valid account credential.".into()));
+            return Err(AppError::Validation(
+                "Enter a valid account credential.".into(),
+            ));
         }
         match profile.provider {
             CloudAccountProvider::MEGA => {
                 let user_name = profile.user_name.clone();
                 let password = profile.secret.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut client = mega_client::MegaClient::new(
-                        mega_client::ReqwestTransport::default(),
-                    );
+                    let mut client =
+                        mega_client::MegaClient::new(mega_client::ReqwestTransport::default());
                     client.login_with_password(&user_name, &password)
                 })
                 .await
@@ -908,14 +913,19 @@ impl AppState {
                 let settings = self.get_settings().await;
                 let client = self.configured_http_client(&settings).await?;
                 let request = client
-                    .request(reqwest::Method::from_bytes(b"PROPFIND").map_err(backend_error)?, &profile.server_url)
+                    .request(
+                        reqwest::Method::from_bytes(b"PROPFIND").map_err(backend_error)?,
+                        &profile.server_url,
+                    )
                     .basic_auth(&profile.user_name, Some(&profile.secret))
                     .header("Depth", "0")
                     .send()
                     .await
                     .map_err(backend_error)?;
                 if !(request.status().is_success() || request.status().as_u16() == 207) {
-                    return Err(AppError::Validation("WebDAV rejected the account credentials.".into()));
+                    return Err(AppError::Validation(
+                        "WebDAV rejected the account credentials.".into(),
+                    ));
                 }
             }
             CloudAccountProvider::DROPBOX | CloudAccountProvider::GOOGLE_DRIVE => {
@@ -931,7 +941,9 @@ impl AppState {
                 .await
                 .map_err(backend_error)?;
                 if !request.status().is_success() {
-                    return Err(AppError::Validation("The provider rejected the account credential.".into()));
+                    return Err(AppError::Validation(
+                        "The provider rejected the account credential.".into(),
+                    ));
                 }
             }
             _ => {
@@ -1580,7 +1592,9 @@ impl AppState {
                 .filter(|item| item.action != SyncPlanAction::Skip)
                 .map(|item| item.file.clone())
                 .collect();
-            let folder_name = state.remote_folder.as_ref()
+            let folder_name = state
+                .remote_folder
+                .as_ref()
                 .map_or_else(String::new, |folder| folder.name.clone());
             (files, folder_name)
         };
