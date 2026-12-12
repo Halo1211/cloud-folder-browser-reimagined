@@ -1,7 +1,8 @@
 // Packs the release executable into a portable ZIP (no installer needed).
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync, copyFileSync, readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,4 +32,6 @@ writeFileSync(join(stage, "README-portable.txt"), [
 ].join("\r\n"));
 execFileSync("powershell", ["-NoProfile", "-Command",
   `Compress-Archive -Path '${stage}' -DestinationPath '${zip}' -Force`], { stdio: "inherit" });
+const digest = createHash("sha256").update(readFileSync(zip)).digest("hex");
+writeFileSync(join(outDir, "SHA256SUMS.txt"), `${digest} *${basename(zip)}\n`);
 console.log(zip);

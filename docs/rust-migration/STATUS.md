@@ -1,4 +1,4 @@
-# Migration status: C# WinForms → Rust + Tauri (2026-12-11)
+# Migration status: C# WinForms → Rust + Tauri (2026-12-12)
 
 **Done.** All phases in `PLAN.md` are checked off.
 
@@ -11,9 +11,10 @@
 | cfb-model, cfb-accounts, cfb-export | Folder tree + sync plan, encrypted accounts/backup, JDownloader/FogLink |
 | rust/app | Tauri v2 GUI matching the original WinForms + custom title bar |
 
-- Tests: 500 workspace + 30 app (Rust) + 9 frontend (vitest), all green; `fmt` + `clippy -D warnings` clean.
+- Local Windows verification: 500 workspace tests, 39 Tauri backend tests, and 12 frontend tests passed. Rust formatting, Clippy, and the frontend production build passed.
+- The Windows CI workflow checks the Rust workspace and the separate Tauri backend and frontend.
 - Bug passes: 21 findings (pass 1) + 35 findings from the comprehensive hunt (pass 2, fixed by Luna via Codex), each with a test.
-- Release: `rust/app/src-tauri/target/release/bundle/` (MSI + NSIS + SHA256SUMS.txt) and portable ZIP in `target/release/portable/` (`npm run portable`).
+- Windows build outputs under `rust/app/src-tauri/target/release/`: MSI and NSIS with installer checksums in `bundle/`, and the portable ZIP with its own SHA-256 manifest in `portable/` (`npm run portable`).
 
 ## Known limitations
 - DPAPI secrets from the C# version cannot be read; they are flagged as `legacy_dpapi_secret` and must be entered again.
