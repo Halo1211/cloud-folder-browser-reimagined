@@ -230,9 +230,14 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         shell.setSnapshot(next);
         fillShares();
         refreshTrees();
-        shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`);
+        shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`, 100);
       } catch (error) {
-        if (shareLoadRequests.isCurrent(generation)) shell.toast(errorMessage(error), true);
+        if (shareLoadRequests.isCurrent(generation)) {
+          // Repaint the dropdown/key from the snapshot so a failed switch
+          // does not leave them showing a share that never connected.
+          fillShares();
+          shell.toast(errorMessage(error), true);
+        }
       } finally {
         if (shareLoadRequests.isCurrent(generation)) {
           shareSelect.disabled = false;
