@@ -28,8 +28,11 @@ if ($cargoVersion -cne $config.version) {
     throw "Cargo.toml version '$cargoVersion' does not match Tauri version '$($config.version)'."
 }
 
+$previousTargetDir = $env:CARGO_TARGET_DIR
 Push-Location $app
 try {
+    # Portable packaging and artifact collection both read this directory.
+    $env:CARGO_TARGET_DIR = Join-Path $app 'src-tauri/target'
     npm.cmd ci
     if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
     npm.cmd run tauri -- build -- --locked
@@ -37,6 +40,7 @@ try {
     node scripts/make-portable.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed.' }
 } finally {
+    $env:CARGO_TARGET_DIR = $previousTargetDir
     Pop-Location
 }
 
