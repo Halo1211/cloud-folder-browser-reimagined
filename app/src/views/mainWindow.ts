@@ -10,7 +10,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { LatestRequest } from "../latestRequest";
 import { errorMessage, type Shell } from "../context";
 import { button, el, labeledCheckbox, openDialog, textInput } from "../dom";
-import { formatSelected } from "../format";
+import { formatSelected, parseIsoDate } from "../format";
 import type { Share, ThemeMode } from "../types";
 import { APP_VERSION } from "../version";
 import { openAccountsDialog } from "./accounts";
@@ -23,6 +23,54 @@ import { renderWindowTitlebar } from "./windowTitlebar";
 
 function activeShare(snapshot: Shell["snapshot"]): Share | undefined {
   return snapshot.shares.find((share) => share.id === snapshot.activeShareId);
+}
+
+export function finishShareLoad(
+  shareSelect: Pick<HTMLSelectElement, "disabled">,
+  connectButton: Pick<HTMLButtonElement, "disabled"> | null,
+  compareButton: Pick<HTMLButtonElement, "disabled"> | null,
+  setBusy: (active: boolean) => void,
+): void {
+  shareSelect.disabled = false;
+  if (connectButton) connectButton.disabled = false;
+  if (compareButton) compareButton.disabled = false;
+  setBusy(false);
+}
+
+export function describeShareLoadFailure(
+  share: Pick<Share, "name">,
+  cause: unknown,
+  activeShareName?: string,
+): string {
+  const raw = errorMessage(cause);
+  const lower = raw.toLowerCase();
+  let reason = "The share could not be loaded.";
+  let action = "Choose Fix link to review the saved link, or select the share again to retry.";
+  if (lower.includes("expired") || lower.includes("unavailable") || lower.includes("not found")) {
+    reason = "The link is unavailable or expired.";
+    action = "Choose Fix link to correct the saved key, or select a different share.";
+  } else if (lower.includes("timed out") || lower.includes("timeout")) {
+    reason = "The connection timed out.";
+    action = "Check your network, DNS, or proxy settings, then select the share again to retry.";
+  } else if (lower.includes("invalid") || lower.includes("malformed")) {
+    reason = "The share key or URL is invalid.";
+    action = "Choose Fix link to correct the saved key, then select the share again.";
+  } else if (
+    lower.includes("denied") ||
+    lower.includes("credential") ||
+    lower.includes("password") ||
+    lower.includes("unauthor") ||
+    lower.includes("forbidden") ||
+    lower.includes("access")
+  ) {
+    reason = "Access was denied.";
+    action = "Check credentials or the password, then select the share again.";
+  }
+  const activeNote =
+    activeShareName && activeShareName !== share.name
+      ? ` The currently loaded share "${activeShareName}" remains active.`
+      : "";
+  return `Could not open "${share.name}". ${reason} ${action}${activeNote}`;
 }
 
 /**
@@ -54,15 +102,7 @@ function createDateField(
   }) as HTMLInputElement;
   nativeInput.value = initialValue;
 
-  const validValue = (): string => {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(textInput.value.trim());
-    if (!match) return "";
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    return month >= 1 && month <= 12 && day >= 1 && day <= 31
-      ? textInput.value.trim()
-      : "";
-  };
+  const validValue = (): string => parseIsoDate(textInput.value);
   const syncFromText = (): void => {
     const value = validValue();
     if (value !== "") nativeInput.value = value;
@@ -196,6 +236,8 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   // Assigned when the "Delete" button is built below; fillShares runs
   // before that on first paint, hence the undefined guard.
   let deleteShareButton: HTMLButtonElement | undefined;
+  let editShareButton: HTMLButtonElement | undefined;
+  let pendingShareEdit: Share | undefined;
 
   const fillShares = (): void => {
     shareSelect.replaceChildren();
@@ -214,34 +256,52 @@ export function renderMainWindow(shell: Shell): HTMLElement {
     if (deleteShareButton) {
       deleteShareButton.disabled = shell.snapshot.shares.length <= 1;
     }
+    if (editShareButton) editShareButton.textContent = pendingShareEdit ? "Fix link" : "Edit";
   };
   fillShares();
 
   const shareLoadRequests = new LatestRequest();
   let connectButton: HTMLButtonElement | null = null;
+  const restoreAfterShareFailure = (attempted: Share | undefined, error: unknown): void => {
+    pendingShareEdit = attempted;
+    fillShares();
+    const active = activeShare(shell.snapshot);
+    shell.setCompareStatus(
+      active ? `Still showing "${active.name}". The requested share did not load.` : "The share did not load.",
+      100,
+    );
+    shell.toast(
+      describeShareLoadFailure(attempted ?? { name: "selected share" }, error, active?.name),
+      true,
+    );
+  };
+
   shareSelect.addEventListener("change", () => {
+    const attempted = shell.snapshot.shares.find((share) => share.id === shareSelect.value);
     const generation = shareLoadRequests.begin();
+    comparisonRequests.begin();
     shareSelect.disabled = true;
     if (connectButton) connectButton.disabled = true;
+    if (compareButton) compareButton.disabled = true;
     void (async () => {
       try {
         const next = await shell.api.selectShare(shareSelect.value);
         if (!shareLoadRequests.isCurrent(generation)) return;
+        comparisonRequests.begin();
         shell.setSnapshot(next);
+        pendingShareEdit = undefined;
         fillShares();
         refreshTrees();
         shell.setCompareStatus(`Connected to ${activeShare(next)?.name ?? ""}`, 100);
       } catch (error) {
         if (shareLoadRequests.isCurrent(generation)) {
-          // Repaint the dropdown/key from the snapshot so a failed switch
-          // does not leave them showing a share that never connected.
-          fillShares();
-          shell.toast(errorMessage(error), true);
+          restoreAfterShareFailure(attempted, error);
         }
       } finally {
         if (shareLoadRequests.isCurrent(generation)) {
-          shareSelect.disabled = false;
-          if (connectButton) connectButton.disabled = false;
+          finishShareLoad(shareSelect, connectButton, compareButton, (active) =>
+            shell.setBusy(active),
+          );
         }
       }
     })();
@@ -272,9 +332,10 @@ export function renderMainWindow(shell: Shell): HTMLElement {
               createdUtc: existing?.createdUtc ?? new Date().toISOString(),
             };
             shell.setSnapshot({ ...shell.snapshot, shares: await shell.api.saveShare(share) });
-            const next = await shell.api.getSnapshot();
-            shell.setSnapshot(next);
-            fillShares();
+            pendingShareEdit = undefined;
+            // save_share clears the loaded remote folder, comparison and
+            // plan, so repaint the trees from the fresh snapshot too.
+            await shell.refreshMain();
             close();
           } catch (error) {
             shell.toast(errorMessage(error), true);
@@ -296,11 +357,11 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   // In the original screenshot this is the disabled grey "Delete";
   // it must not be the red danger-subtle of the dialogs.
   deleteShareButton = button("Delete", "subtle", () => {
-    const active = activeShare(shell.snapshot);
-    if (!active) return;
+    const target = activeShare(shell.snapshot);
+    if (!target) return;
     openDialog("Delete share", (body, close) => {
       body.append(el("p", {}, [
-        `Delete "${active.name}"? The saved public folder key will be removed.`,
+        `Delete "${target.name}"? The saved public folder key will be removed.`,
       ]));
       body.append(
         el("div", { class: "dialog-footer" }, [
@@ -311,11 +372,12 @@ export function renderMainWindow(shell: Shell): HTMLElement {
               try {
                 shell.setSnapshot({
                   ...shell.snapshot,
-                  shares: await shell.api.deleteShare(active.id),
+                  shares: await shell.api.deleteShare(target.id),
                 });
-                const next = await shell.api.getSnapshot();
-                shell.setSnapshot(next);
-                fillShares();
+                // delete_share clears the loaded remote folder, comparison
+                // and plan, so repaint the trees from the fresh snapshot.
+                pendingShareEdit = undefined;
+                await shell.refreshMain();
                 close();
               } catch (error) {
                 shell.toast(errorMessage(error), true);
@@ -330,14 +392,19 @@ export function renderMainWindow(shell: Shell): HTMLElement {
 
   connectButton = button("Connect", "primary", () => {
     void (async () => {
+      const attempted = shell.snapshot.shares.find((share) => share.id === shareSelect.value);
       const generation = shareLoadRequests.begin();
+      comparisonRequests.begin();
       shell.setBusy(true, "Loading cloud folder…");
       if (connectButton) connectButton.disabled = true;
       shareSelect.disabled = true;
+      if (compareButton) compareButton.disabled = true;
       try {
         const next = await shell.api.selectShare(shareSelect.value);
         if (!shareLoadRequests.isCurrent(generation)) return;
+        comparisonRequests.begin();
         shell.setSnapshot(next);
+        pendingShareEdit = undefined;
         fillShares();
         cloudTree.setData(
           changedOnlyTree(
@@ -352,19 +419,19 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         );
       } catch (error) {
         if (shareLoadRequests.isCurrent(generation)) {
-          // Restore the dropdown/key to the still-active share so a failed
-          // connect does not leave the UI showing a share that never loaded.
-          fillShares();
-          shell.toast(errorMessage(error), true);
+          restoreAfterShareFailure(attempted, error);
         }
       } finally {
         if (shareLoadRequests.isCurrent(generation)) {
-          if (connectButton) connectButton.disabled = false;
-          shareSelect.disabled = false;
-          shell.setBusy(false);
+          finishShareLoad(shareSelect, connectButton, compareButton, (active) =>
+            shell.setBusy(active),
+          );
         }
       }
     })();
+  });
+  editShareButton = button("Edit", "subtle", () => {
+    openShareEditor(pendingShareEdit ?? activeShare(shell.snapshot) ?? null);
   });
   const cloudSection = el("section", { class: "section" }, [
     el("div", { class: "section-title" }, ["Cloud share"]),
@@ -372,9 +439,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
       el("div", { class: "share-row" }, [
         shareSelect,
         button("Add", "subtle", () => openShareEditor(null)),
-        button("Edit", "subtle", () => {
-          openShareEditor(activeShare(shell.snapshot) ?? null);
-        }),
+        editShareButton,
         deleteShareButton,
       ]),
       el("div", { class: "path-row" }, [

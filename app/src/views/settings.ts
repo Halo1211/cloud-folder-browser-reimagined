@@ -234,7 +234,10 @@ export function openSettingsDialog(shell: Shell): void {
       placeholder: "http://host:port or socks5://host:port",
     });
     const proxyUsernameInput = textInput(current.proxyUsername);
-    const proxyPasswordInput = textInput("", { type: "password" });
+    // Like SyncSettingsForm.LoadSettings: the password boxes hold the saved
+    // value, so Done keeps it and "Run test" authenticates with the same
+    // proxy password. Blank would mean "no password" to diagnostics.
+    const proxyPasswordInput = textInput(current.proxyPassword, { type: "password" });
     const connectTimeoutInput = numberInput(current.connectTimeoutSeconds, { min: 5, max: 120 });
     const proxyBypass = labeledCheckbox(
       "Bypass proxy for local addresses",
@@ -458,7 +461,7 @@ export function openSettingsDialog(shell: Shell): void {
     const par2Tool = textInput(current.par2ToolPath, {
       placeholder: "par2.exe or par2cmdline.exe",
     });
-    const archivePassword = textInput("", { type: "password" });
+    const archivePassword = textInput(current.archivePassword, { type: "password" });
     const postCard = card(
       "Post-processing",
       "Optional extraction and recovery tools",
@@ -573,20 +576,30 @@ export function openSettingsDialog(shell: Shell): void {
               openDialog("Import encrypted backup", (confirmBody, confirmClose) => {
                 confirmBody.append(
                   el("p", {}, [
-                    `Import settings and merge ${preview.accountCount} account(s)? Existing accounts with matching IDs will be updated.`,
+                    `Ready to import this backup. This will replace current settings, saved shares, and provider proxy rules, then merge ${preview.accountCount} account(s) (matching IDs are updated).`,
+                  ]),
+                  el("p", { class: "muted" }, [
+                    "Local folder paths from the backup will be restored as saved. If a folder no longer exists, review it in the main window after import.",
+                  ]),
+                  el("p", { class: "muted" }, [
+                    "Choose Cancel to keep your current setup unchanged.",
                   ]),
                   el("div", { class: "dialog-footer" }, [
                     el("span", { class: "spacer" }),
                     button("Cancel", "subtle", confirmClose),
-                    button("OK", "primary", () => {
+                    button("Import backup", "primary", () => {
                       confirmClose();
                       void (async () => {
                         try {
                           const next = await shell.api.importSettingsBackup(data, password);
                           shell.setSnapshot(next);
                           shell.applyTheme(next.themeMode);
+                          // The import replaces shares, the active share, the
+                          // local folder and settings: repaint the main
+                          // window behind the dialog, not just the snapshot.
+                          await shell.refreshMain();
                           shell.toast(
-                            "Backup imported. Settings and account list are now active.",
+                            "Backup imported. Settings and account list are now active. Review the local folder if its location changed.",
                           );
                           close();
                           openSettingsDialog(shell);

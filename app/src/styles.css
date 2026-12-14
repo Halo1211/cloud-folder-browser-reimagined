@@ -747,7 +747,12 @@ input[type="checkbox"] {
 }
 .tree-header,
 .tree-row {
-  grid-template-columns: minmax(0, 1fr) repeat(2, clamp(84px, 17.5cqi, 150px)) clamp(78px, 13cqi, 110px);
+  /* Column minimums fit the widest expected cell at the 18px tree font
+     (measured in browser preview: "dd/mm/yyyy" needs 114px, "842.00 MiB"
+     needs 104px) so values never clip mid-glyph; the Name column absorbs
+     the rest. The compact media query below re-tightens these minima for
+     its 14px font. */
+  grid-template-columns: minmax(0, 1fr) repeat(2, clamp(116px, 17.5cqi, 150px)) clamp(106px, 15cqi, 118px);
 }
 .tree-header,
 .tree-body {
@@ -956,7 +961,8 @@ dialog.dialog::backdrop {
 }
 .field-row {
   display: grid;
-  grid-template-columns: 45% 55%;
+  /* fr keeps the 8px gap inside the row instead of overflowing 45% + 55%. */
+  grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
@@ -1069,7 +1075,9 @@ table.grid tbody tr.selected select {
 /* ---------------- Sync results (SyncFilesForm) ---------------- */
 .sync-workspace {
   display: grid;
-  grid-template-columns: 64% 16px 36%;
+  /* 64/36 split with the 16px gutter inside the width (percentages plus a
+     fixed gutter used to overflow by exactly 16px). */
+  grid-template-columns: minmax(0, 64fr) 16px minmax(0, 36fr);
   min-height: 0;
   flex: 1;
 }
@@ -1396,6 +1404,18 @@ dialog.diagnostics-dialog {
   .tree-col,
   .tree-row {
     font-size: 14px;
+  }
+  .tree-header,
+  .tree-row {
+    /* 14px-font minima (measured: date 86px, size 81px), with headroom. */
+    grid-template-columns: minmax(0, 1fr) repeat(2, clamp(88px, 17.5cqi, 150px)) clamp(84px, 13.5cqi, 110px);
+  }
+  .comparison-status {
+    /* At 900px wide the status column is ~160px: let the text wrap to two
+       lines instead of truncating ("Choose a cloud share and …"). */
+    white-space: normal;
+    text-overflow: clip;
+    line-height: 1.3;
   }
   .tree-row .col-date,
   .tree-row .col-size {

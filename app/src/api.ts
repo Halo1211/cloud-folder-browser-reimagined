@@ -117,13 +117,33 @@ export function isTauri(): boolean {
 
 export class TauriApi implements Api {
   private readonly progressHandlers = new Set<(event: DownloadProgress) => void>();
+  private progressSubscription: Promise<() => void> | null = null;
 
-  constructor() {
-    void listen<DownloadProgress>("download-progress", (event) => {
-      for (const handler of this.progressHandlers) handler(event.payload);
-    }).catch((cause: unknown) => {
-      window.dispatchEvent(new CustomEvent("cloud-folder-browser-api-error", { detail: cause }));
-    });
+  /**
+   * Subscribes to the backend progress event on first use rather than in
+   * the constructor: the shell registers its API-error listener after
+   * `createApi()`, so a startup failure could never be shown, and a failed
+   * subscription is retried the next time a view asks for progress.
+   */
+  private ensureProgressSubscription(): void {
+    if (this.progressSubscription) return;
+    this.progressSubscription = listen<DownloadProgress>(
+      "download-progress",
+      (event) => {
+        for (const handler of this.progressHandlers) handler(event.payload);
+      },
+    ).then(
+      (unlisten) => unlisten,
+      (cause: unknown) => {
+        this.progressSubscription = null;
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("cloud-folder-browser-api-error", { detail: cause }),
+          );
+        }
+        return () => undefined;
+      },
+    );
   }
 
   getSnapshot(): Promise<Snapshot> {
@@ -205,6 +225,7 @@ export class TauriApi implements Api {
     return invoke<NetworkTestResult>("run_network_test");
   }
   onDownloadProgress(handler: (event: DownloadProgress) => void): () => void {
+    this.ensureProgressSubscription();
     this.progressHandlers.add(handler);
     return () => this.progressHandlers.delete(handler);
   }

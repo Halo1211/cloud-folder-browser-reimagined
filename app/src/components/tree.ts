@@ -5,7 +5,7 @@
 // cloud tree; Refresh folder / Open in exporer on the local tree).
 
 import { el, clear } from "../dom";
-import { formatShortDate, formatSize } from "../format";
+import { formatSize } from "../format";
 import type { CheckState, FileNode } from "../types";
 
 export interface TreeOptions {
@@ -30,6 +30,21 @@ const FOLDER_SVG =
   '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 2h6.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9z"/></svg>';
 const FILE_SVG =
   '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M4 1.5h5.5L13 5v9.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1zm5 0v3h3.5L9 1.5z" opacity=".85"/></svg>';
+
+// One shared formatter for every date cell: constructing an Intl formatter
+// per row dominates large-tree renders. Options and the invalid-date
+// fallback match formatShortDate in ../format exactly.
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+});
+
+function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return SHORT_DATE_FORMATTER.format(date);
+}
 
 export function aggregateSize(node: FileNode): number {
   if (node.kind === "file") return node.sizeBytes;
@@ -90,6 +105,10 @@ export class FileTreeView {
   private sortKey: SortKey | null = null;
   private sortAscending = true;
   private options: TreeOptions;
+  // Per-snapshot aggregate sizes, keyed by the cloned nodes in `data`.
+  // Rebuilt in setData; check-state changes never affect sizes, so the
+  // cache stays valid across re-renders, sorts, and selection changes.
+  private readonly sizeCache = new Map<FileNode, number>();
 
   constructor(options: TreeOptions) {
     this.options = options;
@@ -118,6 +137,10 @@ export class FileTreeView {
       }
     });
     for (const root of this.data) refreshCheckState(root);
+    // New snapshot: drop the previous totals and measure this one once,
+    // instead of re-walking every subtree on each sort comparison / row.
+    this.sizeCache.clear();
+    for (const root of this.data) this.measureSize(root);
     this.render();
     this.emitCheckChanged();
   }
@@ -149,13 +172,25 @@ export class FileTreeView {
     this.options.onCheckChanged(totals.files, totals.bytes);
   }
 
+  /** Aggregate size of a snapshot node, memoized in `sizeCache`. */
+  private measureSize(node: FileNode): number {
+    const cached = this.sizeCache.get(node);
+    if (cached !== undefined) return cached;
+    const total =
+      node.kind === "file"
+        ? node.sizeBytes
+        : (node.children ?? []).reduce((sum, child) => sum + this.measureSize(child), 0);
+    this.sizeCache.set(node, total);
+    return total;
+  }
+
   private sorted(nodes: FileNode[]): FileNode[] {
     if (!this.sortKey) return nodes;
     const key = this.sortKey;
     const copy = [...nodes];
     copy.sort((a, b) => {
       let cmp = 0;
-      if (key === "size") cmp = aggregateSize(a) - aggregateSize(b);
+      if (key === "size") cmp = this.measureSize(a) - this.measureSize(b);
       else if (key === "name") cmp = a.name.localeCompare(b.name);
       else cmp = a[key].localeCompare(b[key]);
       return this.sortAscending ? cmp : -cmp;
@@ -262,7 +297,7 @@ export class FileTreeView {
       nameCell,
       el("div", { class: "col-date" }, [formatShortDate(node.createdUtc)]),
       el("div", { class: "col-date" }, [formatShortDate(node.modifiedUtc)]),
-      el("div", { class: "col-size" }, [formatSize(aggregateSize(node))]),
+      el("div", { class: "col-size" }, [formatSize(this.measureSize(node))]),
     );
     row.addEventListener("click", () => {
       this.element.querySelectorAll(".tree-row.selected").forEach((item) =>

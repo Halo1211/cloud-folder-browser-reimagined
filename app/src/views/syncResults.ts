@@ -10,9 +10,48 @@ import { FileTreeView } from "../components/tree";
 import { errorMessage, type Shell } from "../context";
 import { button, el, labeledCheckbox, openDialog } from "../dom";
 import { formatCount, formatEta, formatSize, formatSpeed, progressPercent } from "../format";
-import type { ComparisonRow, FileNode, TransferJob } from "../types";
+import type { ComparisonRow, FileNode, TransferAction, TransferJob } from "../types";
 import { openAccountsDialog } from "./accounts";
 import { openSettingsDialog } from "./settings";
+
+export interface TransferJobAction {
+  action: TransferAction;
+  label: string;
+}
+
+/**
+ * The control actions a queue row validly offers for its status. Finished
+ * rows (Completed/Failed/Skipped) have no live control left to pause,
+ * resume, or cancel — recovery for them goes through download history.
+ */
+export function transferJobActions(
+  job: Pick<TransferJob, "status">,
+): TransferJobAction[] {
+  switch (job.status) {
+    case "Queued":
+    case "Downloading":
+      return [
+        { action: "pause", label: "Pause" },
+        { action: "cancel", label: "Cancel" },
+      ];
+    case "Paused":
+      return [
+        { action: "resume", label: "Resume" },
+        { action: "cancel", label: "Cancel" },
+      ];
+    default:
+      return [];
+  }
+}
+
+/** Ids bulk-pause may act on: only queued/downloading jobs. */
+export function pausableJobIds(
+  jobs: readonly Pick<TransferJob, "id" | "status">[],
+): string[] {
+  return jobs
+    .filter((job) => job.status === "Downloading" || job.status === "Queued")
+    .map((job) => job.id);
+}
 
 function transferTree(rows: ComparisonRow[]): FileNode[] {
   const roots: FileNode[] = [];
@@ -222,10 +261,8 @@ export function openSyncResultsDialog(shell: Shell): void {
         button("Pause downloads", "danger-subtle", () => {
           void (async () => {
             try {
-              for (const job of queue) {
-                if (job.status === "Downloading" || job.status === "Queued") {
-                  await shell.api.controlTransfer(job.id, "pause").catch(() => undefined);
-                }
+              for (const id of pausableJobIds(queue)) {
+                await shell.api.controlTransfer(id, "pause").catch(() => undefined);
               }
               queue = await shell.api.listQueue();
               renderQueue();
@@ -304,26 +341,23 @@ export function openSyncResultsDialog(shell: Shell): void {
             `${pct.toFixed(1)}% (${formatCount(job.bytesDownloaded)} / ${formatCount(job.totalBytes)})`,
           ]);
           const actions = el("div", { class: "row-actions" });
-          const control = (action: "pause" | "resume" | "cancel", label: string): void => {
+          for (const { action, label } of transferJobActions(job)) {
             const btn = button(label, "subtle", () => {
+              // Disable while the control call is in flight so a fast
+              // second click cannot issue the same action twice.
+              btn.disabled = true;
               void (async () => {
                 try {
                   queue = await shell.api.controlTransfer(job.id, action);
                   renderQueue();
                 } catch (error) {
+                  btn.disabled = false;
                   shell.toast(errorMessage(error), true);
                 }
               })();
             });
             actions.append(btn);
-          };
-          if (job.status === "Downloading" || job.status === "Queued") {
-            control("pause", "Pause");
           }
-          if (job.status === "Paused") {
-            control("resume", "Resume");
-          }
-          control("cancel", "Cancel");
           const tr = el("tr", {}, [
             el("td", { title: job.savePath }, [job.fileName]),
             el("td", {}, [el("span", { class: badgeClass }, [job.status])]),

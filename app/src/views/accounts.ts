@@ -210,7 +210,11 @@ export function openAccountsDialog(shell: Shell): void {
         });
       }
     });
-    const activateButton = button("Activate", "primary", () => {
+    // One routine for the Activate button and the grid double-click: the
+    // button's disabled state is only a hint, so double-click must not go
+    // through it when the previously selected row was active (or nothing
+    // was selected yet).
+    const activateSelected = (): void => {
       if (!selectedId) return;
       void (async () => {
         try {
@@ -221,7 +225,8 @@ export function openAccountsDialog(shell: Shell): void {
           shell.toast(errorMessage(error), true);
         }
       })();
-    });
+    };
+    const activateButton = button("Activate", "primary", activateSelected);
     const removeButton = button("Remove", "danger-subtle", () => {
       const account = accounts.find((item) => item.id === selectedId);
       if (!account) return;
@@ -311,7 +316,8 @@ export function openAccountsDialog(shell: Shell): void {
         });
         tr.addEventListener("dblclick", () => {
           selectedId = account.id;
-          if (!account.isActive) activateButton.click();
+          render();
+          if (!account.isActive) activateSelected();
         });
         tbody.append(tr);
       }

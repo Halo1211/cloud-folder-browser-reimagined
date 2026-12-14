@@ -4,9 +4,42 @@
 // (encrypted settings backup password) and NetworkDiagnosticsForm
 // (monospace report with Copy).
 
-import type { Shell } from "../context";
+import { errorMessage, type Shell } from "../context";
 import { button, el, openDialog, textInput } from "../dom";
 import type { Credentials, CredentialPrompt } from "../api";
+
+const DEFAULT_FOGLINK_SERVER = "https://foglink.onrender.com/";
+
+/**
+ * FogLinkForm.encrypt_button_Click only encrypts an absolute URL; returns
+ * the trimmed URL, or null when the input is blank or not a valid URL.
+ */
+export function fogLinkEncryptSource(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  try {
+    new URL(trimmed);
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * FogLinkForm.saveServerAddress_button_Click: an empty address means the
+ * default server and only HTTP(S) addresses are accepted.
+ */
+export function normalizeFogLinkServer(value: string): string | null {
+  const trimmed = value.trim();
+  const candidate = trimmed === "" ? DEFAULT_FOGLINK_SERVER : trimmed;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return candidate;
+  } catch {
+    return null;
+  }
+}
 
 export function answerCredentialRequest(
   shell: Shell,
@@ -14,6 +47,25 @@ export function answerCredentialRequest(
   credentials: Credentials | null,
 ): Promise<boolean> {
   return shell.api.answerCredentialRequest(id, credentials);
+}
+
+/**
+ * PasswordForm/LoginForm validation: the dialog only answers with a
+ * complete credential, otherwise it shows the message and stays open.
+ */
+export function credentialProblem(
+  kind: CredentialPrompt["kind"],
+  credentials: Credentials,
+): string | null {
+  if (kind === "login" && credentials.username.trim() === "") {
+    return "Enter the account email or username.";
+  }
+  if (credentials.password === "") {
+    return kind === "login"
+      ? "Enter the account password."
+      : "Enter the share password.";
+  }
+  return null;
 }
 
 export function openCredentialRequestDialog(shell: Shell, request: CredentialPrompt): void {
@@ -26,33 +78,55 @@ export function openCredentialRequestDialog(shell: Shell, request: CredentialPro
     passwordInput.autocomplete = "current-password";
     const remember = el("input", { type: "checkbox" });
     const status = el("div", { class: "muted" }, [`${request.provider} · ${request.share}`]);
+    const error = el("div", { class: "danger-text" });
+    const currentCredentials = (): Credentials => ({
+      username: usernameInput.value,
+      password: passwordInput.value,
+      remember: remember.checked,
+    });
     const submit = (credentials: Credentials | null) => {
       if (hasAnswered) return;
+      if (credentials !== null) {
+        const problem = credentialProblem(login ? "login" : "password", credentials);
+        if (problem !== null) {
+          error.textContent = problem;
+          (login && credentials.username.trim() === ""
+            ? usernameInput
+            : passwordInput
+          ).focus();
+          return;
+        }
+      }
       hasAnswered = true;
       close();
-      void answerCredentialRequest(shell, request.id, credentials).catch((error: unknown) => {
-        shell.toast(error instanceof Error ? error.message : String(error), true);
+      void answerCredentialRequest(shell, request.id, credentials).catch((cause: unknown) => {
+        shell.toast(errorMessage(cause), true);
       });
     };
     body.append(
       status,
+      error,
       ...(login ? [el("div", { class: "field-stack" }, [el("label", { class: "field-label" }, ["Username"]), usernameInput])] : []),
       el("div", { class: "field-stack" }, [el("label", { class: "field-label" }, ["Password"]), passwordInput]),
       el("label", { class: "field-row" }, [remember, " Remember me"]),
       el("div", { class: "dialog-footer" }, [
         el("span", { class: "spacer" }),
         button("CANCEL", "subtle", () => submit(null)),
-        button("OK", "primary", () => submit({ username: usernameInput.value, password: passwordInput.value, remember: remember.checked })),
+        button("OK", "primary", () => submit(currentCredentials())),
       ]),
     );
-    passwordInput.addEventListener("keydown", (event) => { if (event.key === "Enter") submit({ username: usernameInput.value, password: passwordInput.value, remember: remember.checked }); });
+    for (const input of [usernameInput, passwordInput]) {
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") submit(currentCredentials());
+      });
+    }
   }, {
     className: "small-dialog",
     onClose: () => {
       if (hasAnswered) return;
       hasAnswered = true;
-      void answerCredentialRequest(shell, request.id, null).catch((error: unknown) => {
-        shell.toast(error instanceof Error ? error.message : String(error), true);
+      void answerCredentialRequest(shell, request.id, null).catch((cause: unknown) => {
+        shell.toast(errorMessage(cause), true);
       });
     },
   });
@@ -77,32 +151,46 @@ export function openFogLinkDialog(shell: Shell): void {
       el("div", { class: "dialog-footer" }, [
         el("span", { class: "spacer" }),
         button("encrypt", "subtle", () => {
+          const sourceUrl = fogLinkEncryptSource(urlInput.value);
+          if (sourceUrl === null) {
+            result.textContent = "Enter a valid URL to encrypt.";
+            return;
+          }
           void shell.api
-            .exportFogLink(serverInput.value.trim(), urlInput.value.trim())
+            .exportFogLink(serverInput.value.trim(), sourceUrl)
             .then((url) => {
-              result.textContent = urlInput.value.trim() === ""
-                ? "Enter a URL to encrypt."
-                : `Encrypted FogLink URL: ${url}`;
+              result.textContent = `Encrypted FogLink URL: ${url}`;
             })
             .catch((error: unknown) => {
-              result.textContent = error instanceof Error ? error.message : String(error);
+              result.textContent = errorMessage(error);
             });
         }),
         button("save", "primary", () => {
+          const serverAddress = normalizeFogLinkServer(serverInput.value);
+          if (serverAddress === null) {
+            result.textContent =
+              "Enter a valid HTTP or HTTPS FogLink server address.";
+            return;
+          }
           // FogLinkForm persists fogLinkAddress (used by provider health).
+          // Keep the dialog open when saving fails so the entered address is
+          // not lost.
           void shell.api
             .saveSettings({
               ...shell.snapshot.settings,
-              fogLinkAddress: serverInput.value.trim(),
+              fogLinkAddress: serverAddress,
             })
             .then((saved) => {
               shell.setSnapshot({ ...shell.snapshot, settings: saved });
-              shell.toast(`FogLink server saved: ${serverInput.value}`);
+              serverInput.value = serverAddress;
+              shell.toast(`FogLink server saved: ${serverAddress}`);
+              close();
             })
             .catch((error: unknown) => {
-              shell.toast(error instanceof Error ? error.message : String(error), true);
+              const message = errorMessage(error);
+              result.textContent = message;
+              shell.toast(message, true);
             });
-          close();
         }),
       ]),
     );

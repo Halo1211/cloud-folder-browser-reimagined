@@ -70,6 +70,26 @@ export function progressPercent(downloaded: number, total: number): number {
   return Math.min(100, Math.max(0, (downloaded / total) * 100));
 }
 
+/**
+ * Parses the filter bar's `yyyy-MM-dd` text into a canonical date, or ""
+ * when the text is malformed or names a day that does not exist (the
+ * WinForms DateTimePicker could never produce 2024-02-31).
+ */
+export function parseIsoDate(value: string): string {
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+    ? trimmed
+    : "";
+}
+
 /** `Path.GetDirectoryName(savePath)` for both separator styles. */
 export function parentDirectory(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
