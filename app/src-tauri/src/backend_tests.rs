@@ -6,6 +6,7 @@ use crate::{
         Account, AccountProvider, ProviderProxyRuleInput, Share, SyncDifference, SyncPlanAction,
     },
 };
+use cfb_download::{DownloadEvent, DownloadStatus};
 use cfb_model::{CloudFile, CloudFolder, min_datetime};
 
 fn temporary_directory(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -845,4 +846,91 @@ async fn network_diagnostics_reject_an_invalid_custom_proxy_before_any_probe()
     assert!(state.run_network_diagnostics(settings).await.is_err());
     std::fs::remove_dir_all(directory)?;
     Ok(())
+}
+
+fn progress_event(bytes_transferred: u64) -> DownloadEvent {
+    DownloadEvent::Progress {
+        id: "job-1".into(),
+        bytes_transferred,
+        total_bytes: Some(10_000_000),
+        percent: Some(10.0),
+        bytes_per_second: 1_000_000.0,
+        eta: None,
+    }
+}
+
+// O3 measurement fixture: 10,000 progress events 1 ms apart (a 10 s
+// transfer at 1,000 events/s, e.g. one event per 128 KiB piece at about
+// 128 MiB/s). The pre-coalescing bridge applied and emitted every event
+// (10,000 forwards); with the 100 ms emit interval only the first event
+// of each window plus the final flush survive: 101 forwards (98.99%
+// fewer progress applies/emits), still ending on the latest bytes.
+#[test]
+fn progress_burst_is_coalesced_to_the_emit_interval() {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut coalescer =
+        crate::backend::DownloadProgressCoalescer::new(crate::backend::PROGRESS_EMIT_INTERVAL);
+    let mut forwarded: Vec<u64> = Vec::new();
+    for index in 0..10_000_u64 {
+        let now = start + Duration::from_millis(index);
+        for event in coalescer.push(progress_event(index * 1024), now) {
+            if let DownloadEvent::Progress {
+                bytes_transferred, ..
+            } = event
+            {
+                forwarded.push(bytes_transferred);
+            }
+        }
+    }
+    if let Some(DownloadEvent::Progress {
+        bytes_transferred, ..
+    }) = coalescer.finish(start + Duration::from_millis(10_000))
+    {
+        forwarded.push(bytes_transferred);
+    }
+
+    assert_eq!(forwarded.len(), 101);
+    assert_eq!(forwarded.first(), Some(&0));
+    assert_eq!(forwarded.last(), Some(&(9_999 * 1024)));
+    assert!(forwarded.windows(2).all(|pair| pair[1] > pair[0]));
+}
+
+#[test]
+fn pending_progress_flushes_before_terminal_event_in_order() {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut coalescer =
+        crate::backend::DownloadProgressCoalescer::new(crate::backend::PROGRESS_EMIT_INTERVAL);
+    let mut forwarded: Vec<DownloadEvent> = Vec::new();
+    forwarded.extend(coalescer.push(DownloadEvent::Started { id: "job-1".into() }, start));
+    forwarded.extend(coalescer.push(progress_event(1024), start));
+    // Inside the emit interval these replace the pending slot only.
+    forwarded.extend(coalescer.push(progress_event(2048), start + Duration::from_millis(10)));
+    forwarded.extend(coalescer.push(progress_event(3072), start + Duration::from_millis(20)));
+    // The terminal event must not be coalesced away, and the pending
+    // (latest) progress must reach the UI before it, in job order.
+    forwarded.extend(coalescer.push(
+        DownloadEvent::StatusChanged {
+            id: "job-1".into(),
+            status: DownloadStatus::Completed,
+        },
+        start + Duration::from_millis(30),
+    ));
+
+    assert_eq!(
+        forwarded,
+        vec![
+            DownloadEvent::Started { id: "job-1".into() },
+            progress_event(1024),
+            progress_event(3072),
+            DownloadEvent::StatusChanged {
+                id: "job-1".into(),
+                status: DownloadStatus::Completed,
+            },
+        ]
+    );
+    assert_eq!(coalescer.finish(start + Duration::from_millis(40)), None);
 }

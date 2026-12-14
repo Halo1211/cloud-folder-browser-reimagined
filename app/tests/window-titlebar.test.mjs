@@ -13,6 +13,9 @@ it("opens at a compact size and can fit a short desktop work area", async () => 
   const [mainWindow] = config.app.windows;
 
   expect(mainWindow.width / mainWindow.height).toBeCloseTo(16 / 10);
+  // 1000x625 fits a 1024-wide screen outright, and its height leaves the
+  // Windows taskbar (~48px) clear of the 1280x720 work area (672px).
+  expect(mainWindow.width).toBeLessThanOrEqual(1024);
   expect(mainWindow.height).toBeLessThanOrEqual(650);
   expect(mainWindow.minWidth).toBeLessThanOrEqual(900);
   expect(mainWindow.minHeight).toBeLessThanOrEqual(600);

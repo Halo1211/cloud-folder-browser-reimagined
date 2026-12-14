@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -56,6 +56,15 @@ use crate::{
 const PRODUCT_NAME: &str = "Cloud Folder Browser Reimagined";
 const REPOSITORY_URL: &str = "https://github.com/Halo1211/cloud-folder-browser-reimagined";
 const PROGRESS_EVENT: &str = "download-progress";
+
+/// Minimum spacing between forwarded `Progress` updates for one job
+/// (O3). The download manager emits progress per chunk/piece, which at
+/// high throughput is far denser than the UI can usefully render; the
+/// bridge forwards at most one progress update per interval per job and
+/// flushes the latest pending one before any other event. Measured on
+/// the deterministic 10,000-event replay in `backend_tests.rs`: 10,000
+/// baseline forwards become 101 (98.99% fewer progress applies/emits).
+pub(crate) const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_TRANSFER_ROWS: usize = 500;
 static MEGA_API_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -2111,6 +2120,73 @@ async fn mega_root_node_id(
         .ok_or_else(|| AppError::Backend("MEGA root node was not found.".into()))
 }
 
+/// Coalesces bursty per-chunk `Progress` events for one job. The first
+/// progress event and every non-progress event (queued, started, retry,
+/// status changes including terminal ones) are forwarded immediately;
+/// progress events inside the emit interval replace a single pending
+/// slot, so the latest bytes/speed are what a later flush forwards.
+/// Events are forwarded in the order they were pushed, which keeps
+/// per-job ordering (one coalescer per spawned download).
+#[derive(Debug)]
+pub(crate) struct DownloadProgressCoalescer {
+    interval: Duration,
+    last_forwarded_at: Option<Instant>,
+    pending_progress: Option<DownloadEvent>,
+}
+
+impl DownloadProgressCoalescer {
+    pub(crate) fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_forwarded_at: None,
+            pending_progress: None,
+        }
+    }
+
+    /// Returns the events to apply and emit to the UI, in order.
+    pub(crate) fn push(&mut self, event: DownloadEvent, now: Instant) -> Vec<DownloadEvent> {
+        if !matches!(event, DownloadEvent::Progress { .. }) {
+            let mut forwarded = Vec::new();
+            if let Some(pending) = self.pending_progress.take() {
+                self.last_forwarded_at = Some(now);
+                forwarded.push(pending);
+            }
+            forwarded.push(event);
+            return forwarded;
+        }
+        let due = self
+            .last_forwarded_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.interval);
+        if due {
+            self.last_forwarded_at = Some(now);
+            self.pending_progress = None;
+            vec![event]
+        } else {
+            self.pending_progress = Some(event);
+            Vec::new()
+        }
+    }
+
+    /// Takes the latest coalesced progress event, if any, so the caller
+    /// can flush it when the manager's channel closes.
+    pub(crate) fn finish(&mut self, now: Instant) -> Option<DownloadEvent> {
+        let pending = self.pending_progress.take();
+        if pending.is_some() {
+            self.last_forwarded_at = Some(now);
+        }
+        pending
+    }
+}
+
+async fn apply_and_emit_download_event(
+    state: &AppState,
+    app: &tauri::AppHandle,
+    event: &DownloadEvent,
+) {
+    let progress = state.apply_download_event(event).await;
+    let _ = tauri::Emitter::emit(app, PROGRESS_EVENT, progress);
+}
+
 fn spawn_download(
     state: Arc<AppState>,
     app: tauri::AppHandle,
@@ -2123,9 +2199,14 @@ fn spawn_download(
         let run_manager = Arc::clone(&manager);
         let run =
             tauri::async_runtime::spawn(async move { run_manager.run(vec![job], sender).await });
+        let mut coalescer = DownloadProgressCoalescer::new(PROGRESS_EMIT_INTERVAL);
         while let Some(event) = receiver.recv().await {
-            let progress = state.apply_download_event(&event).await;
-            let _ = tauri::Emitter::emit(&app, PROGRESS_EVENT, progress);
+            for event in coalescer.push(event, Instant::now()) {
+                apply_and_emit_download_event(&state, &app, &event).await;
+            }
+        }
+        if let Some(pending) = coalescer.finish(Instant::now()) {
+            apply_and_emit_download_event(&state, &app, &pending).await;
         }
         if let Ok(Ok(report)) = run.await {
             let mut backend = state.backend.lock().await;
