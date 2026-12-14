@@ -47,3 +47,10 @@ target/
 *.key
 .opencode-backup-key
 .env
+
+# AI agent / tooling config (local only)
+.opencode/
+opencode.json
+AGENTS.md
+CLAUDE.md
+.claude/
