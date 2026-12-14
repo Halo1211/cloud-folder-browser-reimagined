@@ -4,6 +4,21 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-14
+
+### Fixed
+
+- Remember the remote checksum across retries so a resumed download cannot
+  silently mix old and new remote content.
+- Ignore range-only `Content-MD5` on 206 responses instead of rejecting valid resumes.
+- Persist remote validators beside `.part` files and send `If-Range`, so a
+  changed remote file restarts from zero after an app restart.
+- Show Windows local-path collisions in Compare before queueing.
+- Prevent batch retry from queueing duplicate destinations; distinguish Resume from Retry.
+- Discard in-flight Compare results when the share changes and restore controls.
+
+### Changed
+
 - Make the Rust workspace and Tauri desktop application the primary project.
   Preserve the original WinForms solution, tests, and build tools under `old/`.
 - Open the desktop window at 1100 × 680 logical pixels and make its controls

@@ -2,7 +2,7 @@
 name = "cloud-folder-browser"
 # Mirrors CloudFolderBrowser.csproj <Version>1.0.4</Version>; snapshot()
 # reports this (CARGO_PKG_VERSION) instead of the mock fixture's copy.
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 description = "Tauri v2 desktop shell for Cloud Folder Browser Reimagined"
 authors = ["Cloud Folder Browser contributors"]
