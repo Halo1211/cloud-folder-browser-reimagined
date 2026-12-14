@@ -30,4 +30,5 @@ jobs:
           fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
+          target_commitish: ${{ github.sha }}
           files: ${{ steps.package.outputs.files }}
