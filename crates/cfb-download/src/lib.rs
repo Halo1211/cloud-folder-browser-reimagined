@@ -1596,7 +1596,14 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(206)
                     .insert_header("content-range", "bytes 3-5/6")
-                    .insert_header("content-md5", "AAAAAAAAAAAAAAAAAAAAAA==")
+                    // A whole-representation checksum sent on the 206. (A
+                    // Content-MD5 on a 206 would describe only the selected
+                    // range bytes, so Digest is the header that must be
+                    // validated against the assembled file.)
+                    .insert_header(
+                        "digest",
+                        "SHA-256=WtTEuIaHve9RS/mMK6P99Z/RWL5cLTOqAJ2ar2BeN9g=",
+                    )
                     .set_body_bytes(b"def".to_vec()),
             )
             .expect(1)
