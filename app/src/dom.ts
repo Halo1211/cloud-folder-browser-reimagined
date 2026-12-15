@@ -75,6 +75,12 @@ export function openDialog(
     el("div", { class: "dialog-content" }, [
       el("div", { class: "dialog-header" }, [
         el("span", { class: "dialog-title-text" }, [title]),
+        el("button", {
+          type: "button",
+          class: "dialog-close",
+          "aria-label": "Close dialog",
+          title: "Close",
+        }, ["×"]),
       ]),
       body,
     ]),
@@ -90,6 +96,7 @@ export function openDialog(
     if (dialog.open) dialog.close();
     finishClose();
   };
+  dialog.querySelector(".dialog-close")?.addEventListener("click", close);
   dialog.addEventListener("close", finishClose);
   dialog.addEventListener("click", (event) => {
     // Click on the backdrop (outside .dialog-content) closes, like Esc.

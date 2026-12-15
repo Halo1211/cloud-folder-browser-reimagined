@@ -6,13 +6,11 @@
    the media query below is the no-JS fallback for "System".
 
    Fonts (AppTheme.cs DefaultFont + MainForm.Designer.cs/ModernUi):
-   Segoe UI 9pt = 18px, "Segoe UI Semibold" 9.5pt = 19px, 10pt = 20px,
-   13pt = 26px; version link Microsoft Sans Serif 8.25pt = 17px. That is
-   pt × (96/72) × 1.5 DPI scale = pt × 2: the WinForms screenshot
-   (docs/screenshots/main-window.png) was captured on a 150%-DPI monitor,
-   so its glyphs measure ~1.5× the plain 96-dpi pt→px sizes — the layout
-   boxes stay at their logical (DIP) sizes, only the text follows the
-   screenshot, per the GUI pass request.
+   Segoe UI 9pt, rendered at logical desktop sizes. The previous pass had
+   multiplied every size by 1.5 to match a WinForms screenshot captured on a
+   150%-DPI monitor, but the webview already applies the monitor's DPI scale,
+   so that made the whole UI oversized. The 2026-12-15 GUI audit removed the
+   extra factor: base text is 15px with 13-22px for the type scale.
 
    --frame-border is NOT palette Border: BorderStyle.FixedSingle panels and
    native input/combo boxes draw the OS frame grey, sampled from
@@ -94,7 +92,7 @@ body {
 body {
   font-family: "Segoe UI", "Segoe UI Variable Text", system-ui, sans-serif;
   /* Segoe UI 9pt (AppTheme.DefaultFont): 9 × 96/72 × 1.5 = 18px. */
-  font-size: 18px;
+  font-size: 15px;
   background: var(--window);
   color: var(--text);
   overflow: hidden;
@@ -136,7 +134,7 @@ button {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 18px;
+  font-size: 15px;
   cursor: pointer;
   white-space: nowrap;
   display: inline-flex;
@@ -205,7 +203,7 @@ button {
   border-radius: 0;
   color: var(--text);
   font-family: inherit;
-  font-size: 18px;
+  font-size: 15px;
   min-width: 0;
 }
 .input:focus {
@@ -318,7 +316,7 @@ input[type="checkbox"] {
   overflow: hidden;
   color: var(--text);
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   letter-spacing: .3px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -379,7 +377,7 @@ input[type="checkbox"] {
 .app-title {
   /* ModernUi BuildHeader: Segoe UI Semibold 13pt Bold = 26px (�1.5 screenshot scale). */
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 600;
   flex: 1;
   min-width: 0;
@@ -394,7 +392,7 @@ input[type="checkbox"] {
   text-decoration: underline;
   background: none;
   border: none;
-  font-size: 17px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
   padding: 4px 2px;
@@ -435,7 +433,7 @@ input[type="checkbox"] {
   /* Segoe UI Semibold 9.5pt Bold = 19px (�1.5). */
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
   font-weight: 600;
-  font-size: 19px;
+  font-size: 16px;
   height: 24px;
   display: flex;
   align-items: center;
@@ -522,7 +520,7 @@ input[type="checkbox"] {
   background: transparent;
   color: #161616;
   font-family: inherit;
-  font-size: 18px;
+  font-size: 15px;
 }
 .date-text:focus {
   outline: none;
@@ -628,7 +626,7 @@ input[type="checkbox"] {
   /* Segoe UI Semibold 10pt Bold = 20px at 96dpi x 1.5 (screenshot scale). */
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
   font-weight: 600;
-  font-size: 20px;
+  font-size: 16px;
   height: 38px;
   display: flex;
   align-items: center;
@@ -665,7 +663,7 @@ input[type="checkbox"] {
 .compare-bar .btn {
   height: auto;
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 600;
 }
 .compare-progress {
@@ -728,7 +726,7 @@ input[type="checkbox"] {
 }
 .overlay-label {
   color: var(--muted);
-  font-size: 18px;
+  font-size: 15px;
 }
 .overlay-bar {
   width: 320px;
@@ -776,7 +774,7 @@ input[type="checkbox"] {
   /* Column headers use the tree's Segoe UI 9pt = 18px (�1.5) regular font. */
   font-family: inherit;
   font-weight: 400;
-  font-size: 18px;
+  font-size: 15px;
   text-align: left;
   padding: 0 8px;
   cursor: pointer;
@@ -840,7 +838,7 @@ input[type="checkbox"] {
   padding: 0;
   cursor: pointer;
   flex: none;
-  font-size: 17px;
+  font-size: 14px;
 }
 .tree-expander-spacer {
   width: 18px;
@@ -882,7 +880,7 @@ input[type="checkbox"] {
   background: none;
   border: none;
   color: var(--text);
-  font-size: 18px;
+  font-size: 15px;
   padding: 6px 10px;
   border-radius: 3px;
   cursor: pointer;
@@ -905,6 +903,11 @@ dialog.dialog {
 dialog.dialog-wide {
   width: min(1120px, calc(100vw - 48px));
 }
+/* Confirmations and short editors use the same class name in the views;
+   without this rule they would open at the full 680px width. */
+dialog.dialog.small-dialog {
+  width: min(460px, calc(100vw - 48px));
+}
 dialog.dialog::backdrop {
   background: rgba(10, 10, 10, 0.45);
 }
@@ -915,12 +918,39 @@ dialog.dialog::backdrop {
 }
 .dialog-header {
   background: var(--surface);
-  padding: 10px 18px;
+  padding: 8px 14px 8px 18px;
   flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dialog-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dialog-close:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.dialog-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .dialog-title-text {
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
-  font-size: 24px;
+  font-size: 19px;
   font-weight: 600;
 }
 .dialog-body {
@@ -940,7 +970,7 @@ dialog.dialog::backdrop {
 }
 .dialog h2 {
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
-  font-size: 30px;
+  font-size: 22px;
   font-weight: 600;
   margin: 0 0 4px;
 }
@@ -957,7 +987,7 @@ dialog.dialog::backdrop {
   margin-bottom: 10px;
 }
 .field-stack .field-label {
-  font-size: 18px;
+  font-size: 15px;
 }
 .field-row {
   display: grid;
@@ -981,7 +1011,7 @@ dialog.dialog::backdrop {
 table.grid {
   border-collapse: collapse;
   width: 100%;
-  font-size: 18px;
+  font-size: 15px;
 }
 table.grid th {
   background: var(--surface-raised);
@@ -1034,7 +1064,7 @@ table.grid select {
   border: 1px solid var(--border);
   color: var(--text);
   font-family: inherit;
-  font-size: 18px;
+  font-size: 15px;
 }
 table.grid tbody tr.selected input[type="text"],
 table.grid tbody tr.selected select {
@@ -1047,7 +1077,7 @@ table.grid tbody tr.selected select {
 .row-actions .btn {
   height: 26px;
   padding: 0 8px;
-  font-size: 18px;
+  font-size: 15px;
 }
 .status-active {
   color: var(--success);
@@ -1057,7 +1087,7 @@ table.grid tbody tr.selected select {
   display: inline-block;
   padding: 1px 8px;
   border-radius: 8px;
-  font-size: 18px;
+  font-size: 15px;
   background: var(--surface-raised);
   border: 1px solid var(--border);
 }
@@ -1112,7 +1142,7 @@ table.grid tbody tr.selected select {
 .action-panel .pane-title {
   height: 32px;
   padding-left: 0;
-  font-size: 20px;
+  font-size: 16px;
 }
 .action-panel .btn {
   width: 100%;
@@ -1126,7 +1156,7 @@ table.grid tbody tr.selected select {
 .section-label {
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
   font-weight: 600;
-  font-size: 18px;
+  font-size: 15px;
   padding: 6px 0 2px;
 }
 .progress-list {
@@ -1137,7 +1167,7 @@ table.grid tbody tr.selected select {
 }
 .progress-item-label {
   color: var(--muted);
-  font-size: 18px;
+  font-size: 15px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1155,7 +1185,7 @@ table.grid tbody tr.selected select {
 .queue-panel .pane-title {
   height: 32px;
   padding-left: 0;
-  font-size: 20px;
+  font-size: 16px;
 }
 .queue-panel .grid-wrap {
   max-height: 190px;
@@ -1195,7 +1225,7 @@ table.grid tbody tr.selected select {
   border-bottom: none;
   border-radius: 8px 8px 0 0;
   color: var(--text);
-  font-size: 18px;
+  font-size: 15px;
   padding: 7px 16px;
   cursor: pointer;
 }
@@ -1207,11 +1237,11 @@ table.grid tbody tr.selected select {
   background: var(--surface);
   border: 1px solid var(--border);
   padding: 12px 16px;
-  min-height: 300px;
+  min-height: 220px;
 }
 .cards-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 12px;
 }
 .settings-card {
@@ -1224,17 +1254,17 @@ table.grid tbody tr.selected select {
 .card-title {
   font-family: "Segoe UI Semibold", "Segoe UI", sans-serif;
   font-weight: 600;
-  font-size: 21px;
+  font-size: 17px;
   margin-bottom: 2px;
 }
 .card-subtitle {
   color: var(--muted);
-  font-size: 18px;
+  font-size: 15px;
   margin-bottom: 12px;
 }
 .card-note {
   color: var(--muted);
-  font-size: 18px;
+  font-size: 15px;
   margin-top: 10px;
 }
 .diagnostics-bar {
@@ -1262,6 +1292,12 @@ table.grid tbody tr.selected select {
   align-items: center;
   gap: 8px;
   padding-top: 4px;
+  position: sticky;
+  bottom: -16px;
+  margin-top: 8px;
+  padding-bottom: 8px;
+  background: var(--surface);
+  z-index: 1;
 }
 .settings-footer .spacer {
   flex: 1;
@@ -1345,7 +1381,7 @@ dialog.diagnostics-dialog {
 }
 .diagnostics-report {
   font-family: Consolas, "GenericMonospace", "Courier New", monospace;
-  font-size: 19px;
+  font-size: 16px;
   background: var(--input);
   border: 1px solid var(--frame-border);
   color: var(--text);
@@ -1364,7 +1400,7 @@ dialog.diagnostics-dialog {
     padding: 6px 12px;
   }
   .app-title {
-    font-size: 21px;
+    font-size: 17px;
   }
   .header-btn,
   .accounts-btn {
@@ -1392,7 +1428,7 @@ dialog.diagnostics-dialog {
   }
   .section-title,
   .pane-title {
-    font-size: 16px;
+    font-size: 14px;
   }
   .pane-title {
     height: 30px;
@@ -1403,7 +1439,7 @@ dialog.diagnostics-dialog {
   }
   .tree-col,
   .tree-row {
-    font-size: 14px;
+    font-size: 13px;
   }
   .tree-header,
   .tree-row {
@@ -1428,16 +1464,16 @@ dialog.diagnostics-dialog {
   .source-bar .btn,
   .source-bar .input {
     height: 32px;
-    font-size: 15px;
+    font-size: 13px;
   }
   .filter-bar,
   .compare-bar {
     padding: 6px 12px;
-    font-size: 14px;
+    font-size: 13px;
   }
   .filter-input,
   .date-text {
-    font-size: 15px;
+    font-size: 13px;
   }
   .filter-input,
   .filter-bar .check {
@@ -1451,7 +1487,7 @@ dialog.diagnostics-dialog {
     grid-template-columns: minmax(0, 1fr) repeat(5, auto);
   }
   .compare-bar .btn {
-    font-size: 15px;
+    font-size: 13px;
     padding-inline: 9px;
   }
 }
@@ -1470,7 +1506,7 @@ dialog.diagnostics-dialog {
   }
   .tree-col,
   .tree-row {
-    font-size: 14px;
+    font-size: 13px;
   }
   .tree-header > :nth-child(2),
   .tree-row > :nth-child(2) {
