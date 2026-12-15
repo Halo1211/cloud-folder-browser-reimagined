@@ -274,7 +274,14 @@ impl AdaptiveSegmentedDownloader {
             match joined {
                 Ok(Ok(segment)) => {
                     if request.persistent_byte_map {
-                        let hash = hash_file(&segment.path).await?;
+                        let hash = tokio::select! {
+                            _ = cancellation.cancelled() => {
+                                sibling_cancellation.cancel();
+                                tasks.abort_all();
+                                return Err(SegmentedDownloadError::Cancelled);
+                            }
+                            hash = hash_file(&segment.path) => hash?,
+                        };
                         let mut layout = shared_layout.lock().await;
                         if let Some(index) = segments
                             .iter()
@@ -305,16 +312,33 @@ impl AdaptiveSegmentedDownloader {
             }
         }
 
+        if cancellation.is_cancelled() {
+            return Err(SegmentedDownloadError::Cancelled);
+        }
         let assembly = append_path(&output, ".assembling");
         remove_if_present(&assembly).await?;
         let _assembly_cleanup = AssemblyCleanup(assembly.clone());
         let mut destination = File::create(&assembly).await?;
         for segment in &segments {
+            if cancellation.is_cancelled() {
+                return Err(SegmentedDownloadError::Cancelled);
+            }
             let mut source = File::open(&segment.path).await?;
-            tokio::io::copy(&mut source, &mut destination).await?;
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err(SegmentedDownloadError::Cancelled),
+                result = tokio::io::copy(&mut source, &mut destination) => {
+                    result?;
+                }
+            }
         }
-        destination.flush().await?;
+        tokio::select! {
+            _ = cancellation.cancelled() => return Err(SegmentedDownloadError::Cancelled),
+            result = destination.flush() => result?,
+        }
         drop(destination);
+        if cancellation.is_cancelled() {
+            return Err(SegmentedDownloadError::Cancelled);
+        }
         if fs::metadata(&assembly).await?.len() != expected_length {
             remove_if_present(&assembly).await?;
             return Err(SegmentedDownloadError::InvalidResponse(
@@ -322,9 +346,15 @@ impl AdaptiveSegmentedDownloader {
             ));
         }
         if validate_remote_checksum && let Some(checksum) = probe.checksum.as_ref() {
-            RemoteChecksumValidator::validate_file(&assembly, checksum).await?;
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err(SegmentedDownloadError::Cancelled),
+                result = RemoteChecksumValidator::validate_file(&assembly, checksum) => result?,
+            }
         }
-        fs::rename(&assembly, &output).await?;
+        tokio::select! {
+            _ = cancellation.cancelled() => return Err(SegmentedDownloadError::Cancelled),
+            result = fs::rename(&assembly, &output) => result?,
+        }
         remove_if_present(&manifest_path).await?;
         for segment in &segments {
             remove_if_present(&segment.path).await?;
@@ -349,15 +379,6 @@ impl AdaptiveSegmentedDownloader {
             .send_range(url, 0, 0, None, request_headers, cancellation)
             .await?;
         if response.status() != StatusCode::PARTIAL_CONTENT {
-            if matches!(
-                response.status(),
-                StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT
-            ) {
-                return Err(SegmentedDownloadError::InvalidResponse(format!(
-                    "range probe returned HTTP {}",
-                    response.status()
-                )));
-            }
             return Err(SegmentedDownloadError::RangeUnsupported(format!(
                 "range probe returned HTTP {}",
                 response.status()
@@ -495,15 +516,6 @@ impl AdaptiveSegmentedDownloader {
                 )
                 .await?;
             if response.status() != StatusCode::PARTIAL_CONTENT {
-                if matches!(
-                    response.status(),
-                    StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT
-                ) {
-                    return Err(SegmentedDownloadError::InvalidResponse(format!(
-                        "segment returned HTTP {}",
-                        response.status()
-                    )));
-                }
                 return Err(SegmentedDownloadError::RangeUnsupported(format!(
                     "segment returned HTTP {}",
                     response.status()
@@ -1391,7 +1403,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn range_probe_hard_fails_on_bad_length_and_no_content_statuses() {
+    async fn range_probe_keeps_invalid_ranges_hard_and_falls_back_on_no_content() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
@@ -1416,25 +1428,168 @@ mod tests {
             Duration::from_secs(2),
             16 * 1024,
         );
-        for path in ["/bad-length", "/no-content"] {
-            let url = match Url::parse(&format!("{}{}", server.uri(), path)) {
-                Ok(url) => url,
-                Err(error) => panic!("fixture URL should parse: {error}"),
-            };
-            let result = downloader
-                .probe(
-                    &url,
-                    MINIMUM_FILE_SIZE,
-                    false,
-                    &HeaderMap::new(),
-                    &CancellationToken::new(),
+        let bad_length_url = match Url::parse(&format!("{}/bad-length", server.uri())) {
+            Ok(url) => url,
+            Err(error) => panic!("fixture URL should parse: {error}"),
+        };
+        let bad_length = downloader
+            .probe(
+                &bad_length_url,
+                MINIMUM_FILE_SIZE,
+                false,
+                &HeaderMap::new(),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            bad_length,
+            Err(SegmentedDownloadError::InvalidResponse(_))
+        ));
+
+        let no_content_url = match Url::parse(&format!("{}/no-content", server.uri())) {
+            Ok(url) => url,
+            Err(error) => panic!("fixture URL should parse: {error}"),
+        };
+        let request = SegmentedDownloadRequest {
+            download_url: no_content_url.clone(),
+            stable_identity: "no-content".into(),
+            output_file: test_directory("no-content-fallback"),
+            expected_length: MINIMUM_FILE_SIZE,
+            maximum_segments: 2,
+            validate_remote_checksum: false,
+            persistent_byte_map: false,
+            adaptive_workers: false,
+            request_headers: HeaderMap::new(),
+        };
+        let result = downloader
+            .try_download(&request, &CancellationToken::new(), |_, _| {})
+            .await;
+        let authority = format!(
+            "{}://{}:{}",
+            no_content_url.scheme(),
+            no_content_url.host_str().unwrap_or_default(),
+            no_content_url.port_or_known_default().unwrap_or_default()
+        );
+        assert!(matches!(
+            result,
+            Ok(result) if result == SegmentedDownloadResult::NOT_ATTEMPTED
+        ));
+        assert!(range_disabled(&authority));
+    }
+
+    #[tokio::test]
+    async fn range_probe_falls_back_on_reset_content() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("range", "bytes=0-0"))
+            .respond_with(ResponseTemplate::new(205))
+            .mount(&server)
+            .await;
+        let root = test_directory("reset-content-fallback");
+        assert!(fs::create_dir_all(&root).await.is_ok());
+        let url = match Url::parse(&format!("{}/file", server.uri())) {
+            Ok(url) => url,
+            Err(error) => panic!("fixture URL should parse: {error}"),
+        };
+        let request = SegmentedDownloadRequest {
+            download_url: url,
+            stable_identity: "reset-content".into(),
+            output_file: root.join("file.part"),
+            expected_length: MINIMUM_FILE_SIZE,
+            maximum_segments: 2,
+            validate_remote_checksum: false,
+            persistent_byte_map: false,
+            adaptive_workers: false,
+            request_headers: HeaderMap::new(),
+        };
+        let downloader = AdaptiveSegmentedDownloader::new(
+            reqwest::Client::new(),
+            BandwidthLimiter::new(0),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            16 * 1024,
+        );
+
+        let result = downloader
+            .try_download(&request, &CancellationToken::new(), |_, _| {})
+            .await;
+
+        assert!(matches!(
+            result,
+            Ok(result) if result == SegmentedDownloadResult::NOT_ATTEMPTED
+        ));
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_all_segments_prevents_assembly_commit() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("range", "bytes=0-0"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", format!("bytes 0-0/{MINIMUM_FILE_SIZE}"))
+                    .set_body_bytes(vec![1]),
+            )
+            .mount(&server)
+            .await;
+        for (from, to, byte) in [
+            (0, MINIMUM_FILE_SIZE / 2 - 1, 2_u8),
+            (MINIMUM_FILE_SIZE / 2, MINIMUM_FILE_SIZE - 1, 3_u8),
+        ] {
+            Mock::given(method("GET"))
+                .and(header("range", format!("bytes={from}-{to}")))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .insert_header(
+                            "content-range",
+                            format!("bytes {from}-{to}/{MINIMUM_FILE_SIZE}"),
+                        )
+                        .set_body_bytes(vec![byte; (to - from + 1) as usize]),
                 )
+                .mount(&server)
                 .await;
-            assert!(matches!(
-                result,
-                Err(SegmentedDownloadError::InvalidResponse(_))
-            ));
         }
+
+        let root = test_directory("cancel-after-segments");
+        assert!(fs::create_dir_all(&root).await.is_ok());
+        let output = root.join("file.part");
+        let url = match Url::parse(&format!("{}/file", server.uri())) {
+            Ok(url) => url,
+            Err(error) => panic!("fixture URL should parse: {error}"),
+        };
+        let downloader = AdaptiveSegmentedDownloader::new(
+            reqwest::Client::new(),
+            BandwidthLimiter::new(0),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            128 * 1024,
+        );
+        let cancellation = CancellationToken::new();
+        let request = SegmentedDownloadRequest {
+            download_url: url,
+            stable_identity: "cancel-after-segments".into(),
+            output_file: output.clone(),
+            expected_length: MINIMUM_FILE_SIZE,
+            maximum_segments: 2,
+            validate_remote_checksum: false,
+            persistent_byte_map: false,
+            adaptive_workers: false,
+            request_headers: HeaderMap::new(),
+        };
+        let progress_cancellation = cancellation.clone();
+        let result = downloader
+            .try_download(&request, &cancellation, move |done, total| {
+                if done == total {
+                    progress_cancellation.cancel();
+                }
+            })
+            .await;
+
+        assert!(matches!(result, Err(SegmentedDownloadError::Cancelled)));
+        assert!(!output.exists());
+        assert!(!append_path(&output, ".assembling").exists());
+        let _ = fs::remove_dir_all(root).await;
     }
 
     #[tokio::test]

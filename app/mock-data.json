@@ -660,6 +660,7 @@
     "retryMax": 5,
     "retryDelay": 2000,
     "checkDownloadedFileSize": true,
+    "remoteChecksumValidationEnabled": false,
     "verifySha256": true,
     "checkFileSizeError": 0.01,
     "archivePostProcessingEnabled": false,

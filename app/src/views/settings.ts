@@ -108,6 +108,11 @@ export function openSettingsDialog(shell: Shell): void {
       current.checkDownloadedFileSize,
       () => undefined,
     );
+    const validateRemoteChecksums = labeledCheckbox(
+      "Validate remote checksums when provided",
+      current.remoteChecksumValidationEnabled,
+      () => undefined,
+    );
     const verifySha = labeledCheckbox(
       "Store and verify SHA-256 integrity manifest",
       current.verifySha256,
@@ -117,7 +122,12 @@ export function openSettingsDialog(shell: Shell): void {
     const integrityCard = card(
       "File verification",
       "Detect incomplete or mismatched files",
-      rows([checkSize, verifySha, field("Accepted size ratio", sizeRatio)]),
+      rows([
+        checkSize,
+        validateRemoteChecksums,
+        verifySha,
+        field("Accepted size ratio", sizeRatio),
+      ]),
     );
     const retryMaxInput = numberInput(current.retryMax);
     const retryDelayInput = numberInput(current.retryDelay);
@@ -533,6 +543,7 @@ export function openSettingsDialog(shell: Shell): void {
       retryMax: num(retryMaxInput),
       retryDelay: num(retryDelayInput),
       checkDownloadedFileSize: checked(checkSize),
+      remoteChecksumValidationEnabled: checked(validateRemoteChecksums),
       verifySha256: checked(verifySha),
       checkFileSizeError: Number.parseFloat(sizeRatio.value) || 0,
       archivePostProcessingEnabled: checked(archiveEnabled),

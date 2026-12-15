@@ -26,4 +26,18 @@ describe("settings dialog state", () => {
 
     expect(commit).toMatch(/await shell\.refreshMain\(\)/);
   });
+
+  it("keeps remote checksum validation separate from downloaded-size checking", async () => {
+    const source = await settingsSource();
+
+    expect(source).toMatch(
+      /"Validate remote checksums when provided"[\s\S]*?current\.remoteChecksumValidationEnabled/,
+    );
+    expect(source).toMatch(
+      /remoteChecksumValidationEnabled:\s*checked\(validateRemoteChecksums\)/,
+    );
+    expect(source).toMatch(
+      /checkDownloadedFileSize:\s*checked\(checkSize\)/,
+    );
+  });
 });

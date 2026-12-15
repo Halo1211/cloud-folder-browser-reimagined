@@ -110,6 +110,7 @@ struct StoredProxyRule {
 pub struct AppState {
     data_directory: PathBuf,
     backend: Mutex<Backend>,
+    transfer_enqueue: Mutex<()>,
     accounts: CloudAccountStore,
     history: Arc<DownloadHistoryStore>,
     protector: Arc<dyn SecretProtector>,
@@ -207,6 +208,7 @@ impl AppState {
                 },
                 provider_proxy_rules,
             }),
+            transfer_enqueue: Mutex::new(()),
             accounts,
             history,
             protector,
@@ -612,15 +614,20 @@ impl AppState {
         self: &Arc<Self>,
         app: tauri::AppHandle,
     ) -> Result<Vec<TransferJob>, AppError> {
+        let _enqueue_guard = self.transfer_enqueue.lock().await;
         let (plan, settings, mega_nodes, local_folder) = {
-            let state = self.backend.lock().await;
+            let mut state = self.backend.lock().await;
+            prune_transfer_queue(&mut state.queue);
+            let plan: Vec<_> = state
+                .plan
+                .iter()
+                .filter(|item| item.action != SyncPlanAction::Skip)
+                .cloned()
+                .collect();
+            let new_jobs = planned_new_transfer_count(&plan, &state.queue);
+            ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
             (
-                state
-                    .plan
-                    .iter()
-                    .filter(|item| item.action != SyncPlanAction::Skip)
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                plan,
                 state.settings.clone(),
                 state.mega_nodes.clone(),
                 state.local_folder.clone(),
@@ -679,9 +686,7 @@ impl AppState {
                     continue;
                 }
                 prune_transfer_queue(&mut state.queue);
-                if state.queue.len() >= MAX_TRANSFER_ROWS {
-                    continue;
-                }
+                ensure_transfer_queue_capacity(state.queue.len(), 1)?;
                 state.queue.insert(id.clone(), transfer_job(&job));
             }
             let checksum_store = Arc::new(ChecksumManifestStore::new(
@@ -785,11 +790,22 @@ impl AppState {
         ids: &[String],
         app: tauri::AppHandle,
     ) -> Result<Vec<TransferJob>, AppError> {
+        let _enqueue_guard = self.transfer_enqueue.lock().await;
         let entries = self.history.get_all().await.map_err(backend_error)?;
         if ids.is_empty() {
             return Err(AppError::Validation(
                 "Select one or more paused, failed, or queued downloads.".into(),
             ));
+        }
+        {
+            let mut state = self.backend.lock().await;
+            prune_transfer_queue(&mut state.queue);
+            let new_jobs = ids
+                .iter()
+                .filter(|id| !state.queue.contains_key(id.as_str()))
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
         }
         for id in ids {
             let entry = entries
@@ -843,6 +859,11 @@ impl AppState {
                         "Download {id} is already active."
                     )));
                 }
+                prune_transfer_queue(&mut state.queue);
+                ensure_transfer_queue_capacity(
+                    state.queue.len(),
+                    usize::from(!state.queue.contains_key(id)),
+                )?;
                 state.queue.insert(job.id.clone(), transfer_job(&job));
                 state.controls.insert(job.id.clone(), control);
             }
@@ -2208,38 +2229,62 @@ fn spawn_download(
         if let Some(pending) = coalescer.finish(Instant::now()) {
             apply_and_emit_download_event(&state, &app, &pending).await;
         }
-        if let Ok(Ok(report)) = run.await {
+        let outcome = match run.await {
+            Ok(Ok(report)) => Ok(report),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(error) => Err(format!("Download worker task failed: {error}")),
+        };
+        let progress = {
             let mut backend = state.backend.lock().await;
-            if let Some(item) = backend.queue.get_mut(&id) {
-                if report.completed > 0 {
-                    item.status = DownloadJobStatus::Completed;
-                } else if report.failed > 0 {
-                    item.status = DownloadJobStatus::Failed;
-                    if let Some(failure) = report.failures.first() {
-                        item.error.clone_from(&failure.message);
-                    }
-                } else if report.skipped > 0 {
-                    item.status = DownloadJobStatus::Skipped;
-                } else if report.paused > 0 {
-                    item.status = DownloadJobStatus::Paused;
-                }
-            }
-            backend.controls.remove(&id);
-            if let Some(item) = backend.queue.get(&id) {
-                let progress = DownloadProgressEvent {
-                    job_id: id,
-                    status: format!("{:?}", item.status),
-                    bytes_transferred: item.bytes_downloaded,
-                    total_bytes: Some(item.total_bytes),
-                    percent: None,
-                    bytes_per_second: item.bytes_per_second,
-                    eta_seconds: Some(item.eta_seconds),
-                    error: item.error.clone(),
-                };
-                let _ = tauri::Emitter::emit(&app, PROGRESS_EVENT, progress);
-            }
+            let Backend {
+                queue, controls, ..
+            } = &mut *backend;
+            finalize_transfer_run(queue, controls, &id, outcome)
+        };
+        if let Some(progress) = progress {
+            let _ = tauri::Emitter::emit(&app, PROGRESS_EVENT, progress);
         }
     });
+}
+
+fn finalize_transfer_run(
+    queue: &mut HashMap<String, TransferJob>,
+    controls: &mut HashMap<String, DownloadControl>,
+    id: &str,
+    outcome: Result<cfb_download::DownloadReport, String>,
+) -> Option<DownloadProgressEvent> {
+    controls.remove(id);
+    let item = queue.get_mut(id)?;
+    match outcome {
+        Ok(report) => {
+            if report.completed > 0 {
+                item.status = DownloadJobStatus::Completed;
+            } else if report.failed > 0 {
+                item.status = DownloadJobStatus::Failed;
+                if let Some(failure) = report.failures.first() {
+                    item.error.clone_from(&failure.message);
+                }
+            } else if report.skipped > 0 {
+                item.status = DownloadJobStatus::Skipped;
+            } else if report.paused > 0 {
+                item.status = DownloadJobStatus::Paused;
+            }
+        }
+        Err(error) => {
+            item.status = DownloadJobStatus::Failed;
+            item.error = error;
+        }
+    }
+    Some(DownloadProgressEvent {
+        job_id: id.to_owned(),
+        status: format!("{:?}", item.status),
+        bytes_transferred: item.bytes_downloaded,
+        total_bytes: Some(item.total_bytes),
+        percent: None,
+        bytes_per_second: item.bytes_per_second,
+        eta_seconds: Some(item.eta_seconds),
+        error: item.error.clone(),
+    })
 }
 
 impl AppState {
@@ -2816,6 +2861,36 @@ fn sorted_queue(queue: &HashMap<String, TransferJob>) -> Vec<TransferJob> {
     items
 }
 
+fn ensure_transfer_queue_capacity(current: usize, pending: usize) -> Result<(), AppError> {
+    if current.saturating_add(pending) > MAX_TRANSFER_ROWS {
+        return Err(AppError::Validation(format!(
+            "The transfer queue is limited to {MAX_TRANSFER_ROWS} items. Finish or remove existing transfers before starting this plan."
+        )));
+    }
+    Ok(())
+}
+
+fn planned_new_transfer_count(
+    plan: &[SyncPlanItem],
+    queue: &HashMap<String, TransferJob>,
+) -> usize {
+    let mut ids: std::collections::HashSet<String> = queue.keys().cloned().collect();
+    let mut count = 0;
+    for item in plan
+        .iter()
+        .filter(|item| item.action != SyncPlanAction::Skip)
+    {
+        if let Some(id) = &item.file.download_history_id {
+            if ids.insert(id.clone()) {
+                count += 1;
+            }
+        } else {
+            count += 1;
+        }
+    }
+    count
+}
+
 fn prune_transfer_queue(queue: &mut HashMap<String, TransferJob>) {
     let finished_count = queue
         .values()
@@ -3174,7 +3249,8 @@ fn download_configuration(settings: &Settings) -> DownloadConfig {
         retry_delay: Duration::from_millis(u64::from(settings.retry_delay)),
         bandwidth_limit_kib_per_second: u64::from(settings.bandwidth_limit_kib_per_second),
         check_file_size_error: settings.check_file_size_error,
-        validate_remote_checksums: settings.check_downloaded_file_size,
+        check_downloaded_file_size: settings.check_downloaded_file_size,
+        validate_remote_checksums: settings.remote_checksum_validation_enabled,
         record_sha256: settings.verify_sha256,
         segmented_downloads_enabled: settings.segmented_downloads_enabled,
         maximum_segments_per_file: settings.maximum_segments_per_file as usize,
@@ -3261,6 +3337,7 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
         retry_max: settings.retry_max.min(i32::MAX as u32) as i32,
         retry_delay: settings.retry_delay.min(i32::MAX as u32) as i32,
         check_downloaded_file_size: settings.check_downloaded_file_size,
+        remote_checksum_validation_enabled: settings.remote_checksum_validation_enabled,
         verify_sha256: settings.verify_sha256,
         check_file_size_error: settings.check_file_size_error,
         archive_post_processing_enabled: settings.archive_post_processing_enabled,
@@ -3314,6 +3391,7 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
         retry_max: settings.retry_max.clamp(0, 100) as u32,
         retry_delay: settings.retry_delay.clamp(0, 600_000) as u32,
         check_downloaded_file_size: settings.check_downloaded_file_size,
+        remote_checksum_validation_enabled: settings.remote_checksum_validation_enabled,
         verify_sha256: settings.verify_sha256,
         check_file_size_error: settings.check_file_size_error.clamp(0.0, 1.0),
         archive_post_processing_enabled: settings.archive_post_processing_enabled,
@@ -3362,6 +3440,7 @@ impl Default for Settings {
             retry_max: 4,
             retry_delay: 1000,
             check_downloaded_file_size: true,
+            remote_checksum_validation_enabled: false,
             verify_sha256: false,
             check_file_size_error: 0.0,
             archive_post_processing_enabled: false,
@@ -3570,6 +3649,84 @@ mod app_regression_tests {
         settings.flare_solverr_timeout_seconds = 0;
         let enabled = provider_load_context(&settings, network);
         assert!(format!("{enabled:?}").contains("has_flare_solverr: true"));
+    }
+
+    #[test]
+    fn download_configuration_keeps_checksum_and_size_settings_independent() {
+        let settings = Settings {
+            check_downloaded_file_size: false,
+            remote_checksum_validation_enabled: true,
+            ..Settings::default()
+        };
+
+        let configuration = download_configuration(&settings);
+
+        assert!(!configuration.check_downloaded_file_size);
+        assert!(configuration.validate_remote_checksums);
+    }
+
+    #[test]
+    fn remote_checksum_setting_survives_backup_mapping() {
+        let settings = Settings {
+            remote_checksum_validation_enabled: true,
+            ..Settings::default()
+        };
+
+        let backup = backup_settings(&settings);
+        let restored = ui_settings(&backup);
+
+        assert!(backup.remote_checksum_validation_enabled);
+        assert!(restored.remote_checksum_validation_enabled);
+    }
+
+    #[test]
+    fn failed_download_worker_finalizes_its_queue_row_and_releases_control() {
+        let id = "failed-worker";
+        let mut queue = HashMap::from([(
+            id.to_owned(),
+            TransferJob {
+                id: id.to_owned(),
+                file_name: "file.bin".into(),
+                cloud_path: "/file.bin".into(),
+                save_path: "C:\\downloads\\file.bin".into(),
+                status: DownloadJobStatus::Downloading,
+                bytes_downloaded: 0,
+                total_bytes: 10,
+                bytes_per_second: 0,
+                eta_seconds: 0,
+                route_id: "direct".into(),
+                route_name: "Direct".into(),
+                segments: 1,
+                error: String::new(),
+            },
+        )]);
+        let manager = DownloadManager::new(DownloadConfig::default(), None);
+        let mut controls = HashMap::from([(id.to_owned(), manager.control())]);
+
+        finalize_transfer_run(
+            &mut queue,
+            &mut controls,
+            id,
+            Err("worker failed before returning a report".into()),
+        );
+
+        assert_eq!(
+            queue.get(id).map(|job| job.status),
+            Some(DownloadJobStatus::Failed)
+        );
+        assert!(
+            queue
+                .get(id)
+                .is_some_and(|job| job.error.contains("worker failed"))
+        );
+        assert!(!controls.contains_key(id));
+    }
+
+    #[test]
+    fn transfer_queue_capacity_rejects_work_that_would_be_silently_dropped() {
+        assert!(ensure_transfer_queue_capacity(MAX_TRANSFER_ROWS - 1, 1).is_ok());
+        assert!(ensure_transfer_queue_capacity(MAX_TRANSFER_ROWS - 1, 2).is_err());
+        assert!(ensure_transfer_queue_capacity(0, MAX_TRANSFER_ROWS).is_ok());
     }
 
     #[tokio::test]

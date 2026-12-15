@@ -265,6 +265,7 @@ pub struct Settings {
     pub retry_max: u32,
     pub retry_delay: u32,
     pub check_downloaded_file_size: bool,
+    pub remote_checksum_validation_enabled: bool,
     pub verify_sha256: bool,
     pub check_file_size_error: f64,
     pub archive_post_processing_enabled: bool,

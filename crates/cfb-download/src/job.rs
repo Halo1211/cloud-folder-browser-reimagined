@@ -233,6 +233,8 @@ pub struct DownloadConfig {
     /// Allowed fractional difference between the expected and received size.
     /// `0.01` permits a 1% discrepancy, matching the legacy tolerance setting.
     pub check_file_size_error: f64,
+    /// Applies the legacy minimum-size tolerance to native MEGA downloads.
+    pub check_downloaded_file_size: bool,
     pub validate_remote_checksums: bool,
     pub record_sha256: bool,
     pub segmented_downloads_enabled: bool,
@@ -254,6 +256,7 @@ impl Default for DownloadConfig {
             retry_delay: Duration::from_secs(1),
             bandwidth_limit_kib_per_second: 0,
             check_file_size_error: 0.0,
+            check_downloaded_file_size: true,
             validate_remote_checksums: true,
             record_sha256: true,
             segmented_downloads_enabled: true,

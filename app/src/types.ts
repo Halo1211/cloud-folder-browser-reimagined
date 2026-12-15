@@ -130,6 +130,7 @@ export interface Settings {
   retryMax: number;
   retryDelay: number;
   checkDownloadedFileSize: boolean;
+  remoteChecksumValidationEnabled: boolean;
   verifySha256: boolean;
   checkFileSizeError: number;
   archivePostProcessingEnabled: boolean;

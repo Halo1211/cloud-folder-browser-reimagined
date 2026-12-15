@@ -630,6 +630,10 @@ fn is_interstitial_media_type(content_type: &str, target: &Path) -> bool {
     }
 }
 
+fn mega_file_size_is_acceptable(config: &DownloadConfig, expected: u64, actual: u64) -> bool {
+    !config.check_downloaded_file_size || actual >= config.minimum_mega_file_size(expected)
+}
+
 fn date_time_to_system_time(value: chrono::DateTime<chrono::Utc>) -> Option<std::time::SystemTime> {
     let seconds = value.timestamp();
     let nanos = value.timestamp_subsec_nanos();
@@ -1301,7 +1305,7 @@ async fn transfer_job(
             remove_validator_sidecar(&encrypted_partial).await;
             let plaintext_size = fs::metadata(&partial).await?.len();
             if let Some(expected) = job.expected_size
-                && plaintext_size < config.minimum_mega_file_size(expected)
+                && !mega_file_size_is_acceptable(config, expected, plaintext_size)
             {
                 return Err(DownloadError::SizeMismatch {
                     received: plaintext_size,
@@ -1313,8 +1317,9 @@ async fn transfer_job(
     };
 
     if let Some(expected) = job.expected_size {
-        let acceptable_mega_size = matches!(&job.source, DownloadSource::Mega(_))
-            && downloaded_size >= config.minimum_mega_file_size(expected);
+        let is_mega = matches!(&job.source, DownloadSource::Mega(_));
+        let acceptable_mega_size =
+            is_mega && mega_file_size_is_acceptable(config, expected, downloaded_size);
         if downloaded_size != expected && !acceptable_mega_size {
             return Err(DownloadError::SizeMismatch {
                 received: downloaded_size,
@@ -2232,6 +2237,23 @@ mod tests {
         Mock, MockServer, Request, Respond, ResponseTemplate,
         matchers::{header, method, path},
     };
+
+    #[test]
+    fn disabling_mega_size_check_does_not_apply_the_legacy_minimum_ratio() {
+        let config = DownloadConfig {
+            check_downloaded_file_size: false,
+            check_file_size_error: 0.9,
+            ..DownloadConfig::default()
+        };
+        assert!(mega_file_size_is_acceptable(&config, 1000, 100));
+
+        let checked = DownloadConfig {
+            check_downloaded_file_size: true,
+            ..config
+        };
+        assert!(!mega_file_size_is_acceptable(&checked, 1000, 100));
+        assert!(mega_file_size_is_acceptable(&checked, 1000, 900));
+    }
 
     #[test]
     fn http_416_checksum_ignores_content_md5_from_the_error_response() {

@@ -673,7 +673,7 @@ fn error_message(body: &Value) -> String {
 }
 
 fn find_long(value: &Value, names: &[&str]) -> Option<i64> {
-    match value {
+    let found = match value {
         Value::Object(map) => {
             for (key, child) in map {
                 if names.iter().any(|name| name.eq_ignore_ascii_case(key))
@@ -690,8 +690,9 @@ fn find_long(value: &Value, names: &[&str]) -> Option<i64> {
             None
         }
         Value::Array(items) => items.iter().find_map(|item| find_long(item, names)),
-        _ => value["data"].as_i64(),
-    }
+        _ => None,
+    };
+    found.or_else(|| value.get("data").and_then(Value::as_i64))
 }
 
 fn find_string(value: &Value, names: &[&str]) -> Option<String> {
@@ -1210,6 +1211,14 @@ mod tests {
             route_id: None,
             route_display_name: None,
         }
+    }
+
+    #[test]
+    fn find_long_reads_integer_data_fallback_from_parent_response() {
+        assert_eq!(
+            find_long(&serde_json::json!({"data": 77}), &["id"]),
+            Some(77)
+        );
     }
 
     #[test]
