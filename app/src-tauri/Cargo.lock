@@ -581,6 +581,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cfb-model",
+ "cfb-winproxy",
  "idna",
  "md-5",
  "rand",
@@ -617,6 +618,13 @@ dependencies = [
  "url",
  "webdav-client",
  "yandex-disk",
+]
+
+[[package]]
+name = "cfb-winproxy"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

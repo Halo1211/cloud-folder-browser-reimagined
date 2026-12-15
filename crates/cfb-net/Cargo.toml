@@ -23,6 +23,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 webpki-roots = "1"
 
+[target.'cfg(windows)'.dependencies]
+cfb-winproxy = { path = "../cfb-winproxy" }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"

@@ -9,6 +9,7 @@ mod health;
 mod proxy;
 mod segmented;
 mod session_token;
+mod system_proxy;
 
 pub use bandwidth::{BandwidthError, BandwidthLimiter};
 pub use checksum::{
@@ -34,6 +35,7 @@ pub use segmented::{
     SegmentedDownloadResult,
 };
 pub use session_token::{MegaSessionToken, MegaSessionTokenCodec};
+pub use system_proxy::apply_system_proxy;
 
 #[cfg(test)]
 mod tests {

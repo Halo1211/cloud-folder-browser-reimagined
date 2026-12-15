@@ -2875,7 +2875,7 @@ fn http_client_for_network_with_redirects(
     }
     match network.proxy_mode {
         ProxyMode::Direct => builder = builder.no_proxy(),
-        ProxyMode::System => {}
+        ProxyMode::System => builder = cfb_net::apply_system_proxy(builder),
         ProxyMode::Custom => {
             let proxy_url =
                 NetworkConfiguration::custom_proxy(&network.proxy_url).map_err(backend_error)?;

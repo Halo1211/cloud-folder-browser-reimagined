@@ -398,7 +398,7 @@ impl AppHttpClientFactory {
             });
         match configuration.proxy_mode {
             ProxyMode::Direct => builder = builder.no_proxy(),
-            ProxyMode::System => {}
+            ProxyMode::System => builder = crate::apply_system_proxy(builder),
             ProxyMode::Custom => {
                 let proxy_uri = NetworkConfiguration::custom_proxy(&configuration.proxy_url)?;
                 let proxy_uri = proxy_uri.to_string();
@@ -1090,8 +1090,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
+        let direct_network = NetworkConfiguration {
+            proxy_mode: ProxyMode::Direct,
+            ..NetworkConfiguration::default()
+        };
         let client = match AppHttpClientFactory::create_client(
-            &NetworkConfiguration::default(),
+            &direct_network,
             &ClientOptions {
                 max_connections_per_host: 1,
                 ..ClientOptions::default()
