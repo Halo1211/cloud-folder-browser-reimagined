@@ -127,10 +127,41 @@ pub fn parse_dns_server_endpoint(value: &str) -> Result<(IpAddr, u16), NetworkCo
     let clean_path = (uri.path().is_empty() || uri.path() == "/")
         && uri.query().is_none()
         && uri.fragment().is_none();
-    let address = uri.host_str().and_then(|host| host.parse::<IpAddr>().ok());
+    let address = uri
+        .host_str()
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+        .and_then(|host| host.parse::<IpAddr>().ok());
     match (no_credentials && clean_path, address, uri.port()) {
         (true, Some(address), Some(port)) if (1..=65535).contains(&port) => Ok((address, port)),
         _ => Err(NetworkConfigError::InvalidDnsServer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    use super::parse_dns_server_endpoint;
+
+    #[test]
+    fn dns_server_endpoint_accepts_ipv4_and_bracketed_ipv6_with_ports() {
+        assert!(
+            parse_dns_server_endpoint("1.1.1.1").is_ok_and(|(address, port)| {
+                address == IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)) && port == 53
+            })
+        );
+        assert!(
+            parse_dns_server_endpoint("1.1.1.1:5353").is_ok_and(|(address, port)| {
+                address == IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)) && port == 5353
+            })
+        );
+        assert!(
+            parse_dns_server_endpoint("[::1]:5353").is_ok_and(|(address, port)| {
+                address == IpAddr::V6(Ipv6Addr::LOCALHOST) && port == 5353
+            })
+        );
+        assert!(parse_dns_server_endpoint("not-an-address").is_err());
+        assert!(parse_dns_server_endpoint("1.1.1.1:0").is_err());
     }
 }
 

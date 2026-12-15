@@ -134,7 +134,7 @@ impl ChecksumManifestStore {
             ModelError::InvalidInput("checksum manifest write lock poisoned".to_owned())
         })?;
         let mut guard = self.lock_entries()?;
-        let mut updated = self.load_from_disk();
+        let mut updated = self.load_from_disk()?;
         updated.insert(normalize_key(path)?, entry.clone());
         self.save(&updated)?;
         *guard = Some(updated);
@@ -172,7 +172,7 @@ impl ChecksumManifestStore {
         guard: &'a mut MutexGuard<'_, Option<HashMap<String, ChecksumManifestEntry>>>,
     ) -> Result<&'a mut HashMap<String, ChecksumManifestEntry>, ModelError> {
         if guard.is_none() {
-            **guard = Some(self.load_from_disk());
+            **guard = Some(self.load_from_disk()?);
         }
         match guard.as_mut() {
             Some(entries) => Ok(entries),
@@ -182,19 +182,24 @@ impl ChecksumManifestStore {
         }
     }
 
-    fn load_from_disk(&self) -> HashMap<String, ChecksumManifestEntry> {
+    fn load_from_disk(&self) -> Result<HashMap<String, ChecksumManifestEntry>, ModelError> {
         if !self.file_path.is_file() {
-            return HashMap::new();
+            return Ok(HashMap::new());
         }
         let text = match std::fs::read_to_string(&self.file_path) {
             Ok(text) => text,
-            Err(_) => return HashMap::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(HashMap::new());
+            }
+            // A transient read error must not be mistaken for an empty
+            // manifest: the next save would wipe every existing baseline.
+            Err(error) => return Err(ModelError::Io(error)),
         };
         let values: Vec<Option<ChecksumManifestEntry>> = match serde_json::from_str(&text) {
             Ok(values) => values,
             Err(_) => {
                 self.preserve_unreadable_file();
-                return HashMap::new();
+                return Ok(HashMap::new());
             }
         };
 
@@ -215,7 +220,7 @@ impl ChecksumManifestStore {
                 }
             }
         }
-        entries
+        Ok(entries)
     }
 
     fn save(&self, entries: &HashMap<String, ChecksumManifestEntry>) -> Result<(), ModelError> {

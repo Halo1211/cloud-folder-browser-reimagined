@@ -86,7 +86,10 @@ fn reject_unsupported_types(value: &Value) -> Result<(), ModelError> {
             for (key, child) in map {
                 if key == "$type" {
                     let type_name = child.as_str().unwrap_or_default();
-                    if !type_name.contains("CloudFolder") || type_name.contains("LocalFolder") {
+                    let base = type_name.split(',').next().unwrap_or_default().trim();
+                    // The C# binder requires exactly the cloud folder type
+                    // (optionally followed by the assembly name).
+                    if base != "CloudFolderBrowser.CloudFolder" {
                         return Err(ModelError::UnsupportedSavedType);
                     }
                 }
