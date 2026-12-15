@@ -877,7 +877,7 @@ impl CloudProviderV2 for DebridCloudProvider {
                 return Err(ProviderError::Cancelled);
             }
             resolver
-                .validate_account()
+                .validate_account(cancellation)
                 .await
                 .map_err(|error| ProviderError::Request(error.to_string()))
         })

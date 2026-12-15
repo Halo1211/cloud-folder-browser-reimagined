@@ -313,19 +313,42 @@ impl<T: MegaTransport> MegaClient<T> {
             }
         }
         self.sequence_index = self.sequence_index.wrapping_add(1);
-        let response = self.transport.post_json(url.as_str(), &body)?;
-        let value: Value = serde_json::from_str(&response)
-            .map_err(|error| MegaError::new(format!("invalid MEGA API response: {error}")))?;
-        let first = value
-            .as_array()
-            .and_then(|array| array.first())
-            .ok_or_else(|| MegaError::invalid_data("MEGA API response is not an array"))?;
-        if let Some(code) = first.as_i64()
-            && code != 0
-        {
-            return Err(MegaError::new(format!("MEGA API response: {code}")));
+        // MEGA signals temporary congestion with code -3 (EAGAIN); the C#
+        // client retries it with exponential backoff instead of failing.
+        const RETRY_ATTEMPTS: usize = 10;
+        let mut delay = std::time::Duration::from_millis(500);
+        for attempt in 0..RETRY_ATTEMPTS {
+            let response = self.transport.post_json(url.as_str(), &body)?;
+            let value: Value = match serde_json::from_str(&response) {
+                Ok(value) => value,
+                Err(_) if response.trim().is_empty() && attempt + 1 < RETRY_ATTEMPTS => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 3 / 2).min(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                Err(error) => {
+                    return Err(MegaError::new(format!(
+                        "invalid MEGA API response: {error}"
+                    )));
+                }
+            };
+            let first = value
+                .as_array()
+                .and_then(|array| array.first())
+                .ok_or_else(|| MegaError::invalid_data("MEGA API response is not an array"))?;
+            if let Some(code) = first.as_i64() {
+                if code == -3 && attempt + 1 < RETRY_ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 3 / 2).min(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                if code != 0 {
+                    return Err(MegaError::new(format!("MEGA API response: {code}")));
+                }
+            }
+            return Ok(first.clone());
         }
-        Ok(first.clone())
+        Err(MegaError::new("MEGA API request was retried too often"))
     }
 }
 
@@ -372,11 +395,20 @@ fn read_rsa_private_components(data: &[u8]) -> Result<(BigUint, BigUint, BigUint
     let (p_bytes, next) = parse_mpi(data, 0)?;
     let (q_bytes, next) = parse_mpi(data, next)?;
     let (d_bytes, _) = parse_mpi(data, next)?;
-    Ok((
-        BigUint::from_bytes_be(p_bytes),
-        BigUint::from_bytes_be(q_bytes),
-        BigUint::from_bytes_be(d_bytes),
-    ))
+    let p = BigUint::from_bytes_be(p_bytes);
+    let q = BigUint::from_bytes_be(q_bytes);
+    let d = BigUint::from_bytes_be(d_bytes);
+    // These MPIs come from the server. A zero modulus panics num-bigint's
+    // modpow and multi-thousand-bit values are a CPU denial of service;
+    // real 2048-bit RSA components are 1024 bits per prime at most.
+    const MAX_MPI_BITS: u64 = 4096;
+    if [&p, &q, &d]
+        .iter()
+        .any(|value| !(1..=MAX_MPI_BITS).contains(&value.bits()))
+    {
+        return Err(MegaError::invalid_data("invalid MEGA RSA key components"));
+    }
+    Ok((p, q, d))
 }
 
 fn parse_mpi(data: &[u8], offset: usize) -> Result<(&[u8], usize)> {

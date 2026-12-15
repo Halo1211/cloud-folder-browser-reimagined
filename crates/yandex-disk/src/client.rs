@@ -500,6 +500,15 @@ async fn decode_response<T: DeserializeOwned>(response: Response) -> Result<T, C
     if !status.is_success() {
         let mut error = serde_json::from_slice::<ApiError>(&body).unwrap_or_default();
         error.status = status.as_u16();
+        if error.message.is_none() && error.description.is_none() && error.error.is_none() {
+            // A non-JSON error page (proxy, gateway) must not degrade to an
+            // empty message that hides what the server said.
+            let text = String::from_utf8_lossy(&body);
+            let text = text.trim();
+            if !text.is_empty() {
+                error.message = Some(text.chars().take(300).collect());
+            }
+        }
         return Err(ClientError::Api(error));
     }
     serde_json::from_slice(&body).map_err(ClientError::Json)

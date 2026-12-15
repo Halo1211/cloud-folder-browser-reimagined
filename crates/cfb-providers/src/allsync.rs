@@ -353,7 +353,7 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
             let cloudflare =
                 create_cloudflare_session(context, &share.source, cancellation).await?;
             let scope = ShareCredentialCacheCodec::scope_key(&share.source, &share.share_id);
-            let mut passwords = (self.load_passwords)();
+            let passwords = (self.load_passwords)();
             let mut password = passwords.get(&scope).cloned().unwrap_or_default();
             // Existing values may be migrated from the legacy plaintext cache;
             // preserve the previous successful-login write-through behavior.
@@ -401,25 +401,37 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
                             .map_err(ProviderError::from)?;
                     }
                 }
-                match client.list_shared(&share.requested_path, Some(999)).await {
+                let listing = tokio::select! {
+                    _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                    result = client.list_shared(&share.requested_path, Some(999)) => result,
+                };
+                match listing {
                     Ok(items) => {
                         if cancellation.is_cancelled() {
                             return Err(ProviderError::Cancelled);
                         }
-                        if !password.is_empty() && remember_password {
-                            passwords.insert(scope.clone(), password.clone());
-                            (self.save_passwords)(&passwords)?;
-                        } else if !remember_password && passwords.contains_key(&scope) {
-                            // A wrong saved password was rejected and the user
-                            // chose not to remember the replacement: clear the
-                            // stale saved secret so the next load does not retry it.
-                            passwords.remove(&scope);
-                            (self.save_passwords)(&passwords)?;
+                        if (!password.is_empty() && remember_password)
+                            || (!remember_password && passwords.contains_key(&scope))
+                        {
+                            // Merge into the current cache instead of writing
+                            // back the snapshot taken at load start: another
+                            // share load may have saved its password since.
+                            let mut latest = (self.load_passwords)();
+                            if !password.is_empty() && remember_password {
+                                latest.insert(scope.clone(), password.clone());
+                            } else {
+                                // A wrong saved password was rejected and the
+                                // user chose not to remember the replacement:
+                                // clear the stale saved secret so the next load
+                                // does not retry it.
+                                latest.remove(&scope);
+                            }
+                            (self.save_passwords)(&latest)?;
                         }
                         if let Some(report) = &progress {
                             report(1);
                         }
-                        let folder = build_tree(&share, &items);
+                        let folder = build_tree(&share, &items)?;
                         if let Some(report) = &progress {
                             report(2);
                         }
@@ -494,7 +506,7 @@ async fn create_cloudflare_session(
         .map_err(|error| ProviderError::Request(error.to_string()))
 }
 
-fn build_tree(share: &AllsyncAddress, items: &[Item]) -> CloudFolder {
+fn build_tree(share: &AllsyncAddress, items: &[Item]) -> Result<CloudFolder, ProviderError> {
     let root_name = if share.requested_path == "/" {
         share.share_id.clone()
     } else {
@@ -519,7 +531,10 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> CloudFolder {
     folders.insert(root_path.clone(), root);
     for item in items.iter().filter(|item| item.is_collection) {
         let Some(path) = decode_item_path(share, &item.href) else {
-            continue;
+            return Err(ProviderError::invalid_data(format!(
+                "AllSync listing contains an unusable folder href: {}",
+                item.href
+            )));
         };
         let path = normalize_folder_path(&path);
         if folders.contains_key(&path) {
@@ -543,11 +558,17 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> CloudFolder {
     }
     for item in items.iter().filter(|item| !item.is_collection) {
         let Some(path) = decode_item_path(share, &item.href) else {
-            continue;
+            return Err(ProviderError::invalid_data(format!(
+                "AllSync listing contains an unusable file href: {}",
+                item.href
+            )));
         };
         let parent = parent_path(&path);
         let Some(parent_folder) = folders.get_mut(&parent) else {
-            continue;
+            // Dropping the file would present a silently incomplete share.
+            return Err(ProviderError::invalid_data(format!(
+                "AllSync listing has a file without its parent folder: {path}"
+            )));
         };
         let name = item
             .display_name
@@ -601,7 +622,7 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> CloudFolder {
     }
     let mut root = attach_children(&root_path, &mut folders, &folder_order);
     root.calculate_folder_size();
-    root
+    Ok(root)
 }
 
 fn decode_item_path(share: &AllsyncAddress, href: &str) -> Option<String> {

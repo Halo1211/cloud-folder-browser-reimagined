@@ -184,11 +184,17 @@ async fn append_pages(
     cancellation: &CancellationToken,
 ) -> Result<(), ProviderError> {
     let mut offset = u32::try_from(first.items.len()).unwrap_or(u32::MAX);
-    while u64::from(offset) < first.total {
+    let mut total = first.total;
+    while u64::from(offset) < total {
         let page = get_page(client, public_key, path, offset, cancellation).await?;
         if page.items.is_empty() {
-            break;
+            // A short page means the listing is incomplete; returning the
+            // partial folder as success would silently hide files.
+            return Err(ProviderError::invalid_data(format!(
+                "Yandex Disk listing stopped after {offset} of {total} items"
+            )));
         }
+        total = total.max(page.total);
         add_resources(folder, &page.items);
         offset = offset.saturating_add(u32::try_from(page.items.len()).unwrap_or(u32::MAX));
     }

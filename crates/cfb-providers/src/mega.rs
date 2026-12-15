@@ -93,6 +93,7 @@ impl MegaTransport for BlockingTransport {
         self.client
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .timeout(std::time::Duration::from_secs(100))
             .body(body.to_owned())
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)

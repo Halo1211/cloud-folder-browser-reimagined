@@ -381,7 +381,15 @@ impl Client {
             _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
             response = self.send(Method::GET, url, headers, None) => response?,
         };
-        if response.status() != StatusCode::OK && response.status() != StatusCode::PARTIAL_CONTENT {
+        // A range request must be answered with 206 (and a plain one with
+        // 200): accepting the full body for a segment would silently corrupt
+        // the assembled file.
+        let expected_status = if range.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        if response.status() != expected_status {
             return Err(status_error(response, "Failed retrieving file.", false).await);
         }
 
@@ -584,7 +592,7 @@ impl Client {
             headers.extend(extra);
         }
         let response = self.send(Method::GET, url, headers, None).await?;
-        if response.status() != StatusCode::OK && response.status() != StatusCode::PARTIAL_CONTENT {
+        if response.status() != StatusCode::OK {
             return Err(status_error(response, "Failed retrieving file.", false).await);
         }
         Ok(response.bytes().await?.to_vec())
@@ -739,8 +747,17 @@ impl Client {
                 HeaderValue::from_static(concat!("webdav-client/", env!("CARGO_PKG_VERSION"))),
             );
         }
+        // Basic credentials and caller-supplied sensitive headers belong to
+        // the configured server only; a server-supplied absolute href must
+        // not be able to redirect them to another origin.
+        let trusted = same_origin(&self.server, &url);
+        if !trusted {
+            for name in self.custom_headers.keys() {
+                headers.remove(name);
+            }
+        }
         let mut request = self.http.request(method, url).headers(headers);
-        if let Some((username, password)) = self.credentials.as_ref() {
+        if trusted && let Some((username, password)) = self.credentials.as_ref() {
             request = request.basic_auth(username, Some(password));
         }
         if let Some(body) = body {
@@ -887,6 +904,12 @@ fn path_starts_with_base(path: &str, base_path: &str) -> bool {
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }
 
+fn same_origin(server: &Url, target: &Url) -> bool {
+    server.scheme() == target.scheme()
+        && server.host_str() == target.host_str()
+        && server.port_or_known_default() == target.port_or_known_default()
+}
+
 fn same_resource(parent: &Url, href: &str) -> bool {
     let resolved = parent.join(href);
     let Ok(resolved) = resolved else {
@@ -955,7 +978,29 @@ fn percent_decode(value: &str) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{DEFAULT_REQUEST_TIMEOUT, parse_date};
+    use super::{DEFAULT_REQUEST_TIMEOUT, parse_date, same_origin};
+
+    #[test]
+    fn credentials_are_scoped_to_the_configured_origin() {
+        let server = match url::Url::parse("https://dav.example.com/base") {
+            Ok(url) => url,
+            Err(error) => panic!("fixture URL should parse: {error}"),
+        };
+        for (target, expected) in [
+            ("https://dav.example.com/other/file", true),
+            ("https://dav.example.com:443/file", true),
+            ("http://dav.example.com/file", false),
+            ("https://dav.example.com:8443/file", false),
+            ("https://evil.example/collect", false),
+            ("https://dav.example.com.evil.example/", false),
+        ] {
+            let target = match url::Url::parse(target) {
+                Ok(url) => url,
+                Err(error) => panic!("fixture URL should parse: {error}"),
+            };
+            assert_eq!(same_origin(&server, &target), expected, "{target}");
+        }
+    }
 
     #[test]
     fn default_request_timeout_is_ten_minutes() {

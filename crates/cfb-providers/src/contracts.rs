@@ -353,7 +353,7 @@ pub(crate) fn health(
     name: &str,
     endpoint: &str,
 ) -> Option<CloudProviderHealthDefinition> {
-    Some(CloudProviderHealthDefinition::new(route, name, endpoint))
+    CloudProviderHealthDefinition::try_new(route, name, endpoint)
 }
 
 /// Proxy settings resolved from a [`NetworkConfiguration`] for building
@@ -466,6 +466,11 @@ pub(crate) fn resolve_http_client(
         builder = builder.no_proxy();
     } else if let Some(proxy) = custom_proxy(&settings) {
         builder = builder.proxy(proxy);
+    } else {
+        // ProxyMode::System (or an unusable custom URL): use the same
+        // Windows/environment system-proxy resolution as the app client
+        // instead of silently going direct.
+        builder = cfb_net::apply_system_proxy(builder);
     }
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -481,6 +486,8 @@ pub(crate) fn build_blocking_client(
         builder = builder.no_proxy();
     } else if let Some(proxy) = custom_proxy(&settings) {
         builder = builder.proxy(proxy);
+    } else {
+        builder = cfb_net::apply_system_proxy_blocking(builder);
     }
     builder.build()
 }
