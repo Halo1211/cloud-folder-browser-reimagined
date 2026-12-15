@@ -820,11 +820,12 @@ impl AppState {
             job.file_name.clone_from(&file_name);
             job.cloud_path = file.path.clone();
             job.requested_route_id = settings.preferred_debrid_route_id.clone();
-            job.overwrite_mode = match settings.overwrite_mode {
-                0 => OverwriteMode::Never,
-                2 => OverwriteMode::IfRemoteNewer,
-                3 => OverwriteMode::Ask,
-                _ => OverwriteMode::Always,
+            // An explicit Overwrite action in the plan wins over the global
+            // mode; otherwise the configured mode applies.
+            job.overwrite_mode = if item.action == SyncPlanAction::Overwrite {
+                OverwriteMode::Always
+            } else {
+                overwrite_mode_for(settings.overwrite_mode)
             };
             let id = job.id.clone();
             {
@@ -833,8 +834,20 @@ impl AppState {
                     continue;
                 }
                 prune_transfer_queue(&mut state.queue);
-                ensure_transfer_queue_capacity(state.queue.len(), 1)?;
-                state.queue.insert(id.clone(), transfer_job(&job));
+                // Starting the same plan twice must not run two downloads
+                // into the same destination (they would truncate each other).
+                let destination_key = job.save_path.to_ascii_lowercase();
+                if state.queue.values().any(|existing| {
+                    existing.save_path.to_ascii_lowercase() == destination_key
+                        && !matches!(
+                            existing.status,
+                            DownloadJobStatus::Completed
+                                | DownloadJobStatus::Skipped
+                                | DownloadJobStatus::Failed
+                        )
+                }) {
+                    continue;
+                }
             }
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
@@ -854,12 +867,16 @@ impl AppState {
             };
             let manager = Arc::new(manager);
             let control = manager.control();
-            self.backend
-                .lock()
-                .await
-                .controls
-                .insert(id.clone(), control);
-            spawn_download(Arc::clone(self), app.clone(), manager, job);
+            // Insert the queue row and its control together, after every
+            // fallible preparation, so a failure cannot leave an orphan row
+            // that no control can pause or cancel.
+            {
+                let mut state = self.backend.lock().await;
+                ensure_transfer_queue_capacity(state.queue.len(), 1)?;
+                state.queue.insert(id.clone(), transfer_job(&job));
+                state.controls.insert(id.clone(), control.clone());
+            }
+            spawn_download(Arc::clone(self), app.clone(), manager, job, control);
         }
         Ok(self.queue().await)
     }
@@ -955,12 +972,14 @@ impl AppState {
                 .len();
             ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
         }
+        let settings = self.get_settings().await;
         for id in ids {
             let entry = entries
                 .iter()
                 .find(|entry| &entry.id == id)
                 .ok_or_else(|| AppError::NotFound(format!("history entry {id}")))?;
-            let job = history_retry_job(entry)?;
+            let mut job = history_retry_job(entry)?;
+            job.overwrite_mode = overwrite_mode_for(settings.overwrite_mode);
             {
                 let state = self.backend.lock().await;
                 if retry_is_blocked(
@@ -978,7 +997,6 @@ impl AppState {
                     )));
                 }
             }
-            let settings = self.get_settings().await;
             let config = download_configuration(&settings);
             let network = self.network_configuration(&settings).await;
             let client = http_client_for_network(&network, None)?;
@@ -1015,9 +1033,9 @@ impl AppState {
                     usize::from(!state.queue.contains_key(id)),
                 )?;
                 state.queue.insert(job.id.clone(), transfer_job(&job));
-                state.controls.insert(job.id.clone(), control);
+                state.controls.insert(job.id.clone(), control.clone());
             }
-            spawn_download(Arc::clone(self), app.clone(), manager, job);
+            spawn_download(Arc::clone(self), app.clone(), manager, job, control);
         }
         Ok(self.queue().await)
     }
@@ -2368,6 +2386,7 @@ fn spawn_download(
     app: tauri::AppHandle,
     manager: Arc<DownloadManager>,
     job: DownloadJob,
+    control: DownloadControl,
 ) {
     tauri::async_runtime::spawn(async move {
         let id = job.id.clone();
@@ -2394,7 +2413,7 @@ fn spawn_download(
             let Backend {
                 queue, controls, ..
             } = &mut *backend;
-            finalize_transfer_run(queue, controls, &id, outcome)
+            finalize_transfer_run(queue, controls, &id, &control, outcome)
         };
         if let Some(progress) = progress {
             let _ = tauri::Emitter::emit(&app, PROGRESS_EVENT, progress);
@@ -2406,8 +2425,15 @@ fn finalize_transfer_run(
     queue: &mut HashMap<String, TransferJob>,
     controls: &mut HashMap<String, DownloadControl>,
     id: &str,
+    owned: &DownloadControl,
     outcome: Result<cfb_download::DownloadReport, String>,
 ) -> Option<DownloadProgressEvent> {
+    // A cancelled run can be retried under the same history id before its
+    // task finishes; the stale finalizer must not remove the new control or
+    // overwrite the new run's status.
+    if !controls.get(id).is_some_and(|current| current.same_run(owned)) {
+        return None;
+    }
     controls.remove(id);
     let item = queue.get_mut(id)?;
     match outcome {
@@ -2491,7 +2517,10 @@ impl AppState {
             if let Some(total) = total {
                 job.total_bytes = total;
             }
-            if let Some(percent) = percent
+            // Only derive bytes from the rounded percent when the event has
+            // no exact byte count; otherwise it skews real progress.
+            if bytes.is_none()
+                && let Some(percent) = percent
                 && job.total_bytes > 0
             {
                 job.bytes_downloaded = u64::from(percent) * job.total_bytes / 100;
@@ -2500,6 +2529,15 @@ impl AppState {
             job.eta_seconds = eta.unwrap_or_default();
             if !error.is_empty() {
                 job.error = error.clone();
+            } else if matches!(
+                job.status,
+                DownloadJobStatus::Queued
+                    | DownloadJobStatus::Downloading
+                    | DownloadJobStatus::Completed
+                    | DownloadJobStatus::Skipped
+            ) {
+                // A retry error must not stick to a job that later succeeds.
+                job.error.clear();
             }
             DownloadProgressEvent {
                 job_id: id.clone(),
@@ -3441,6 +3479,15 @@ fn network_configuration(
     }
 }
 
+fn overwrite_mode_for(settings_mode: u8) -> OverwriteMode {
+    match settings_mode {
+        0 => OverwriteMode::Never,
+        2 => OverwriteMode::IfRemoteNewer,
+        3 => OverwriteMode::Ask,
+        _ => OverwriteMode::Always,
+    }
+}
+
 fn download_configuration(settings: &Settings) -> DownloadConfig {
     DownloadConfig {
         max_concurrent: settings.maximum_downloads as usize,
@@ -3901,12 +3948,14 @@ mod app_regression_tests {
             },
         )]);
         let manager = DownloadManager::new(DownloadConfig::default(), None);
-        let mut controls = HashMap::from([(id.to_owned(), manager.control())]);
+        let control = manager.control();
+        let mut controls = HashMap::from([(id.to_owned(), control.clone())]);
 
         finalize_transfer_run(
             &mut queue,
             &mut controls,
             id,
+            &control,
             Err("worker failed before returning a report".into()),
         );
 

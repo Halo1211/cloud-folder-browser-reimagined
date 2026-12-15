@@ -67,6 +67,19 @@ enum CredentialWaitError {
     Cancelled,
 }
 
+/// Removes a pending prompt when the requesting future is dropped before the
+/// wait completes (for example when a Tauri command is aborted).
+struct PendingRequestGuard<'a> {
+    pending: &'a Mutex<HashMap<String, oneshot::Sender<Option<Credentials>>>>,
+    id: String,
+}
+
+impl Drop for PendingRequestGuard<'_> {
+    fn drop(&mut self) {
+        remove_pending(self.pending, &self.id);
+    }
+}
+
 async fn wait_for_credentials(
     receiver: oneshot::Receiver<Option<Credentials>>,
     cancellation: &CancellationToken,
@@ -136,6 +149,10 @@ impl CredentialBroker for TauriCredentialBroker {
             } else {
                 return None;
             }
+            let _pending_guard = PendingRequestGuard {
+                pending: &self.pending,
+                id: id.clone(),
+            };
             let event = CredentialRequestEvent {
                 id: &id,
                 provider: &prompt.provider,
