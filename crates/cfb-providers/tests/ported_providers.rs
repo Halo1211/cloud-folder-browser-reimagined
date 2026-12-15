@@ -267,7 +267,11 @@ impl RecordingBroker {
 }
 
 impl CredentialBroker for RecordingBroker {
-    fn request<'a>(&'a self, prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>> {
+    fn request<'a>(
+        &'a self,
+        prompt: CredentialPrompt,
+        _cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<Credentials>> {
         if let Ok(mut recorded) = self.requests.lock() {
             recorded.push(prompt);
         }
@@ -989,6 +993,50 @@ async fn cancelled_credential_challenge_stops_without_another_request() {
     assert!(!result.success);
     assert!(result.cancelled);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn superseding_share_load_interrupts_an_in_flight_credential_challenge() {
+    struct PendingBroker {
+        started: tokio::sync::Notify,
+    }
+
+    impl CredentialBroker for PendingBroker {
+        fn request<'a>(
+            &'a self,
+            _prompt: CredentialPrompt,
+            cancellation: &'a CancellationToken,
+        ) -> BoxFuture<'a, Option<Credentials>> {
+            self.started.notify_one();
+            Box::pin(async move {
+                cancellation.cancelled().await;
+                None
+            })
+        }
+    }
+
+    let service = auth_service("", Arc::new(|_| 401));
+    let broker = PendingBroker {
+        started: tokio::sync::Notify::new(),
+    };
+    let cancellation = token();
+    let load = service.load_async(
+        "https://example.allsync.com/s/share",
+        false,
+        &broker,
+        None,
+        &cancellation,
+    );
+    tokio::pin!(load);
+    tokio::select! {
+        _ = broker.started.notified() => {}
+        result = &mut load => panic!("credential request completed before cancellation: {result:?}"),
+    }
+
+    cancellation.cancel();
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), &mut load).await;
+    assert!(matches!(result, Ok(Err(ProviderError::Cancelled))));
 }
 
 #[tokio::test]
@@ -2196,7 +2244,11 @@ async fn rejected_saved_password_is_removed_when_replacement_not_remembered() {
 
     struct NoRememberBroker;
     impl CredentialBroker for NoRememberBroker {
-        fn request<'a>(&'a self, _prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>> {
+        fn request<'a>(
+            &'a self,
+            _prompt: CredentialPrompt,
+            _cancellation: &'a CancellationToken,
+        ) -> BoxFuture<'a, Option<Credentials>> {
             Box::pin(async {
                 Some(Credentials {
                     password: "correct-password".to_owned(),

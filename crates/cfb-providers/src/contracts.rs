@@ -116,7 +116,11 @@ pub struct Credentials {
 }
 
 pub trait CredentialBroker: Send + Sync {
-    fn request<'a>(&'a self, prompt: CredentialPrompt) -> BoxFuture<'a, Option<Credentials>>;
+    fn request<'a>(
+        &'a self,
+        prompt: CredentialPrompt,
+        cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<Credentials>>;
 }
 
 pub type CloudProviderCredentialRequest = CredentialPrompt;

@@ -21,4 +21,16 @@ describe("Tauri credential answer command", () => {
     await api.answerCredentialRequest("request-18", null);
     expect(invoke).toHaveBeenLastCalledWith("answer_credential_request", { id: "request-18", credentials: null });
   });
+
+  it("subscribes to credential request cancellation events", async () => {
+    const api = new TauriApi();
+    const handler = vi.fn();
+
+    await api.onCredentialRequestCancelled(handler);
+
+    expect(listen).toHaveBeenCalledWith(
+      "credential-request-cancelled",
+      expect.any(Function),
+    );
+  });
 });

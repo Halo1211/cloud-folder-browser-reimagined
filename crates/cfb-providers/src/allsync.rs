@@ -133,10 +133,11 @@ impl AllsyncAuthenticationService {
                 attempt,
                 saved_credential_rejected: saved_rejected,
             };
-            password = broker
-                .request(prompt)
-                .await
-                .map_or_else(String::new, |credentials| credentials.password);
+            let response = broker.request(prompt, cancellation).await;
+            if cancellation.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            password = response.map_or_else(String::new, |credentials| credentials.password);
             if password.is_empty() {
                 return Ok(AllsyncLoadResult::aborted());
             }
@@ -450,7 +451,11 @@ impl CloudFolderProviderV2 for AllsyncPublicShareProvider {
                             attempt,
                             saved_credential_rejected: attempt == 1 && !password.is_empty(),
                         };
-                        let Some(credentials) = broker.request(prompt).await else {
+                        let response = broker.request(prompt, cancellation).await;
+                        if cancellation.is_cancelled() {
+                            return Err(ProviderError::Cancelled);
+                        }
+                        let Some(credentials) = response else {
                             return Err(ProviderError::CredentialCancelled);
                         };
                         remember_password = credentials.remember;

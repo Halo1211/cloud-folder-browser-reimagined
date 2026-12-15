@@ -12,6 +12,7 @@ import { el } from "./dom";
 import type { Snapshot, ThemeMode } from "./types";
 import { renderMainWindow } from "./views/mainWindow";
 import { openCredentialRequestDialog } from "./views/smallDialogs";
+import { CredentialDialogLifecycle } from "./views/credentialDialogLifecycle";
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
   if (mode === "Dark") return "dark";
@@ -95,9 +96,23 @@ async function main(): Promise<void> {
     },
     refreshMain: async () => undefined,
   };
-  void api.onCredentialRequest((request) => openCredentialRequestDialog(shell, request)).catch((cause: unknown) => {
-    shell.toast(`Credential dialog subscription failed: ${errorMessage(cause)}`, true);
-  });
+  const credentialDialogs = new CredentialDialogLifecycle();
+  await Promise.all([
+    api
+      .onCredentialRequestCancelled(({ id }) => credentialDialogs.cancel(id))
+      .catch((cause: unknown) => {
+        shell.toast(`Credential dialog cancellation subscription failed: ${errorMessage(cause)}`, true);
+      }),
+    api
+      .onCredentialRequest((request) => {
+        credentialDialogs.open(request.id, () =>
+          openCredentialRequestDialog(shell, request, () => credentialDialogs.complete(request.id)),
+        );
+      })
+      .catch((cause: unknown) => {
+        shell.toast(`Credential dialog subscription failed: ${errorMessage(cause)}`, true);
+      }),
+  ]);
   window.addEventListener("cloud-folder-browser-api-error", (event) => {
     const cause = (event as CustomEvent<unknown>).detail;
     shell.toast(`Download progress subscription failed: ${errorMessage(cause)}`, true);

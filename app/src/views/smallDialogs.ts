@@ -68,10 +68,16 @@ export function credentialProblem(
   return null;
 }
 
-export function openCredentialRequestDialog(shell: Shell, request: CredentialPrompt): void {
+export function openCredentialRequestDialog(
+  shell: Shell,
+  request: CredentialPrompt,
+  onClosed: () => void = () => undefined,
+): () => void {
   const login = request.kind === "login";
   let hasAnswered = false;
+  let closeDialog: (() => void) | undefined;
   openDialog(login ? `Login: ${request.provider}` : "Link may be protected by password", (body, close) => {
+    closeDialog = close;
     const usernameInput = textInput("");
     usernameInput.autocomplete = "username";
     const passwordInput = textInput("", { type: "password" });
@@ -123,13 +129,20 @@ export function openCredentialRequestDialog(shell: Shell, request: CredentialPro
   }, {
     className: "small-dialog",
     onClose: () => {
-      if (hasAnswered) return;
-      hasAnswered = true;
-      void answerCredentialRequest(shell, request.id, null).catch((cause: unknown) => {
-        shell.toast(errorMessage(cause), true);
-      });
+      if (!hasAnswered) {
+        hasAnswered = true;
+        void answerCredentialRequest(shell, request.id, null).catch((cause: unknown) => {
+          shell.toast(errorMessage(cause), true);
+        });
+      }
+      onClosed();
     },
   });
+  return () => {
+    if (hasAnswered) return;
+    hasAnswered = true;
+    closeDialog?.();
+  };
 }
 
 export function openFogLinkDialog(shell: Shell): void {

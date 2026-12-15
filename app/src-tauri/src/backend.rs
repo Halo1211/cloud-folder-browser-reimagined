@@ -247,6 +247,17 @@ impl AppState {
         self.backend.lock().await.remote_folder = Some(folder);
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_backend_lock_for_test(
+        &self,
+        ready: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let _state = self.backend.lock().await;
+        let _ = ready.send(());
+        let _ = release.await;
+    }
+
     pub async fn snapshot(&self) -> Result<Snapshot, AppError> {
         loop {
             let (local_folder_path, local_tree, local_tree_generation) =
@@ -516,6 +527,13 @@ impl AppState {
         id: &str,
         credential_broker: Arc<dyn CredentialBroker>,
     ) -> Result<Snapshot, AppError> {
+        let cancellation = {
+            let mut active = self.share_load_cancellation.lock().await;
+            active.cancel();
+            let next = CancellationToken::new();
+            *active = next.clone();
+            next
+        };
         let share = {
             let state = self.backend.lock().await;
             state
@@ -529,26 +547,37 @@ impl AppState {
         let settings = self.get_settings().await;
         let context = provider_load_context(&settings, self.network_configuration(&settings).await)
             .with_credential_broker(credential_broker);
-        let cancellation = {
-            let mut active = self.share_load_cancellation.lock().await;
-            active.cancel();
-            let next = CancellationToken::new();
-            *active = next.clone();
-            next
-        };
         let loaded = self
             .providers
             .load_async(&share.key, &context, None, &cancellation)
-            .await
-            .map_err(backend_error)?;
+            .await;
         if cancellation.is_cancelled() {
             return Err(AppError::Validation("Share loading was superseded.".into()));
         }
-        let mut folder = loaded.folder;
-        let mega_nodes = loaded.mega_nodes;
-        let cloudflare_session = loaded.cloudflare_session;
+        let loaded = loaded.map_err(backend_error)?;
+        self.commit_loaded_share(
+            share,
+            loaded.folder,
+            loaded.mega_nodes,
+            loaded.cloudflare_session,
+            &cancellation,
+        )
+        .await
+    }
+
+    pub(crate) async fn commit_loaded_share(
+        &self,
+        share: Share,
+        mut folder: CloudFolder,
+        mega_nodes: Vec<MegaPublicNode>,
+        cloudflare_session: Option<CloudflareSession>,
+        cancellation: &CancellationToken,
+    ) -> Result<Snapshot, AppError> {
         folder.calculate_folder_size();
         let mut state = self.backend.lock().await;
+        if cancellation.is_cancelled() {
+            return Err(AppError::Validation("Share loading was superseded.".into()));
+        }
         let current_share = state
             .shares
             .shares

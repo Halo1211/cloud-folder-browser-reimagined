@@ -47,6 +47,7 @@ export interface Api {
   deleteShare(id: string): Promise<Share[]>;
   selectShare(id: string): Promise<Snapshot>;
   onCredentialRequest(handler: (request: CredentialPrompt) => void): Promise<() => void>;
+  onCredentialRequestCancelled(handler: (event: CredentialRequestCancelled) => void): Promise<() => void>;
   answerCredentialRequest(id: string, credentials: Credentials | null): Promise<boolean>;
   selectLocalFolder(path: string): Promise<Snapshot>;
   refreshLocalFolder(): Promise<Snapshot>;
@@ -89,6 +90,10 @@ export interface CredentialPrompt {
   provider: string;
   share: string;
   kind: "password" | "login";
+}
+
+export interface CredentialRequestCancelled {
+  id: string;
 }
 
 export interface Credentials {
@@ -170,6 +175,13 @@ export class TauriApi implements Api {
   }
   onCredentialRequest(handler: (request: CredentialPrompt) => void): Promise<() => void> {
     return listen<CredentialPrompt>("credential-request", (event) => handler(event.payload));
+  }
+  onCredentialRequestCancelled(
+    handler: (event: CredentialRequestCancelled) => void,
+  ): Promise<() => void> {
+    return listen<CredentialRequestCancelled>("credential-request-cancelled", (event) =>
+      handler(event.payload),
+    );
   }
   answerCredentialRequest(id: string, credentials: Credentials | null): Promise<boolean> {
     return invoke<boolean>("answer_credential_request", { id, credentials });
@@ -452,6 +464,12 @@ class MockApi implements Api {
   }
 
   async onCredentialRequest(_handler: (request: CredentialPrompt) => void): Promise<() => void> {
+    return () => undefined;
+  }
+
+  async onCredentialRequestCancelled(
+    _handler: (event: CredentialRequestCancelled) => void,
+  ): Promise<() => void> {
     return () => undefined;
   }
 
