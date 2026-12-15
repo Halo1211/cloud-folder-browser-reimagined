@@ -149,9 +149,9 @@ mod windows {
     use windows_sys::Win32::{
         Foundation::{GlobalFree, TRUE},
         Networking::WinHttp::{
-            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP,
-            WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
-            WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
+            ERROR_WINHTTP_AUTODETECTION_FAILED, WINHTTP_ACCESS_TYPE_NO_PROXY,
+            WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+            WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
             WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpCloseHandle,
             WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
         },
@@ -283,19 +283,31 @@ mod windows {
                 )
             } == 0
             {
-                return Err(last_error("Windows PAC/WPAD proxy resolution failed"));
+                let error = io::Error::last_os_error();
+                // Automatic discovery is commonly enabled even on networks with no WPAD.
+                // In that case use the user's manual configuration, if any.
+                if auto_config_wide.is_some()
+                    || error.raw_os_error() != Some(ERROR_WINHTTP_AUTODETECTION_FAILED as i32)
+                {
+                    return Err(ProxyResolutionError::new(format!(
+                        "Windows PAC/WPAD proxy resolution failed: {error}"
+                    )));
+                }
+            } else {
+                if proxy_info.0.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
+                    return Ok(None);
+                }
+                let Some(proxy) = (unsafe { read_wide(proxy_info.0.lpszProxy) }) else {
+                    return Err(ProxyResolutionError::new(
+                        "Windows PAC returned no proxy address",
+                    ));
+                };
+                let scheme = target
+                    .split_once("://")
+                    .map(|(scheme, _)| scheme)
+                    .unwrap_or_default();
+                return proxy_for_scheme(scheme, &proxy);
             }
-            if proxy_info.0.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
-                return Ok(None);
-            }
-            let Some(proxy) = (unsafe { read_wide(proxy_info.0.lpszProxy) }) else {
-                return Ok(None);
-            };
-            let scheme = target
-                .split_once("://")
-                .map(|(scheme, _)| scheme)
-                .unwrap_or_default();
-            return proxy_for_scheme(scheme, &proxy);
         }
 
         let Some(proxy) = (unsafe { read_wide(config.0.lpszProxy) }) else {

@@ -1003,7 +1003,10 @@ mod tests {
             .with_flare_solverr(
                 solver.uri(),
                 Duration::from_secs(2),
-                NetworkConfiguration::default(),
+                NetworkConfiguration {
+                    proxy_mode: cfb_net::ProxyMode::Direct,
+                    ..NetworkConfiguration::default()
+                },
             )
             .with_sensitive_http_client(sensitive_client);
         let (events, _receiver) = mpsc::channel(32);
