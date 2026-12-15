@@ -2431,7 +2431,10 @@ fn finalize_transfer_run(
     // A cancelled run can be retried under the same history id before its
     // task finishes; the stale finalizer must not remove the new control or
     // overwrite the new run's status.
-    if !controls.get(id).is_some_and(|current| current.same_run(owned)) {
+    if !controls
+        .get(id)
+        .is_some_and(|current| current.same_run(owned))
+    {
         return None;
     }
     controls.remove(id);
