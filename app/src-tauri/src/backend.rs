@@ -30,8 +30,9 @@ use cfb_model::{
 };
 use cfb_net::{
     CloudflareSession, DnsProviderMode, DnsTransport, DownloadLinkResolver, FlareSolverrClient,
-    NetworkConfiguration, NetworkDiagnosticResult, ProviderHealthCheckService,
-    ProviderHealthState, ProxyMode, dns::{CustomDnsResolver, DnsServerEndpoint, SecureDnsResolver},
+    NetworkConfiguration, NetworkDiagnosticResult, ProviderHealthCheckService, ProviderHealthState,
+    ProxyMode,
+    dns::{CustomDnsResolver, DnsServerEndpoint, SecureDnsResolver},
     route_ids,
 };
 use cfb_providers::{
