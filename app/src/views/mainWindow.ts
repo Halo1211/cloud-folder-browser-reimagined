@@ -580,7 +580,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         .catch((cause: unknown) => shell.toast(errorMessage(cause), true));
     },
     onRefreshFolder: () => {
-      void shell.api.getSnapshot().then((next) => {
+      void shell.api.refreshLocalFolder().then((next) => {
         shell.setSnapshot(next);
         localTree.setData(next.localTree);
         localPathInput.value = next.localFolderPath;

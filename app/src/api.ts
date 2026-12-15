@@ -49,6 +49,7 @@ export interface Api {
   onCredentialRequest(handler: (request: CredentialPrompt) => void): Promise<() => void>;
   answerCredentialRequest(id: string, credentials: Credentials | null): Promise<boolean>;
   selectLocalFolder(path: string): Promise<Snapshot>;
+  refreshLocalFolder(): Promise<Snapshot>;
   compareFolders(selectedPaths?: string[]): Promise<ComparisonRow[]>;
   saveComparison(rows: ComparisonRow[]): Promise<ComparisonRow[]>;
   startTransfers(): Promise<TransferJob[]>;
@@ -175,6 +176,9 @@ export class TauriApi implements Api {
   }
   selectLocalFolder(path: string): Promise<Snapshot> {
     return invoke<Snapshot>("select_local_folder", { path });
+  }
+  refreshLocalFolder(): Promise<Snapshot> {
+    return invoke<Snapshot>("refresh_local_folder");
   }
   compareFolders(selectedPaths: string[] = []): Promise<ComparisonRow[]> {
     return invoke<ComparisonRow[]>("compare_folders", { selectedPaths });
@@ -459,6 +463,11 @@ class MockApi implements Api {
     const trimmed = path.trim();
     if (trimmed === "") throw new Error("invalid input: Choose a local folder first.");
     this.data.localFolderPath = trimmed;
+    return this.snapshot();
+  }
+
+  async refreshLocalFolder(): Promise<Snapshot> {
+    this.data.comparison = [];
     return this.snapshot();
   }
 

@@ -84,6 +84,8 @@ struct Backend {
     mega_nodes: Vec<MegaPublicNode>,
     cloudflare_session: Option<CloudflareSession>,
     local_folder: Option<PathBuf>,
+    local_tree_generation: u64,
+    local_tree_cache: Option<CachedLocalTree>,
     comparison: Vec<ComparisonRow>,
     plan: Vec<SyncPlanItem>,
     queue: HashMap<String, TransferJob>,
@@ -92,6 +94,13 @@ struct Backend {
     theme_mode: ThemeMode,
     network_test: NetworkTestResult,
     provider_proxy_rules: Vec<StoredProxyRule>,
+}
+
+#[derive(Clone)]
+struct CachedLocalTree {
+    path: PathBuf,
+    generation: u64,
+    tree: Vec<FileNode>,
 }
 
 /// Persisted per-provider proxy override (`providerProxyRulesJson` in C#):
@@ -112,6 +121,7 @@ struct StoredProxyRule {
 pub struct AppState {
     data_directory: PathBuf,
     backend: Mutex<Backend>,
+    local_tree_scan: Mutex<()>,
     transfer_enqueue: Mutex<()>,
     accounts: CloudAccountStore,
     history: Arc<DownloadHistoryStore>,
@@ -197,6 +207,8 @@ impl AppState {
                 mega_nodes: Vec::new(),
                 cloudflare_session: None,
                 local_folder,
+                local_tree_generation: 0,
+                local_tree_cache: None,
                 comparison: Vec::new(),
                 plan: Vec::new(),
                 queue: HashMap::new(),
@@ -211,6 +223,7 @@ impl AppState {
                 },
                 provider_proxy_rules,
             }),
+            local_tree_scan: Mutex::new(()),
             transfer_enqueue: Mutex::new(()),
             accounts,
             history,
@@ -235,68 +248,131 @@ impl AppState {
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot, AppError> {
-        let (
-            remote_folder,
-            local_folder,
-            theme_mode,
-            local_folder_path,
-            active_share_id,
-            shares,
-            comparison,
-            queue,
-            settings,
-            network_test,
-        ) = {
-            let state = self.backend.lock().await;
-            (
-                state.remote_folder.clone(),
-                state.local_folder.clone(),
-                state.theme_mode,
-                state
-                    .local_folder
-                    .as_deref()
-                    .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-                state.shares.active_share_id.clone(),
-                state.shares.shares.clone(),
-                state.comparison.clone(),
-                sorted_queue(&state.queue),
-                state.settings.clone(),
-                state.network_test.clone(),
-            )
-        };
-        let accounts = self.accounts()?;
-        let history = self.history_entries().await?;
-        let cloud_tree = remote_folder
-            .as_ref()
-            .map(|folder| vec![cloud_folder_node(folder)])
-            .unwrap_or_default();
-        let local_tree = match local_folder {
-            Some(path) => {
-                let folder = tokio::task::spawn_blocking(move || LocalFolder::scan(&path))
-                    .await
-                    .map_err(backend_error)?;
-                vec![local_folder_node(&folder)]
+        loop {
+            let (local_folder_path, local_tree, local_tree_generation) =
+                self.local_tree_snapshot().await?;
+            let (
+                remote_folder,
+                theme_mode,
+                active_share_id,
+                shares,
+                comparison,
+                queue,
+                settings,
+                network_test,
+            ) = {
+                let state = self.backend.lock().await;
+                (
+                    state.remote_folder.clone(),
+                    state.theme_mode,
+                    state.shares.active_share_id.clone(),
+                    state.shares.shares.clone(),
+                    state.comparison.clone(),
+                    sorted_queue(&state.queue),
+                    state.settings.clone(),
+                    state.network_test.clone(),
+                )
+            };
+            let accounts = self.accounts()?;
+            let history = self.history_entries().await?;
+            let cloud_tree = remote_folder
+                .as_ref()
+                .map(|folder| vec![cloud_folder_node(folder)])
+                .unwrap_or_default();
+            let routes = self.routes()?;
+            if !self
+                .local_tree_generation_is_current(local_tree_generation)
+                .await
+            {
+                continue;
             }
-            None => Vec::new(),
-        };
-        Ok(Snapshot {
-            product_name: PRODUCT_NAME.into(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
-            repository_url: REPOSITORY_URL.into(),
-            theme_mode,
-            local_folder_path,
-            active_share_id,
-            shares,
-            cloud_tree,
-            local_tree,
-            comparison,
-            queue,
-            history,
-            accounts,
-            routes: self.routes()?,
-            settings,
-            network_test,
-        })
+            return Ok(Snapshot {
+                product_name: PRODUCT_NAME.into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                repository_url: REPOSITORY_URL.into(),
+                theme_mode,
+                local_folder_path,
+                active_share_id,
+                shares,
+                cloud_tree,
+                local_tree,
+                comparison,
+                queue,
+                history,
+                accounts,
+                routes,
+                settings,
+                network_test,
+            });
+        }
+    }
+
+    async fn local_tree_snapshot(&self) -> Result<(String, Vec<FileNode>, u64), AppError> {
+        let _scan_guard = self.local_tree_scan.lock().await;
+        loop {
+            let (path, generation, cached) = {
+                let state = self.backend.lock().await;
+                (
+                    state.local_folder.clone(),
+                    state.local_tree_generation,
+                    state.local_tree_cache.clone(),
+                )
+            };
+            let Some(path) = path else {
+                return Ok((String::new(), Vec::new(), generation));
+            };
+            if let Some(cached) = cached
+                && cached.path == path
+                && cached.generation == generation
+            {
+                return Ok((path.to_string_lossy().into_owned(), cached.tree, generation));
+            }
+
+            let scan_path = path.clone();
+            let folder = tokio::task::spawn_blocking(move || LocalFolder::scan(&scan_path))
+                .await
+                .map_err(backend_error)?;
+            let tree = vec![local_folder_node(&folder)];
+            if self
+                .publish_local_tree_if_current(&path, generation, tree.clone())
+                .await
+            {
+                return Ok((path.to_string_lossy().into_owned(), tree, generation));
+            }
+        }
+    }
+
+    async fn local_tree_generation_is_current(&self, generation: u64) -> bool {
+        self.backend.lock().await.local_tree_generation == generation
+    }
+
+    async fn publish_local_tree_if_current(
+        &self,
+        path: &Path,
+        generation: u64,
+        tree: Vec<FileNode>,
+    ) -> bool {
+        let mut state = self.backend.lock().await;
+        if state.local_tree_generation != generation || state.local_folder.as_deref() != Some(path)
+        {
+            return false;
+        }
+        state.local_tree_cache = Some(CachedLocalTree {
+            path: path.to_path_buf(),
+            generation,
+            tree,
+        });
+        true
+    }
+
+    fn invalidate_local_tree(&self, state: &mut Backend, clear_comparison: bool) {
+        state.local_tree_generation = state.local_tree_generation.wrapping_add(1);
+        state.local_tree_cache = None;
+        if clear_comparison {
+            state.comparison.clear();
+            state.plan.clear();
+            self.invalidate_comparison();
+        }
     }
 
     /// Starts a comparison generation. A result may only be committed while
@@ -513,10 +589,21 @@ impl AppState {
         )?;
         state.local_folder = Some(path);
         state.settings = settings;
-        state.comparison.clear();
-        state.plan.clear();
-        self.invalidate_comparison();
+        self.invalidate_local_tree(&mut state, true);
         drop(state);
+        self.snapshot().await
+    }
+
+    pub async fn refresh_local_folder(&self) -> Result<Snapshot, AppError> {
+        {
+            let mut state = self.backend.lock().await;
+            if state.local_folder.is_none() {
+                return Err(AppError::Validation(
+                    "Choose a local folder before refreshing it.".into(),
+                ));
+            }
+            self.invalidate_local_tree(&mut state, true);
+        }
         self.snapshot().await
     }
 
@@ -1680,8 +1767,12 @@ impl AppState {
         let mut state = self.backend.lock().await;
         state.settings = settings;
         state.theme_mode = state.settings.theme_mode;
-        state.local_folder = (!state.settings.last_sync_folder_path.trim().is_empty())
+        let imported_local_folder = (!state.settings.last_sync_folder_path.trim().is_empty())
             .then(|| PathBuf::from(&state.settings.last_sync_folder_path));
+        if state.local_folder != imported_local_folder {
+            self.invalidate_local_tree(&mut state, false);
+        }
+        state.local_folder = imported_local_folder;
         state.provider_proxy_rules = stored_rules;
         state.shares = shares;
         state.remote_folder = None;
@@ -2387,6 +2478,16 @@ impl AppState {
                 error,
             }
         };
+        let local_tree_changed = matches!(status, "Completed" | "Failed" | "Paused")
+            && state.local_folder.as_deref().is_some_and(|local_folder| {
+                state
+                    .queue
+                    .get(id)
+                    .is_some_and(|job| Path::new(&job.save_path).starts_with(local_folder))
+            });
+        if local_tree_changed {
+            self.invalidate_local_tree(&mut state, true);
+        }
         if matches!(status, "Completed" | "Failed" | "Skipped") {
             prune_transfer_queue(&mut state.queue);
         }
@@ -3998,5 +4099,143 @@ mod tests {
             MAX_TRANSFER_ROWS / 2
         );
         assert!(queue.contains_key("active"));
+    }
+
+    #[tokio::test]
+    async fn stale_local_tree_scan_cannot_replace_the_new_folder_cache()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!(
+            "cloud-folder-browser-local-cache-generation-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let first = directory.join("first");
+        let second = directory.join("second");
+        std::fs::create_dir_all(&first)?;
+        std::fs::create_dir_all(&second)?;
+        std::fs::write(first.join("old.txt"), b"old")?;
+        std::fs::write(second.join("new.txt"), b"new")?;
+        let state = AppState::for_test(&directory)?;
+        state
+            .select_local_folder(first.to_string_lossy().as_ref())
+            .await?;
+        let old_generation = state.backend.lock().await.local_tree_generation;
+
+        state
+            .select_local_folder(second.to_string_lossy().as_ref())
+            .await?;
+        let stale_tree = vec![local_folder_node(&LocalFolder::scan(&first))];
+
+        assert!(!state.local_tree_generation_is_current(old_generation).await);
+        assert!(
+            !state
+                .publish_local_tree_if_current(&first, old_generation, stale_tree)
+                .await
+        );
+        let snapshot = state.snapshot().await?;
+        assert_eq!(snapshot.local_folder_path, second.to_string_lossy());
+        assert_eq!(snapshot.local_tree[0].children[0].name, "new.txt");
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn successful_download_status_invalidates_local_tree_and_comparison()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!(
+            "cloud-folder-browser-local-download-invalidation-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let local = directory.join("local");
+        std::fs::create_dir_all(&local)?;
+        let state = AppState::for_test(&directory)?;
+        state
+            .select_local_folder(local.to_string_lossy().as_ref())
+            .await?;
+        let row = ComparisonRow {
+            id: "row".into(),
+            file_name: "report.bin".into(),
+            cloud_path: "/report.bin".into(),
+            target_name: "report.bin".into(),
+            action: UiSyncPlanAction::Download,
+            difference: UiSyncDifference::Missing,
+            reason: "missing".into(),
+            size_bytes: 5,
+            created_utc: String::new(),
+            modified_utc: String::new(),
+        };
+        {
+            let mut backend = state.backend.lock().await;
+            backend.queue.insert(
+                "completed".into(),
+                TransferJob {
+                    id: "completed".into(),
+                    file_name: "report.bin".into(),
+                    cloud_path: "/report.bin".into(),
+                    save_path: local.join("report.bin").to_string_lossy().into_owned(),
+                    status: DownloadJobStatus::Downloading,
+                    bytes_downloaded: 0,
+                    total_bytes: 5,
+                    bytes_per_second: 0,
+                    eta_seconds: 0,
+                    route_id: String::new(),
+                    route_name: String::new(),
+                    segments: 1,
+                    error: String::new(),
+                },
+            );
+            backend.comparison.push(row.clone());
+        }
+
+        state
+            .apply_download_event(&DownloadEvent::StatusChanged {
+                id: "completed".into(),
+                status: DownloadStatus::Completed,
+            })
+            .await;
+
+        let backend = state.backend.lock().await;
+        assert!(backend.local_tree_cache.is_none());
+        assert!(backend.comparison.is_empty());
+        drop(backend);
+
+        state.snapshot().await?;
+        {
+            let mut backend = state.backend.lock().await;
+            backend.comparison.push(row);
+            backend.queue.insert(
+                "outside".into(),
+                TransferJob {
+                    id: "outside".into(),
+                    file_name: "outside.bin".into(),
+                    cloud_path: "/outside.bin".into(),
+                    save_path: directory
+                        .join("outside")
+                        .join("outside.bin")
+                        .to_string_lossy()
+                        .into_owned(),
+                    status: DownloadJobStatus::Downloading,
+                    bytes_downloaded: 0,
+                    total_bytes: 5,
+                    bytes_per_second: 0,
+                    eta_seconds: 0,
+                    route_id: String::new(),
+                    route_name: String::new(),
+                    segments: 1,
+                    error: String::new(),
+                },
+            );
+        }
+        state
+            .apply_download_event(&DownloadEvent::StatusChanged {
+                id: "outside".into(),
+                status: DownloadStatus::Completed,
+            })
+            .await;
+        let backend = state.backend.lock().await;
+        assert!(backend.local_tree_cache.is_some());
+        assert_eq!(backend.comparison.len(), 1);
+        drop(backend);
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
     }
 }

@@ -70,6 +70,7 @@ Extract the portable ZIP into a writable folder (not Program Files or the ZIP pr
             commands::select_share,
             commands::answer_credential_request,
             commands::select_local_folder,
+            commands::refresh_local_folder,
             commands::compare_folders,
             commands::save_comparison,
             commands::start_transfers,

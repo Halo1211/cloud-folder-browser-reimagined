@@ -84,6 +84,11 @@ pub async fn select_local_folder(
 }
 
 #[tauri::command]
+pub async fn refresh_local_folder(state: State<'_, Arc<AppState>>) -> Result<Snapshot, AppError> {
+    state.refresh_local_folder().await
+}
+
+#[tauri::command]
 pub async fn compare_folders(
     state: State<'_, Arc<AppState>>,
     selected_paths: Vec<String>,

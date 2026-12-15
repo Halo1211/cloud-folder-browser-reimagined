@@ -497,6 +497,93 @@ async fn selecting_local_folder_scans_files_into_the_snapshot()
 }
 
 #[tokio::test]
+async fn snapshots_reuse_the_local_tree_until_explicit_refresh()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("local-tree-cache")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    std::fs::write(local.join("initial.txt"), b"initial")?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+
+    let initial = state.snapshot().await?;
+    assert_eq!(initial.local_tree[0].children.len(), 1);
+    std::fs::write(local.join("later.txt"), b"later")?;
+
+    let repeated = state.snapshot().await?;
+    assert_eq!(
+        repeated.local_tree[0].children.len(),
+        1,
+        "unrelated snapshots should reuse the selected-folder tree"
+    );
+
+    let refreshed = state.refresh_local_folder().await?;
+    assert_eq!(refreshed.local_tree[0].children.len(), 2);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn compare_reads_live_filesystem_when_local_tree_cache_is_stale()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("compare-live-local-files")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("report.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/report.bin".into();
+    remote.files.push(file);
+    state.set_remote_folder_for_test(remote).await;
+    std::fs::write(local.join("report.bin"), [0_u8; 5])?;
+
+    let cached = state.snapshot().await?;
+    assert!(cached.local_tree[0].children.is_empty());
+    let comparison = state.compare_folders(&["/report.bin".into()]).await?;
+
+    assert!(
+        comparison.is_empty(),
+        "a file created since the display snapshot is already current on disk"
+    );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_local_refresh_invalidates_comparison_preview()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("local-refresh-invalidation")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("report.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/report.bin".into();
+    remote.files.push(file);
+    state.set_remote_folder_for_test(remote).await;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+    let stale_preview = state.compare_folders(&["/report.bin".into()]).await?;
+    assert_eq!(stale_preview.len(), 1);
+
+    std::fs::write(local.join("report.bin"), [0_u8; 5])?;
+    let refreshed = state.refresh_local_folder().await?;
+
+    assert!(refreshed.comparison.is_empty());
+    let stale_save = state.save_comparison(stale_preview).await;
+    assert!(stale_save.is_err());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn comparison_command_builds_a_download_plan_for_missing_remote_file()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = temporary_directory("plan")?;
