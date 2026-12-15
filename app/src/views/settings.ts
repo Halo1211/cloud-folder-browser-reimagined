@@ -577,7 +577,13 @@ export function openSettingsDialog(shell: Shell): void {
       importInput.value = "";
       if (!file) return;
       void (async () => {
-        const data = Array.from(new Uint8Array(await file.arrayBuffer()));
+        let data: number[];
+        try {
+          data = Array.from(new Uint8Array(await file.arrayBuffer()));
+        } catch (cause) {
+          shell.toast(errorMessage(cause), true);
+          return;
+        }
         // ImportBackup_Click: pick file, ask password, confirm merge count,
         // apply, then reload the controls from the imported settings.
         openBackupPasswordDialog(shell, false, (password) => {
@@ -608,10 +614,17 @@ export function openSettingsDialog(shell: Shell): void {
                           // The import replaces shares, the active share, the
                           // local folder and settings: repaint the main
                           // window behind the dialog, not just the snapshot.
-                          await shell.refreshMain();
+                          try {
+                            await shell.refreshMain();
+                          } catch (cause) {
+                            shell.toast(errorMessage(cause), true);
+                          }
                           shell.toast(
                             "Backup imported. Settings and account list are now active. Review the local folder if its location changed.",
                           );
+                          // Reopen from the imported snapshot even if the
+                          // repaint failed: the old dialog's controls would
+                          // otherwise save stale values over the import.
                           close();
                           openSettingsDialog(shell);
                         } catch (cause) {

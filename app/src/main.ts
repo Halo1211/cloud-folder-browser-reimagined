@@ -88,6 +88,11 @@ async function main(): Promise<void> {
         { class: `toast${isError ? " toast-error" : ""}` },
         [message],
       );
+      // Native modal dialogs live in the top layer; a toast in the body
+      // would be painted underneath the dialog and its backdrop.
+      const openDialogs = document.querySelectorAll("dialog[open]");
+      const host = openDialogs[openDialogs.length - 1] ?? document.body;
+      host.append(toastArea);
       toastArea.append(toast);
       window.setTimeout(() => toast.remove(), 4200);
     },

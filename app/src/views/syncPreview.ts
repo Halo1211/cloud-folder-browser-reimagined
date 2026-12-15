@@ -159,6 +159,7 @@ export function openSyncPreviewDialog(
 ): void {
   const working: ComparisonRow[] = structuredClone(rows);
   const suggested = structuredClone(rows);
+  let cancelled = false;
 
   openDialog("Sync preview", (body, close) => {
     body.append(el("h2", {}, ["Review synchronization actions"]));
@@ -235,17 +236,22 @@ export function openSyncPreviewDialog(
       // The save is async: a second click while it runs would open a second
       // results dialog, so the button stays disabled until a failure.
       continueButton.disabled = true;
+      cancelButton.disabled = true;
       void (async () => {
         try {
           const saved = await shell.api.saveComparison(working);
+          // Esc/backdrop can still close the dialog while the save runs.
+          if (cancelled) return;
           close();
           onContinue(saved);
         } catch (error) {
           continueButton.disabled = false;
+          cancelButton.disabled = false;
           shell.toast(errorMessage(error), true);
         }
       })();
     });
+    const cancelButton = button("Cancel", "subtle", close);
 
     body.append(
       el("div", { class: "dialog-footer" }, [
@@ -267,10 +273,10 @@ export function openSyncPreviewDialog(
           rebuildRows();
         }),
         el("span", { class: "spacer" }),
-        button("Cancel", "subtle", close),
+        cancelButton,
         continueButton,
       ]),
     );
     updateSummary();
-  }, { wide: true, className: "preview-dialog" });
+  }, { wide: true, className: "preview-dialog", onClose: () => { cancelled = true; } });
 }

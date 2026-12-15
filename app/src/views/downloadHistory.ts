@@ -5,6 +5,7 @@
 import { errorMessage, type Shell } from "../context";
 import { button, el, openDialog } from "../dom";
 import { formatCount, formatDateTime, parentDirectory } from "../format";
+import { LatestRequest } from "../latestRequest";
 import type { DownloadJobStatus, HistoryEntry } from "../types";
 
 export type HistoryStatusFilter = "All" | DownloadJobStatus;
@@ -347,6 +348,10 @@ export function openDownloadHistoryDialog(shell: Shell): void {
 
     const render = (entries: HistoryEntry[]): void => {
       currentEntries = entries;
+      const stillPresent = new Set(entries.map((entry) => entry.id));
+      for (const id of [...selected]) {
+        if (!stillPresent.has(id)) selected.delete(id);
+      }
       // Rebuild status options with fresh counts, keeping the current pick.
       const previousStatus = statusSelect.value as HistoryStatusFilter;
       const options = historyStatusOptions(entries);
@@ -440,11 +445,19 @@ export function openDownloadHistoryDialog(shell: Shell): void {
     statusSelect.addEventListener("change", applyFilter);
     searchInput.addEventListener("input", applyFilter);
 
+    const historyRequests = new LatestRequest();
     const refresh = (): void => {
+      const generation = historyRequests.begin();
       void shell.api
         .listHistory()
-        .then(render)
-        .catch((error: unknown) => shell.toast(errorMessage(error), true));
+        .then((entries) => {
+          if (historyRequests.isCurrent(generation)) render(entries);
+        })
+        .catch((error: unknown) => {
+          if (historyRequests.isCurrent(generation)) {
+            shell.toast(errorMessage(error), true);
+          }
+        });
     };
     refresh();
 
@@ -454,6 +467,9 @@ export function openDownloadHistoryDialog(shell: Shell): void {
         el("span", { class: "spacer" }),
         button("Refresh", "subtle", refresh),
         button("Clear completed", "subtle", () => {
+          // Invalidate any in-flight refresh so it cannot resurrect the
+          // cleared rows when it resolves later.
+          historyRequests.begin();
           void shell.api
             .clearCompletedHistory()
             .then((entries) => {

@@ -98,6 +98,9 @@ function openAccountEditor(
       const url = API_KEY_URLS[providerSelect.value as AccountProvider];
       if (url) void openUrl(url).catch((cause: unknown) => shell.toast(errorMessage(cause), true));
     });
+    // Guards against a double click creating two accounts before the first
+    // save resolves.
+    let savingAccount = false;
 
     const updateProviderFields = (): void => {
       const provider = providerSelect.value as AccountProvider;
@@ -130,6 +133,7 @@ function openAccountEditor(
         el("span", { class: "spacer" }),
         button("Cancel", "subtle", close),
         button("Save & connect", "primary", () => {
+          if (savingAccount) return;
           const provider = providerSelect.value as AccountProvider;
           const displayName = nameInput.value.trim();
           if (displayName === "") {
@@ -157,6 +161,7 @@ function openAccountEditor(
               return;
             }
           }
+          savingAccount = true;
           void (async () => {
             try {
               const account: Account = {
@@ -173,6 +178,7 @@ function openAccountEditor(
               onSaved(account.id);
               shell.toast(`Connected to ${account.providerName}.`);
             } catch (error) {
+              savingAccount = false;
               shell.toast(errorMessage(error), true);
             }
           })();
@@ -201,6 +207,9 @@ export function openAccountsDialog(shell: Shell): void {
 
     let accounts: Account[] = shell.snapshot.accounts;
     let selectedId: string | null = null;
+    // Activate/remove/refresh share one guard: overlapping calls could
+    // otherwise let a stale list overwrite a newer one or remove twice.
+    let accountsBusy = false;
 
     const editButton = button("Edit", "subtle", () => {
       const account = accounts.find((item) => item.id === selectedId);
@@ -215,7 +224,8 @@ export function openAccountsDialog(shell: Shell): void {
     // through it when the previously selected row was active (or nothing
     // was selected yet).
     const activateSelected = (): void => {
-      if (!selectedId) return;
+      if (!selectedId || accountsBusy) return;
+      accountsBusy = true;
       void (async () => {
         try {
           accounts = await shell.api.activateAccount(selectedId as string);
@@ -223,6 +233,8 @@ export function openAccountsDialog(shell: Shell): void {
           render();
         } catch (error) {
           shell.toast(errorMessage(error), true);
+        } finally {
+          accountsBusy = false;
         }
       })();
     };
@@ -239,6 +251,8 @@ export function openAccountsDialog(shell: Shell): void {
             el("span", { class: "spacer" }),
             button("Cancel", "subtle", confirmClose),
             button("Remove", "danger", () => {
+              if (accountsBusy) return;
+              accountsBusy = true;
               void (async () => {
                 try {
                   accounts = await shell.api.removeAccount(account.id);
@@ -248,6 +262,8 @@ export function openAccountsDialog(shell: Shell): void {
                   render();
                 } catch (error) {
                   shell.toast(errorMessage(error), true);
+                } finally {
+                  accountsBusy = false;
                 }
               })();
             }),
@@ -327,6 +343,8 @@ export function openAccountsDialog(shell: Shell): void {
     };
 
     const refresh = async (selectId?: string): Promise<void> => {
+      if (accountsBusy) return;
+      accountsBusy = true;
       try {
         accounts = await shell.api.listAccounts();
         shell.setSnapshot({ ...shell.snapshot, accounts });
@@ -334,6 +352,8 @@ export function openAccountsDialog(shell: Shell): void {
         render();
       } catch (error) {
         shell.toast(errorMessage(error), true);
+      } finally {
+        accountsBusy = false;
       }
     };
 

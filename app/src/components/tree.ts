@@ -74,8 +74,12 @@ function refreshCheckState(node: FileNode): void {
 }
 
 function dateInRange(iso: string, fromDate: string, toDate: string): boolean {
-  if (fromDate !== "" && iso.slice(0, 10) < fromDate) return false;
-  if (toDate !== "" && iso.slice(0, 10) > toDate) return false;
+  const date = iso.slice(0, 10);
+  // Unknown or unparseable dates are treated as in range, like the C#
+  // reference which ignores DateTime.MinValue/unparseable values.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return true;
+  if (fromDate !== "" && date < fromDate) return false;
+  if (toDate !== "" && date > toDate) return false;
   return true;
 }
 
@@ -88,9 +92,9 @@ function nodeVisible(
   const selfMatches = dateInRange(node.modifiedUtc, fromDate, toDate);
   const nameMatches = filter === "" || node.name.toLowerCase().includes(filter);
   if (node.kind === "file") return selfMatches && nameMatches;
-  if (nameMatches && filter === "") return selfMatches || true;
-  // Folders stay when the name matches or any descendant is visible.
-  if (node.name.toLowerCase().includes(filter) && filter !== "") return true;
+  // A folder stays when it matches by itself or when any descendant is
+  // visible; the date range applies to folders too.
+  if (nameMatches && selfMatches) return true;
   return (node.children ?? []).some((child) =>
     nodeVisible(child, filter, fromDate, toDate),
   );
@@ -109,6 +113,9 @@ export class FileTreeView {
   // Rebuilt in setData; check-state changes never affect sizes, so the
   // cache stays valid across re-renders, sorts, and selection changes.
   private readonly sizeCache = new Map<FileNode, number>();
+  // User check-state by node id, kept across re-filtering of the same
+  // snapshot (setData's preserveChecks option).
+  private readonly rememberedChecks = new Map<string, CheckState>();
 
   constructor(options: TreeOptions) {
     this.options = options;
@@ -127,7 +134,14 @@ export class FileTreeView {
     this.render();
   }
 
-  setData(nodes: FileNode[]): void {
+  setData(
+    nodes: FileNode[],
+    options: { preserveChecks?: boolean; preserveExpanded?: boolean } = {},
+  ): void {
+    if (!options.preserveChecks) this.rememberedChecks.clear();
+    const previousExpanded = options.preserveExpanded
+      ? new Set(this.expanded)
+      : new Set<string>();
     this.data = structuredClone(nodes);
     this.expanded.clear();
     walk(this.data, (node) => {
@@ -136,6 +150,13 @@ export class FileTreeView {
         node.checkState = "unchecked";
       }
     });
+    for (const id of previousExpanded) this.expanded.add(id);
+    if (options.preserveChecks) {
+      walk(this.data, (node) => {
+        const remembered = this.rememberedChecks.get(node.id);
+        if (remembered !== undefined) node.checkState = remembered;
+      });
+    }
     for (const root of this.data) refreshCheckState(root);
     // New snapshot: drop the previous totals and measure this one once,
     // instead of re-walking every subtree on each sort comparison / row.
@@ -330,12 +351,22 @@ export class FileTreeView {
     if (!target) return;
     setCheckState(target, state);
     for (const root of this.data) refreshCheckState(root);
+    this.rememberChecks();
     this.render();
     this.emitCheckChanged();
   }
 
+  private rememberChecks(): void {
+    walk(this.data, (node) => {
+      if (node.kind === "file") {
+        this.rememberedChecks.set(node.id, node.checkState ?? "unchecked");
+      }
+    });
+  }
+
   private setAllChecked(state: CheckState): void {
     for (const root of this.data) setCheckState(root, state);
+    this.rememberChecks();
     this.render();
     this.emitCheckChanged();
   }
@@ -353,10 +384,17 @@ export class FileTreeView {
   private showContextMenu(x: number, y: number): void {
     document.querySelectorAll(".context-menu").forEach((item) => item.remove());
     const menu = el("div", { class: "context-menu", role: "menu" });
+    const closeMenu = (): void => {
+      menu.remove();
+      document.removeEventListener("mousedown", dismiss);
+    };
+    const dismiss = (event: MouseEvent): void => {
+      if (!menu.contains(event.target as Node)) closeMenu();
+    };
     const addItem = (label: string, handler: () => void): void => {
       const item = el("button", { type: "button", class: "context-menu-item" }, [label]);
       item.addEventListener("click", () => {
-        menu.remove();
+        closeMenu();
         handler();
       });
       menu.append(item);
@@ -375,13 +413,10 @@ export class FileTreeView {
     }
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
-    document.body.append(menu);
-    const dismiss = (event: MouseEvent): void => {
-      if (!menu.contains(event.target as Node)) {
-        menu.remove();
-        document.removeEventListener("mousedown", dismiss);
-      }
-    };
+    // Inside a modal dialog the menu must be a child of that dialog,
+    // otherwise it is painted under the dialog and clicks hit the backdrop.
+    const menuHost = this.element.closest("dialog[open]") ?? document.body;
+    menuHost.append(menu);
     document.addEventListener("mousedown", dismiss);
   }
 }

@@ -159,7 +159,12 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         const trimmed = content.trim();
         if (trimmed.startsWith("{")) {
           const parsed = JSON.parse(trimmed) as { shares?: Share[] };
-          for (const share of parsed.shares ?? []) shares.push(share);
+          for (const share of parsed.shares ?? []) {
+            if (!share || typeof share.key !== "string" || share.key.trim() === "") {
+              throw new Error("The share list contains an entry without a link.");
+            }
+            shares.push(share);
+          }
         } else {
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.trim() === "") continue;
@@ -173,8 +178,17 @@ export function renderMainWindow(shell: Shell): HTMLElement {
             });
           }
         }
-        for (const share of shares) await shell.api.saveShare(share);
-        await shell.refreshMain();
+        let imported = 0;
+        try {
+          for (const share of shares) {
+            await shell.api.saveShare(share);
+            imported += 1;
+          }
+        } finally {
+          // Even a partial import changed backend state; repaint before
+          // reporting the error so the share dropdown matches it.
+          if (imported > 0) await shell.refreshMain();
+        }
         shell.toast(`Opened list with ${shares.length} share(s).`);
       } catch (error) {
         shell.toast(errorMessage(error), true);
@@ -212,6 +226,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
     themeSelect.append(option);
   }
   themeSelect.addEventListener("change", () => {
+    const previous = shell.snapshot.themeMode;
     const mode = themeSelect.value as ThemeMode;
     shell.setSnapshot({
       ...shell.snapshot,
@@ -219,9 +234,22 @@ export function renderMainWindow(shell: Shell): HTMLElement {
       settings: { ...shell.snapshot.settings, themeMode: mode },
     });
     shell.applyTheme(mode);
-    void shell.api.setThemeMode(mode).catch((error: unknown) => {
-      shell.toast(errorMessage(error), true);
-    });
+    // Serialize saves: two in-flight requests can persist out of order.
+    themeSelect.disabled = true;
+    void shell.api.setThemeMode(mode)
+      .catch((error: unknown) => {
+        themeSelect.value = previous;
+        shell.setSnapshot({
+          ...shell.snapshot,
+          themeMode: previous,
+          settings: { ...shell.snapshot.settings, themeMode: previous },
+        });
+        shell.applyTheme(previous);
+        shell.toast(errorMessage(error), true);
+      })
+      .finally(() => {
+        themeSelect.disabled = false;
+      });
   });
   header.append(themeSelect, openListInput);
   root.append(header);
@@ -322,6 +350,8 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         ]),
       );
       const save = button("Save", "primary", () => {
+        if (save.disabled) return;
+        save.disabled = true;
         void (async () => {
           try {
             const share: Share = {
@@ -338,6 +368,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
             await shell.refreshMain();
             close();
           } catch (error) {
+            save.disabled = false;
             shell.toast(errorMessage(error), true);
           }
         })();
@@ -496,13 +527,15 @@ export function renderMainWindow(shell: Shell): HTMLElement {
                       }),
                     ]),
                   );
-                }, { className: "small-dialog" });
+                }, { className: "small-dialog", onClose: () => resolve("") });
               });
             }
             if (!path.trim()) return;
             try {
               const next = await shell.api.selectLocalFolder(path);
               shell.setSnapshot(next);
+              refreshTrees();
+              localTree.setData(next.localTree);
               localPathInput.value = next.localFolderPath;
               shell.setCompareStatus(`Local folder: ${next.localFolderPath}`);
             } catch (error) {
@@ -641,6 +674,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
         shell.snapshot.comparison,
         onlyChangedInput ? onlyChangedInput.checked : true,
       ),
+      { preserveChecks: true, preserveExpanded: true },
     );
     localTree.setOptions({ flat: false, filter: "", fromDate: "", toDate: "" });
   }
@@ -662,6 +696,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
           const rows = await shell.api.compareFolders(selectedPaths);
           if (!comparisonRequests.isCurrent(generation)) return;
           shell.setSnapshot({ ...shell.snapshot, comparison: rows });
+          refreshTrees();
           shell.setBusy(false);
           if (rows.length === 0) {
             shell.setCompareStatus("Everything is up to date", 100);
@@ -669,6 +704,7 @@ export function renderMainWindow(shell: Shell): HTMLElement {
           }
           openSyncPreviewDialog(shell, rows, (saved) => {
             shell.setSnapshot({ ...shell.snapshot, comparison: saved });
+            refreshTrees();
             const transfers = saved.filter((row) => row.action !== "Skip").length;
             const skipped = saved.length - transfers;
             shell.setCompareStatus(
@@ -727,10 +763,21 @@ export function renderMainWindow(shell: Shell): HTMLElement {
   root.dataset.progressOverlay = overlayCheckboxInput?.checked ? "on" : "off";
   progressOverlayCheck.addEventListener("change", () => {
     const enabled = overlayCheckboxInput?.checked ?? false;
+    const previous = root.dataset.progressOverlay;
     root.dataset.progressOverlay = enabled ? "on" : "off";
+    if (overlayCheckboxInput) overlayCheckboxInput.disabled = true;
     void shell.api.saveSettings({ ...shell.snapshot.settings, useProgressBar: enabled })
       .then((settings) => shell.setSnapshot({ ...shell.snapshot, settings }))
-      .catch((cause: unknown) => shell.toast(errorMessage(cause), true));
+      .catch((cause: unknown) => {
+        root.dataset.progressOverlay = previous ?? "off";
+        if (overlayCheckboxInput) {
+          overlayCheckboxInput.checked = previous === "on";
+        }
+        shell.toast(errorMessage(cause), true);
+      })
+      .finally(() => {
+        if (overlayCheckboxInput) overlayCheckboxInput.disabled = false;
+      });
   });
 
   refreshTrees();

@@ -90,6 +90,20 @@ export function openCredentialRequestDialog(
       password: passwordInput.value,
       remember: remember.checked,
     });
+    const answer = (credentials: Credentials | null): void => {
+      void answerCredentialRequest(shell, request.id, credentials)
+        .then((answered) => {
+          if (!answered && credentials !== null) {
+            shell.toast(
+              "The credential request is no longer active. Load the link again.",
+              true,
+            );
+          }
+        })
+        .catch((cause: unknown) => {
+          shell.toast(errorMessage(cause), true);
+        });
+    };
     const submit = (credentials: Credentials | null) => {
       if (hasAnswered) return;
       if (credentials !== null) {
@@ -105,9 +119,7 @@ export function openCredentialRequestDialog(
       }
       hasAnswered = true;
       close();
-      void answerCredentialRequest(shell, request.id, credentials).catch((cause: unknown) => {
-        shell.toast(errorMessage(cause), true);
-      });
+      answer(credentials);
     };
     body.append(
       status,
@@ -131,6 +143,8 @@ export function openCredentialRequestDialog(
     onClose: () => {
       if (!hasAnswered) {
         hasAnswered = true;
+        // Cancelling is expected to be a no-op when the request already
+        // expired, so no resolved-false warning is needed here.
         void answerCredentialRequest(shell, request.id, null).catch((cause: unknown) => {
           shell.toast(errorMessage(cause), true);
         });
@@ -147,9 +161,36 @@ export function openCredentialRequestDialog(
 
 export function openFogLinkDialog(shell: Shell): void {
   openDialog("FogLink", (body, close) => {
-    const serverInput = textInput("https://foglink.onrender.com/");
+    const savedServer = shell.snapshot.settings.fogLinkAddress?.trim() ?? "";
+    const serverInput = textInput(
+      savedServer !== "" ? savedServer : "https://foglink.onrender.com/",
+    );
     const urlInput = textInput("", { placeholder: "Paste a FogLink URL to encrypt" });
     const result = el("div", { class: "muted" });
+    const encryptButton = button("encrypt", "subtle", () => {
+      const server = serverInput.value.trim();
+      const sourceText = urlInput.value;
+      const sourceUrl = fogLinkEncryptSource(sourceText);
+      if (sourceUrl === null) {
+        result.textContent = "Enter a valid URL to encrypt.";
+        return;
+      }
+      encryptButton.disabled = true;
+      void shell.api
+        .exportFogLink(server, sourceUrl)
+        .then((url) => {
+          // Editing while the request ran makes this answer stale.
+          if (serverInput.value.trim() === server && urlInput.value === sourceText) {
+            result.textContent = `Encrypted FogLink URL: ${url}`;
+          }
+        })
+        .catch((error: unknown) => {
+          result.textContent = errorMessage(error);
+        })
+        .finally(() => {
+          encryptButton.disabled = false;
+        });
+    });
     body.append(
       // Designer label keeps the original "adress" spelling.
       el("div", { class: "field-stack" }, [
@@ -163,21 +204,7 @@ export function openFogLinkDialog(shell: Shell): void {
       result,
       el("div", { class: "dialog-footer" }, [
         el("span", { class: "spacer" }),
-        button("encrypt", "subtle", () => {
-          const sourceUrl = fogLinkEncryptSource(urlInput.value);
-          if (sourceUrl === null) {
-            result.textContent = "Enter a valid URL to encrypt.";
-            return;
-          }
-          void shell.api
-            .exportFogLink(serverInput.value.trim(), sourceUrl)
-            .then((url) => {
-              result.textContent = `Encrypted FogLink URL: ${url}`;
-            })
-            .catch((error: unknown) => {
-              result.textContent = errorMessage(error);
-            });
-        }),
+        encryptButton,
         button("save", "primary", () => {
           const serverAddress = normalizeFogLinkServer(serverInput.value);
           if (serverAddress === null) {

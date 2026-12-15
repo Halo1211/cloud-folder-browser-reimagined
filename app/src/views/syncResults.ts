@@ -87,7 +87,9 @@ function transferTree(rows: ComparisonRow[]): FileNode[] {
     const dir = slash > 0 ? row.cloudPath.slice(0, slash) : "/";
     const file: FileNode = {
       id: row.id,
-      name: row.targetName || row.fileName,
+      // The backend only honours a renamed target for Rename rows; other
+      // actions write the original file name, so show that.
+      name: row.action === "Rename" ? row.targetName || row.fileName : row.fileName,
       kind: "file",
       createdUtc: row.createdUtc,
       modifiedUtc: row.modifiedUtc,
@@ -199,7 +201,12 @@ export function openSyncResultsDialog(shell: Shell): void {
           // account manager opens instead. Confirmed with the C#
           // "{n} new files found. Size: {MB} MB. Download?" prompt.
           void (async () => {
-            const paths = tree.checkedFilePaths();
+            // The tree stores row ids; the import APIs expect cloud paths.
+            const cloudPathById = new Map(rows.map((row) => [row.id, row.cloudPath]));
+            const paths = tree
+              .checkedFilePaths()
+              .map((id) => cloudPathById.get(id))
+              .filter((path): path is string => path !== undefined);
             if (paths.length === 0) {
               shell.toast("No files checked!");
               return;

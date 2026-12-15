@@ -68,6 +68,9 @@ export function openProviderProxyRulesDialog(shell: Shell): void {
       let drafts: RuleDraft[] = [];
       let options: ProviderRouteOption[] = [];
       let selectedKey: string | null = null;
+      // Until both lists have loaded, drafts is empty: saving then would
+      // overwrite every stored rule with an empty list.
+      let loaded = false;
 
       const render = (): void => {
         const sorted = [...drafts].sort((a, b) =>
@@ -235,7 +238,10 @@ export function openProviderProxyRulesDialog(shell: Shell): void {
         gridWrap,
         error,
         el("div", { class: "dialog-footer" }, [
-          button("Add rule", "subtle", () => openEditor(null, false)),
+          button("Add rule", "subtle", () => {
+            if (!loaded) return;
+            openEditor(null, false);
+          }),
           button("Edit", "subtle", () => {
             const selected = drafts.find(
               (draft) => draft.routeKey === selectedKey,
@@ -249,6 +255,10 @@ export function openProviderProxyRulesDialog(shell: Shell): void {
           }),
           el("span", { class: "spacer" }),
           button("Done", "primary", () => {
+            if (!loaded) {
+              error.textContent = "Proxy rules are still loading.";
+              return;
+            }
             void shell.api
               .saveProviderProxyRules(drafts.map(toInput))
               .then(() => close())
@@ -268,6 +278,7 @@ export function openProviderProxyRulesDialog(shell: Shell): void {
           drafts = rules.map(toDraft);
           options = routeOptions;
           selectedKey = drafts[0]?.routeKey ?? null;
+          loaded = true;
           render();
         } catch (cause) {
           shell.toast(errorMessage(cause), true);
