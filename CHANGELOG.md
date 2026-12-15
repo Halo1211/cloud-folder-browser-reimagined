@@ -4,6 +4,17 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-15
+
+### Changed
+
+- Second density pass after feedback that the settings dialog still looked
+  oversized: base text is now 13px (from 15px), buttons and inputs are
+  28-30px tall, grid and tree rows are tighter, and the settings dialog is
+  capped at 860px wide with larger vertical margins instead of filling the
+  window.
+
+
 ## [1.0.7] - 2026-12-15
 
 ### Fixed
