@@ -4,6 +4,23 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-15
+
+### Fixed
+
+- Restore a desktop-scale typography: the UI no longer multiplies the WinForms
+  font sizes by 1.5 on top of the monitor's own DPI scale, so the main window
+  and dialogs are no longer oversized and no section dwarfs the rest.
+
+### Changed
+
+- Every dialog now has an explicit close (×) button in its header.
+- Long settings dialogs keep their footer actions pinned while the body
+  scrolls, settings cards reflow to one column on narrow windows, and short
+  confirmations use a compact dialog width.
+- The FogLink dialog reopens with the saved server address.
+
+
 ## [1.0.6] - 2026-12-15
 
 ### Fixed

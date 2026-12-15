@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "cloud-folder-browser"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "cfb-accounts",
  "cfb-download",
