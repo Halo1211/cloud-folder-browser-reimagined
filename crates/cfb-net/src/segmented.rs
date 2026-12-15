@@ -296,6 +296,10 @@ impl AdaptiveSegmentedDownloader {
                 Ok(Err(error)) => {
                     sibling_cancellation.cancel();
                     tasks.abort_all();
+                    // Aborted workers may still hold segment files open on
+                    // Windows; drain them before touching the artifacts, as the
+                    // C# implementation does with its second Task.WhenAll.
+                    while tasks.join_next().await.is_some() {}
                     if matches!(error, SegmentedDownloadError::RangeUnsupported(_)) {
                         disable_range(&authority);
                         remove_segment_artifacts(&output).await?;
@@ -902,10 +906,22 @@ fn disable_range(authority: &str) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn forget_host_state(authority: &str) {
+    if let Some(profiles) = HOST_PROFILES.get()
+        && let Ok(mut profiles) = profiles.lock()
+    {
+        profiles.remove(authority);
+    }
+    if let Some(disabled) = RANGE_DISABLED_UNTIL.get()
+        && let Ok(mut disabled) = disabled.lock()
+    {
+        disabled.remove(authority);
+    }
+}
+
 async fn remove_segment_artifacts(output: &Path) -> Result<(), std::io::Error> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
+    let directory = output_directory(output);
     let Some(file_name) = output.file_name() else {
         return Ok(());
     };
@@ -923,9 +939,7 @@ async fn remove_unexpected_segment_artifacts(
     output: &Path,
     expected: &[Segment],
 ) -> Result<(), std::io::Error> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
+    let directory = output_directory(output);
     let Some(file_name) = output.file_name() else {
         return Ok(());
     };
@@ -988,6 +1002,15 @@ fn append_path(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{}", path.to_string_lossy(), suffix))
 }
 
+/// Directory holding an output file's sidecars. `Path::parent` returns an
+/// empty path for a bare relative file name, which `read_dir` rejects.
+fn output_directory(output: &Path) -> &Path {
+    match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 async fn remove_if_present(path: &Path) -> Result<(), std::io::Error> {
     match fs::remove_file(path).await {
         Ok(()) => Ok(()),
@@ -1023,6 +1046,16 @@ mod tests {
     };
 
     use super::*;
+
+    /// Wiremock ports are recycled by the OS, so a circuit-breaker entry left
+    /// by another test on the same authority would silently make a segmented
+    /// download skip its range requests. The port is exclusively ours while
+    /// the server is alive, so clearing at start is race-free.
+    async fn mock_server() -> MockServer {
+        let server = MockServer::start().await;
+        forget_host_state(&format!("http://{}", server.address()));
+        server
+    }
 
     #[tokio::test]
     async fn resume_without_persistent_hashes_discards_same_length_segments() {
@@ -1309,7 +1342,7 @@ mod tests {
 
     #[tokio::test]
     async fn range_probe_does_not_use_partial_content_md5_as_representation_digest() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .respond_with(
@@ -1352,7 +1385,7 @@ mod tests {
 
     #[tokio::test]
     async fn segmented_probe_sends_provider_headers_and_rejects_html_interstitials() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .and(header("authorization", "Bearer fixture"))
@@ -1404,7 +1437,7 @@ mod tests {
 
     #[tokio::test]
     async fn range_probe_keeps_invalid_ranges_hard_and_falls_back_on_no_content() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .and(wiremock::matchers::path("/bad-length"))
@@ -1479,7 +1512,7 @@ mod tests {
 
     #[tokio::test]
     async fn range_probe_falls_back_on_reset_content() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .respond_with(ResponseTemplate::new(205))
@@ -1523,7 +1556,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_after_all_segments_prevents_assembly_commit() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .respond_with(
@@ -1651,7 +1684,7 @@ mod tests {
 
     #[tokio::test]
     async fn clamped_range_responses_continue_until_segment_is_complete() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-7"))
             .respond_with(
@@ -1719,7 +1752,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_segment_sidecar_is_deleted_and_restarted_at_its_start() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-7"))
             .respond_with(
@@ -1779,7 +1812,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_mid_segment_preserves_resume_sidecars() {
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
             .respond_with(
@@ -1877,7 +1910,7 @@ mod tests {
         // ComprehensiveAudit SegmentedFailure_CancelsOtherWorkersImmediately:
         // the first segment fails at once while the sibling would hang; the
         // download must surface the failure instead of waiting for it.
-        let server = MockServer::start().await;
+        let server = mock_server().await;
         const SIZE: u64 = MINIMUM_FILE_SIZE;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))

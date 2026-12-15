@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::File,
     future::Future,
     io::{Read, Write},
@@ -98,6 +98,12 @@ impl DownloadControl {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
+    }
+
+    /// Whether both handles refer to the same manager run. Used to ignore a
+    /// stale run's finalization after the job was cancelled and retried.
+    pub fn same_run(&self, other: &DownloadControl) -> bool {
+        self.paused.same_channel(&other.paused)
     }
 }
 
@@ -255,25 +261,45 @@ impl DownloadManager {
             return Ok(DownloadReport::default());
         }
         let _reset_run_started = RunStartedReset(&self.run_started);
-        let completed_destinations: HashSet<PathBuf> = match &self.history {
+        // Only skip a job when that same job already completed and its file is
+        // still on disk at the recorded size. Skipping purely by destination
+        // path silently dropped legitimate re-downloads after the user
+        // deleted or replaced the file, and hid the attempt from history.
+        let completed: HashMap<String, (PathBuf, Option<u64>)> = match &self.history {
             Some(history) => history
                 .get_all()
                 .await
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|entry| entry.status == DownloadStatus::Completed)
-                .map(|entry| PathBuf::from(entry.save_path))
+                .map(|entry| {
+                    let size = entry
+                        .has_known_size
+                        .then(|| u64::try_from(entry.expected_size).ok())
+                        .flatten();
+                    (entry.id, (PathBuf::from(entry.save_path), size))
+                })
                 .collect(),
-            None => HashSet::new(),
+            None => HashMap::new(),
         };
-        let skipped = jobs
-            .iter()
-            .filter(|job| completed_destinations.contains(Path::new(&job.save_path)))
-            .count();
-        let mut pending: Vec<_> = jobs
-            .into_iter()
-            .filter(|job| !completed_destinations.contains(Path::new(&job.save_path)))
-            .collect();
+        let mut skipped = 0_usize;
+        let mut pending = Vec::new();
+        for job in jobs {
+            let already_complete = match completed.get(job.history_id()) {
+                Some((path, size)) => match fs::metadata(path).await {
+                    Ok(metadata) => {
+                        metadata.is_file() && size.is_none_or(|expected| metadata.len() == expected)
+                    }
+                    Err(_) => false,
+                },
+                None => false,
+            };
+            if already_complete {
+                skipped += 1;
+            } else {
+                pending.push(job);
+            }
+        }
         let mut report = DownloadReport {
             skipped,
             ..DownloadReport::default()
@@ -531,6 +557,7 @@ fn transfer_artifact_paths(output: &Path, mega: bool) -> Vec<PathBuf> {
         partial_validator_path(&partial),
         suffix_path(&partial, ".assembling"),
         suffix_path(&partial, ".segments.json"),
+        suffix_path(&partial, ".segments.json.tmp"),
     ];
     if mega {
         let encrypted = suffix_path(&partial, ".encrypted");
@@ -539,6 +566,7 @@ fn transfer_artifact_paths(output: &Path, mega: bool) -> Vec<PathBuf> {
             partial_validator_path(&encrypted),
             suffix_path(&encrypted, ".assembling"),
             suffix_path(&encrypted, ".segments.json"),
+            suffix_path(&encrypted, ".segments.json.tmp"),
         ]);
     }
     paths
@@ -671,6 +699,11 @@ fn mega_file_size_is_acceptable(config: &DownloadConfig, expected: u64, actual: 
 }
 
 fn date_time_to_system_time(value: chrono::DateTime<chrono::Utc>) -> Option<std::time::SystemTime> {
+    // The C# DateTime.MinValue sentinel (and anything before the Windows
+    // FILETIME epoch) cannot be applied meaningfully as a file timestamp.
+    if value <= cfb_model::min_datetime() || value.timestamp() < -11_644_473_600 {
+        return None;
+    }
     let seconds = value.timestamp();
     let nanos = value.timestamp_subsec_nanos();
     if seconds >= 0 {
@@ -939,6 +972,19 @@ async fn execute_job(
                 if active_job.expected_size.is_none() {
                     active_job.expected_size = Some(size);
                 }
+                let post_message = if config.archive_post_processing_enabled {
+                    match process_download(Path::new(&job.save_path), config, &cancellation).await {
+                        Ok(result) => result.message,
+                        Err(PostProcessingError::Cancelled) if cancellation.is_cancelled() => {
+                            "Post-processing cancelled; the downloaded file is complete.".to_owned()
+                        }
+                        Err(error) => format!("Post-processing warning: {error}"),
+                    }
+                } else {
+                    String::new()
+                };
+                // Verify and record the checksum of the final bytes: PAR2
+                // repair and extraction run first and may rewrite the file.
                 let sha256 = match calculate_and_verify_sha256(config, manifest, &job).await {
                     Ok(digest) => digest,
                     Err(error) => {
@@ -956,17 +1002,6 @@ async fn execute_job(
                         emit_status(&events, &job.id, DownloadStatus::Failed).await;
                         return Err(error);
                     }
-                };
-                let post_message = if config.archive_post_processing_enabled {
-                    match process_download(Path::new(&job.save_path), config, &cancellation).await {
-                        Ok(result) => result.message,
-                        Err(PostProcessingError::Cancelled) if cancellation.is_cancelled() => {
-                            "Post-processing cancelled; the downloaded file is complete.".to_owned()
-                        }
-                        Err(error) => format!("Post-processing warning: {error}"),
-                    }
-                } else {
-                    String::new()
                 };
                 let mut entry = job_for_history(&job, &active_job).history_entry();
                 entry.status = DownloadStatus::Completed;
@@ -1414,10 +1449,12 @@ async fn transfer_job(
     if let Some(modified) = job.remote_modified_utc
         && let Some(modified) = date_time_to_system_time(modified)
     {
-        std::fs::OpenOptions::new()
+        // The file is already committed; a timestamp the filesystem cannot
+        // represent must not turn a successful download into a failure.
+        let _ = std::fs::OpenOptions::new()
             .write(true)
-            .open(output)?
-            .set_modified(modified)?;
+            .open(output)
+            .and_then(|file| file.set_modified(modified));
     }
     Ok(TransferResult::Downloaded {
         size: downloaded_size,
@@ -2375,7 +2412,7 @@ async fn remove_segment_artifacts(partial: &Path) {
     let Some(directory) = partial.parent() else {
         return;
     };
-    for suffix in [".segments.json", ".assembling"] {
+    for suffix in [".segments.json", ".segments.json.tmp", ".assembling"] {
         let _ = fs::remove_file(suffix_path(partial, suffix)).await;
     }
     let Some(file_name) = partial.file_name().and_then(|name| name.to_str()) else {

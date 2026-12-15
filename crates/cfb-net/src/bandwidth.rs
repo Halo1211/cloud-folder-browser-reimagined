@@ -67,13 +67,16 @@ impl BandwidthLimiter {
         if self.bytes_per_second == 0 || bytes == 0 {
             return Ok(());
         }
-        let duration = Duration::from_secs_f64(bytes as f64 / self.bytes_per_second as f64);
+        let duration = Duration::try_from_secs_f64(bytes as f64 / self.bytes_per_second as f64)
+            .unwrap_or(Duration::MAX);
         loop {
             let delay = {
                 let mut next_slot = self.next_slot.lock().await;
                 let now = tokio::time::Instant::now();
                 if *next_slot <= now {
-                    *next_slot = now + duration;
+                    // A pathological byte count must not panic the overflow
+                    // check; degenerate values simply stop throttling.
+                    *next_slot = now.checked_add(duration).unwrap_or(now);
                     return Ok(());
                 }
                 *next_slot - now

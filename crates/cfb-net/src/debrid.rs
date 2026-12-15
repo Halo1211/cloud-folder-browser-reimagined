@@ -474,7 +474,10 @@ impl DebridLinkResolver {
         Ok(())
     }
 
-    pub async fn validate_account(&self) -> Result<(), DebridError> {
+    pub async fn validate_account(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<(), DebridError> {
         let (url, method) = match self.provider {
             DebridProvider::AllDebrid => ("https://api.alldebrid.com/v4/user", Method::GET),
             DebridProvider::RealDebrid => {
@@ -493,7 +496,7 @@ impl DebridLinkResolver {
             .request(method, url)
             .bearer_auth(&self.api_key)
             .header(reqwest::header::ACCEPT, "application/json");
-        let (status, json) = self.execute(request, &CancellationToken::new()).await?;
+        let (status, json) = self.execute(request, cancellation).await?;
         let body = json.unwrap_or(Value::Null);
         let valid = account_validation_succeeded(self.provider, status, &body);
         if valid {
@@ -983,6 +986,26 @@ impl AutomaticDownloadLinkResolver {
     }
 
     pub async fn resolve(
+        &self,
+        job_id: &str,
+        source: &Url,
+        requires_resolver: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<DebridResolvedLink, DebridError> {
+        let result = self
+            .resolve_with_state(job_id, source, requires_resolver, cancellation)
+            .await;
+        // Terminal failures must not leak per-job state until the cache cap
+        // evicts an arbitrary (possibly in-flight) entry.
+        if result.is_err()
+            && let Ok(mut states) = self.states.lock()
+        {
+            states.remove(job_id);
+        }
+        result
+    }
+
+    async fn resolve_with_state(
         &self,
         job_id: &str,
         source: &Url,

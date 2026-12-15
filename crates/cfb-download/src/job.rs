@@ -192,6 +192,11 @@ impl DownloadJob {
         self
     }
 
+    /// Stable history identity of this job (a UUID even when `id` is not).
+    pub fn history_id(&self) -> &str {
+        &self.history_id
+    }
+
     pub fn source_url(&self) -> &str {
         match &self.source {
             DownloadSource::Http { url } => url,

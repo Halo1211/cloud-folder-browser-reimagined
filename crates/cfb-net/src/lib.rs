@@ -35,7 +35,7 @@ pub use segmented::{
     SegmentedDownloadResult,
 };
 pub use session_token::{MegaSessionToken, MegaSessionTokenCodec};
-pub use system_proxy::apply_system_proxy;
+pub use system_proxy::{apply_system_proxy, apply_system_proxy_blocking};
 
 #[cfg(test)]
 mod tests {
@@ -360,6 +360,7 @@ mod tests {
             matchers::{header, method},
         };
         let server = MockServer::start().await;
+        crate::segmented::forget_host_state(&format!("http://{}", server.address()));
         const SIZE: usize = 16 * 1024 * 1024;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
@@ -418,7 +419,10 @@ mod tests {
         let result = downloader
             .try_download(&request, &cancellation, |_, _| {})
             .await;
-        assert!(result.as_ref().is_ok_and(|result| result.completed));
+        assert!(
+            result.as_ref().is_ok_and(|result| result.completed),
+            "{result:?}"
+        );
         let bytes = tokio::fs::read(&output).await;
         assert!(bytes.is_ok());
         let bytes = bytes.unwrap_or_default();

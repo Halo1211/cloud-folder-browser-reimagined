@@ -26,6 +26,25 @@ pub fn apply_system_proxy(builder: ClientBuilder) -> ClientBuilder {
     }
 }
 
+/// Blocking-client counterpart of [`apply_system_proxy`], for the synchronous
+/// MEGA transport.
+pub fn apply_system_proxy_blocking(
+    builder: reqwest::blocking::ClientBuilder,
+) -> reqwest::blocking::ClientBuilder {
+    #[cfg(windows)]
+    {
+        builder.proxy(reqwest::Proxy::custom(|target| {
+            let target = target.as_str();
+            route_or_fail_closed(cfb_winproxy::resolve_proxy_for_url(target))
+        }))
+    }
+
+    #[cfg(not(windows))]
+    {
+        builder
+    }
+}
+
 #[cfg(any(windows, test))]
 fn route_or_fail_closed<E>(result: Result<Option<String>, E>) -> Option<String> {
     match result {

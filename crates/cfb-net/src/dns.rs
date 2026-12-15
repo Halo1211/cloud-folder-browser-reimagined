@@ -521,11 +521,20 @@ impl ConfiguredDnsResolver {
         match result {
             Ok(addresses) => Ok(addresses),
             Err(error) if self.fallback_to_system => {
-                let addresses = tokio::net::lookup_host((host, 0))
-                    .await
-                    .map_err(|fallback| DnsError::Transport(fallback.to_string()))?
-                    .map(|address| address.ip())
-                    .collect::<Vec<_>>();
+                let lookup = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    tokio::net::lookup_host((host, 0)),
+                )
+                .await;
+                let addresses = match lookup {
+                    Ok(Ok(addresses)) => addresses.map(|address| address.ip()).collect::<Vec<_>>(),
+                    Ok(Err(fallback)) => {
+                        return Err(DnsError::Transport(fallback.to_string()));
+                    }
+                    // The OS resolver can hang for minutes on a broken
+                    // network; keep the original DNS error in that case.
+                    Err(_) => return Err(error),
+                };
                 if addresses.is_empty() {
                     Err(error)
                 } else {
