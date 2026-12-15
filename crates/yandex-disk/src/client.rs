@@ -26,11 +26,21 @@ pub enum ClientError {
 }
 
 /// Asynchronous client for Yandex Disk API v1.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RestClient {
     client: Client,
     access_token: Option<String>,
     base_url: String,
+}
+
+impl std::fmt::Debug for RestClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RestClient")
+            .field("base_url", &self.base_url)
+            .field("access_token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl RestClient {

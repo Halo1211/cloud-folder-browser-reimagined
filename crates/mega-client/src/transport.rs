@@ -58,12 +58,22 @@ impl MegaTransport for ReqwestTransport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionToken {
     #[serde(rename = "SessionId")]
     pub session_id: String,
     #[serde(rename = "MasterKey")]
     pub master_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for SessionToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionToken")
+            .field("session_id", &"<redacted>")
+            .field("master_key", &"<redacted>")
+            .finish()
+    }
 }
 
 impl SessionToken {

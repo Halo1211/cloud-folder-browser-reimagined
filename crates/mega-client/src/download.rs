@@ -25,7 +25,15 @@ pub fn decrypt_download_data(
         return Err(MegaError::invalid_data("Invalid expectedMetaMac"));
     }
     let (plaintext, calculated_mac) = transform_download(ciphertext, file_key, iv, false)?;
-    if !ciphertext.is_empty() && calculated_mac != expected_meta_mac {
+    // Constant-time comparison of the eight-byte MAC.
+    let mac_matches = calculated_mac
+        .iter()
+        .zip(expected_meta_mac)
+        .fold(0_u8, |difference, (left, right)| {
+            difference | (left ^ right)
+        })
+        == 0;
+    if !ciphertext.is_empty() && !mac_matches {
         return Err(MegaError::invalid_data("Invalid file checksum"));
     }
     Ok(plaintext)

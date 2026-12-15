@@ -258,7 +258,10 @@ impl DownloadManager {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return Ok(DownloadReport::default());
+            // Overlapping runs on one manager would silently drop jobs.
+            return Err(DownloadError::InvalidJob(
+                "the download manager is already running".to_owned(),
+            ));
         }
         let _reset_run_started = RunStartedReset(&self.run_started);
         // Only skip a job when that same job already completed and its file is
@@ -737,6 +740,7 @@ fn choose_next(
                 .cmp(&right.1)
                 .then_with(|| right.2.cmp(&left.2))
                 .then_with(|| left.3.unwrap_or(u64::MAX).cmp(&right.3.unwrap_or(u64::MAX)))
+                .then_with(|| left.0.cmp(&right.0))
         })
         .map(|value| value.0)
 }

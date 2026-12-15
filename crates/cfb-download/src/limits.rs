@@ -48,17 +48,19 @@ impl GlobalLimits {
         cancellation: &CancellationToken,
         paused: &mut watch::Receiver<bool>,
     ) -> Result<Option<GlobalLimitPermit>, tokio::sync::AcquireError> {
-        let concurrent = select! {
-            permit = Arc::clone(&self.concurrent).acquire_owned() => permit?,
+        // Take the contended per-host permit first: holding a global slot
+        // while waiting for a busy host would starve jobs for other hosts.
+        let (host_semaphore, tracked) = self.host_semaphore(host);
+        let per_host = select! {
+            permit = Arc::clone(&host_semaphore).acquire_owned() => permit?,
             _ = cancellation.cancelled() => return Ok(None),
             changed = paused.changed() => {
                 if changed.is_err() || *paused.borrow() { return Ok(None); }
                 return Ok(None);
             }
         };
-        let (host_semaphore, tracked) = self.host_semaphore(host);
-        let per_host = select! {
-            permit = Arc::clone(&host_semaphore).acquire_owned() => permit?,
+        let concurrent = select! {
+            permit = Arc::clone(&self.concurrent).acquire_owned() => permit?,
             _ = cancellation.cancelled() => return Ok(None),
             changed = paused.changed() => {
                 if changed.is_err() || *paused.borrow() { return Ok(None); }
@@ -149,6 +151,41 @@ mod tests {
         drop(permit);
 
         assert_eq!(limits.hosts.lock().map(|hosts| hosts.len()).ok(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn host_waiter_does_not_starve_other_hosts() {
+        let limits = Arc::new(GlobalLimits::new(2, 1, 0));
+        let cancellation = CancellationToken::new();
+        let (_paused_sender, mut paused) = watch::channel(false);
+        let held = limits
+            .acquire("busy.test:443", &cancellation, &mut paused)
+            .await
+            .ok()
+            .flatten();
+        assert!(held.is_some());
+
+        let waiter_limits = Arc::clone(&limits);
+        let waiter = tokio::spawn(async move {
+            let (_sender, mut paused) = watch::channel(false);
+            waiter_limits
+                .acquire("busy.test:443", &CancellationToken::new(), &mut paused)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // The busy host's waiter must not hold the only global permit while
+        // it waits, otherwise this acquire times out.
+        let (_free_sender, mut free_paused) = watch::channel(false);
+        let available = tokio::time::timeout(
+            Duration::from_millis(100),
+            limits.acquire("free.test:443", &CancellationToken::new(), &mut free_paused),
+        )
+        .await;
+        assert!(available.is_ok_and(|result| result.is_ok_and(|permit| permit.is_some())));
+
+        drop(held);
+        assert!(matches!(waiter.await, Ok(Ok(Some(_)))));
     }
 
     #[tokio::test]

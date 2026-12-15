@@ -149,7 +149,7 @@ pub fn decrypt_attributes(data: &[u8], key: &[u8]) -> Result<Attributes> {
     Ok(attributes)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthInfos {
     #[serde(rename = "Email")]
     pub email: String,
@@ -157,6 +157,17 @@ pub struct AuthInfos {
     pub password_hash: String,
     #[serde(rename = "PasswordAesKey")]
     pub password_aes_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for AuthInfos {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthInfos")
+            .field("email", &self.email)
+            .field("password_hash", &"<redacted>")
+            .field("password_aes_key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Derives the legacy MEGA password key and password hash used by the API.
