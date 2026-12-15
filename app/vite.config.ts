@@ -9,6 +9,9 @@ export default defineConfig({
     strictPort: true,
     host: "localhost",
     hmr: { protocol: "ws", host: "localhost", port: 1421 },
+    // Rust build artifacts under src-tauri/target cannot be watched
+    // (EBUSY on Windows) and crash the dev server during cargo builds.
+    watch: { ignored: ["**/src-tauri/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {
