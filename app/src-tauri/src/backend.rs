@@ -20,7 +20,8 @@ use cfb_accounts::{
 };
 use cfb_download::{
     DownloadConfig, DownloadControl, DownloadEvent, DownloadHistoryEntry, DownloadHistoryStore,
-    DownloadJob, DownloadManager, DownloadStatus, GlobalLimits, MegaDownloadSource, OverwriteMode,
+    DownloadJob, DownloadManager, DownloadSource, DownloadStatus, GlobalLimits, MegaDownloadSource,
+    OverwriteMode,
 };
 use cfb_export::{FogLinkServer, create_archive, create_jd_export_link};
 use cfb_model::{
@@ -28,9 +29,9 @@ use cfb_model::{
     SyncPlanBuilder, SyncPlanItem, SyncPlanProgress, build_sync_plan,
 };
 use cfb_net::{
-    DnsProviderMode, DnsTransport, DownloadLinkResolver, FlareSolverrClient, NetworkConfiguration,
-    NetworkDiagnosticResult, ProviderHealthCheckService, ProviderHealthState, ProxyMode,
-    dns::{CustomDnsResolver, DnsServerEndpoint, SecureDnsResolver},
+    CloudflareSession, DnsProviderMode, DnsTransport, DownloadLinkResolver, FlareSolverrClient,
+    NetworkConfiguration, NetworkDiagnosticResult, ProviderHealthCheckService,
+    ProviderHealthState, ProxyMode, dns::{CustomDnsResolver, DnsServerEndpoint, SecureDnsResolver},
     route_ids,
 };
 use cfb_providers::{
@@ -81,6 +82,7 @@ struct Backend {
     shares: SavedShares,
     remote_folder: Option<CloudFolder>,
     mega_nodes: Vec<MegaPublicNode>,
+    cloudflare_session: Option<CloudflareSession>,
     local_folder: Option<PathBuf>,
     comparison: Vec<ComparisonRow>,
     plan: Vec<SyncPlanItem>,
@@ -193,6 +195,7 @@ impl AppState {
                 shares,
                 remote_folder: None,
                 mega_nodes: Vec::new(),
+                cloudflare_session: None,
                 local_folder,
                 comparison: Vec::new(),
                 plan: Vec::new(),
@@ -394,6 +397,7 @@ impl AppState {
         }
         state.remote_folder = None;
         state.mega_nodes.clear();
+        state.cloudflare_session = None;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
@@ -423,6 +427,7 @@ impl AppState {
         }
         state.remote_folder = None;
         state.mega_nodes.clear();
+        state.cloudflare_session = None;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
@@ -465,6 +470,7 @@ impl AppState {
         }
         let mut folder = loaded.folder;
         let mega_nodes = loaded.mega_nodes;
+        let cloudflare_session = loaded.cloudflare_session;
         folder.calculate_folder_size();
         let mut state = self.backend.lock().await;
         let current_share = state
@@ -480,6 +486,7 @@ impl AppState {
         state.shares.active_share_id = share.id;
         state.remote_folder = Some(folder);
         state.mega_nodes = mega_nodes;
+        state.cloudflare_session = cloudflare_session;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
@@ -615,7 +622,7 @@ impl AppState {
         app: tauri::AppHandle,
     ) -> Result<Vec<TransferJob>, AppError> {
         let _enqueue_guard = self.transfer_enqueue.lock().await;
-        let (plan, settings, mega_nodes, local_folder) = {
+        let (plan, settings, mega_nodes, cloudflare_session, local_folder) = {
             let mut state = self.backend.lock().await;
             prune_transfer_queue(&mut state.queue);
             let plan: Vec<_> = state
@@ -630,11 +637,13 @@ impl AppState {
                 plan,
                 state.settings.clone(),
                 state.mega_nodes.clone(),
+                state.cloudflare_session.clone(),
                 state.local_folder.clone(),
             )
         };
         let config = download_configuration(&settings);
-        let client = self.configured_http_client(&settings).await?;
+        let network = self.network_configuration(&settings).await;
+        let client = http_client_for_network(&network, None)?;
         for item in plan {
             let file_name = if item.action == SyncPlanAction::Rename {
                 cfb_model::paths::get_safe_path_name(&item.target_name)
@@ -670,6 +679,12 @@ impl AppState {
                 None => DownloadJob::from_cloud_file(&file, destination)
                     .map_err(AppError::Validation)?,
             };
+            if flare_solverr_enabled(&settings)
+                && matches!(&job.source, DownloadSource::Http { .. })
+                && let Some(session) = cloudflare_session.clone()
+            {
+                job = job.with_cloudflare_session(session);
+            }
             job.file_name.clone_from(&file_name);
             job.cloud_path = file.path.clone();
             job.requested_route_id = settings.preferred_debrid_route_id.clone();
@@ -696,6 +711,7 @@ impl AppState {
                 .with_global_limits(self.global_limits())
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
+            let manager = configure_download_manager(manager, &settings, network.clone())?;
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&settings.preferred_debrid_route_id) {
                     Some(resolver) => manager.with_link_resolver(resolver),
@@ -832,7 +848,8 @@ impl AppState {
             }
             let settings = self.get_settings().await;
             let config = download_configuration(&settings);
-            let client = self.configured_http_client(&settings).await?;
+            let network = self.network_configuration(&settings).await;
+            let client = http_client_for_network(&network, None)?;
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
             ));
@@ -840,6 +857,7 @@ impl AppState {
                 .with_global_limits(self.global_limits())
                 .with_http_client(client)
                 .with_history_store(self.history.clone());
+            let manager = configure_download_manager(manager, &settings, network)?;
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&job.requested_route_id) {
                     Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
@@ -1668,6 +1686,7 @@ impl AppState {
         state.shares = shares;
         state.remote_folder = None;
         state.mega_nodes.clear();
+        state.cloudflare_session = None;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
@@ -2699,7 +2718,7 @@ fn provider_load_context(
     network: NetworkConfiguration,
 ) -> CloudProviderLoadContext {
     let context = CloudProviderLoadContext::default().with_network(network);
-    if settings.flare_solverr_enabled && !settings.flare_solverr_url.trim().is_empty() {
+    if flare_solverr_enabled(settings) {
         context.with_flare_solverr(
             settings.flare_solverr_url.trim(),
             Duration::from_secs(u64::from(settings.flare_solverr_timeout_seconds.max(1))),
@@ -2709,12 +2728,47 @@ fn provider_load_context(
     }
 }
 
+fn flare_solverr_enabled(settings: &Settings) -> bool {
+    settings.flare_solverr_enabled && !settings.flare_solverr_url.trim().is_empty()
+}
+
+fn configure_download_manager(
+    manager: DownloadManager,
+    settings: &Settings,
+    network: NetworkConfiguration,
+) -> Result<DownloadManager, AppError> {
+    if !flare_solverr_enabled(settings) {
+        return Ok(manager);
+    }
+    let sensitive_client = http_client_for_network_with_redirects(&network, None, false)?;
+    Ok(manager
+        .with_flare_solverr(
+            settings.flare_solverr_url.trim(),
+            Duration::from_secs(u64::from(settings.flare_solverr_timeout_seconds.max(1))),
+            network,
+        )
+        .with_sensitive_http_client(sensitive_client))
+}
+
 fn http_client_for_network(
     network: &NetworkConfiguration,
     timeout: Option<Duration>,
 ) -> Result<reqwest::Client, AppError> {
+    http_client_for_network_with_redirects(network, timeout, true)
+}
+
+fn http_client_for_network_with_redirects(
+    network: &NetworkConfiguration,
+    timeout: Option<Duration>,
+    allow_redirects: bool,
+) -> Result<reqwest::Client, AppError> {
     network.validate().map_err(backend_error)?;
     let mut builder = reqwest::Client::builder().connect_timeout(network.connect_timeout);
+    builder = builder.redirect(if allow_redirects {
+        reqwest::redirect::Policy::limited(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    });
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
     }

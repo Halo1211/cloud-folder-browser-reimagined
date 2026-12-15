@@ -20,14 +20,14 @@ use base64::Engine as _;
 use cfb_model::ChecksumManifestStore;
 use cfb_net::{
     AdaptiveSegmentedDownloader, BandwidthLimiter, ChecksumAlgorithm, DownloadLinkResolver,
-    RemoteChecksum, RemoteChecksumMismatch, RemoteChecksumValidator, SegmentedDownloadError,
-    SegmentedDownloadRequest,
+    FlareSolverrClient, NetworkConfiguration, RemoteChecksum, RemoteChecksumMismatch,
+    RemoteChecksumValidator, SegmentedDownloadError, SegmentedDownloadRequest,
 };
 use reqwest::{
-    Client, StatusCode,
+    Client, StatusCode, Url,
     header::{
-        ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, HeaderMap,
-        HeaderValue, RANGE, USER_AGENT,
+        ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, COOKIE,
+        HeaderMap, HeaderValue, LOCATION, PROXY_AUTHORIZATION, RANGE, USER_AGENT,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -107,11 +107,20 @@ pub struct DownloadManager {
     checksum_manifest: Option<Arc<ChecksumManifestStore>>,
     link_resolver: Option<Arc<dyn DownloadLinkResolver>>,
     client: Client,
+    sensitive_http_client: Option<Client>,
+    flare_solverr: Option<FlareSolverrRefreshConfig>,
     bandwidth: BandwidthLimiter,
     global_limits: Option<Arc<GlobalLimits>>,
     control: DownloadControl,
     run_started: AtomicBool,
     overwrite_prompt: Option<OverwritePrompt>,
+}
+
+#[derive(Clone)]
+struct FlareSolverrRefreshConfig {
+    endpoint: String,
+    timeout: Duration,
+    network: NetworkConfiguration,
 }
 
 type OverwritePrompt =
@@ -161,6 +170,8 @@ impl DownloadManager {
             checksum_manifest,
             link_resolver: None,
             client: Client::new(),
+            sensitive_http_client: None,
+            flare_solverr: None,
             bandwidth,
             global_limits: None,
             control: DownloadControl {
@@ -191,6 +202,27 @@ impl DownloadManager {
 
     pub fn with_http_client(mut self, client: Client) -> Self {
         self.client = client;
+        self
+    }
+
+    /// Supplies a redirect-disabled client for requests carrying session cookies.
+    pub fn with_sensitive_http_client(mut self, client: Client) -> Self {
+        self.sensitive_http_client = Some(client);
+        self
+    }
+
+    /// Enables FlareSolverr refresh using the provider's network configuration.
+    pub fn with_flare_solverr(
+        mut self,
+        endpoint: impl Into<String>,
+        timeout: Duration,
+        network: NetworkConfiguration,
+    ) -> Self {
+        self.flare_solverr = Some(FlareSolverrRefreshConfig {
+            endpoint: endpoint.into(),
+            timeout,
+            network,
+        });
         self
     }
 
@@ -282,12 +314,14 @@ impl DownloadManager {
                 let host = host_key(job.source_url())?;
                 *active_hosts.entry(host.clone()).or_default() += 1;
                 let client = self.client.clone();
+                let sensitive_http_client = self.sensitive_http_client.clone();
                 let config = self.config.clone();
                 let bandwidth = self.bandwidth.clone();
                 let global_limits = self.global_limits.clone();
                 let history = self.history.clone();
                 let manifest = self.checksum_manifest.clone();
                 let resolver = self.link_resolver.clone();
+                let flare_solverr = self.flare_solverr.clone();
                 let overwrite_prompt = self.overwrite_prompt.clone();
                 let cancellation = self.control.cancellation.clone();
                 let pause_rx = self.control.paused.subscribe();
@@ -297,12 +331,14 @@ impl DownloadManager {
                 let abort_handle = tasks.spawn(async move {
                     let result = execute_job(
                         &client,
+                        sensitive_http_client.as_ref(),
                         &config,
                         &bandwidth,
                         global_limits.as_deref(),
                         history.as_deref(),
                         manifest,
                         resolver.as_deref(),
+                        flare_solverr.as_ref(),
                         overwrite_prompt,
                         job.clone(),
                         events,
@@ -748,14 +784,16 @@ fn record_joined_task(
 #[allow(clippy::too_many_arguments)]
 async fn execute_job(
     client: &Client,
+    sensitive_http_client: Option<&Client>,
     config: &DownloadConfig,
     bandwidth: &BandwidthLimiter,
     global_limits: Option<&GlobalLimits>,
     history: Option<&DownloadHistoryStore>,
     manifest: Option<Arc<ChecksumManifestStore>>,
     resolver: Option<&dyn DownloadLinkResolver>,
+    flare_solverr: Option<&FlareSolverrRefreshConfig>,
     overwrite_prompt: Option<OverwritePrompt>,
-    job: DownloadJob,
+    mut job: DownloadJob,
     events: mpsc::Sender<DownloadEvent>,
     cancellation: CancellationToken,
     mut paused: watch::Receiver<bool>,
@@ -859,8 +897,25 @@ async fn execute_job(
                 }
             }
         }
+        let transfer_client = if active_job.cloudflare_session.is_some() {
+            match sensitive_http_client {
+                Some(client) => client,
+                None => {
+                    let error = DownloadError::Request(
+                        "a redirect-disabled client is required for browser-session cookies"
+                            .to_owned(),
+                    );
+                    update_history_with(history, &job, DownloadStatus::Failed, &error.to_string())
+                        .await;
+                    emit_status(&events, &job.id, DownloadStatus::Failed).await;
+                    return Err(error);
+                }
+            }
+        } else {
+            client
+        };
         let result = transfer_job(
-            client,
+            transfer_client,
             config,
             bandwidth,
             &active_job,
@@ -977,6 +1032,23 @@ async fn execute_job(
                     expected_remote_checksum = None;
                     clear_integrity_artifacts(&job).await;
                 }
+                if !job.requires_link_resolver
+                    && should_refresh_flare_solverr(&error)
+                    && let Some(refresh) = flare_solverr
+                {
+                    let refresh_client = FlareSolverrClient::from_configuration(
+                        &refresh.endpoint,
+                        refresh.timeout,
+                        &refresh.network,
+                    );
+                    if let Ok(refresh_client) = refresh_client
+                        && let Ok(source) = Url::parse(job.source_url())
+                        && let Ok(session) =
+                            refresh_client.get_session(&source, &cancellation).await
+                    {
+                        job.cloudflare_session = Some(session);
+                    }
+                }
                 if wait_before_retry(
                     retry_delay(config.retry_delay, attempt),
                     &cancellation,
@@ -1017,6 +1089,13 @@ fn job_for_history(original: &DownloadJob, active: &DownloadJob) -> DownloadJob 
     let mut history_job = active.clone();
     history_job.source.clone_from(&original.source);
     history_job
+}
+
+fn should_refresh_flare_solverr(error: &DownloadError) -> bool {
+    matches!(
+        error,
+        DownloadError::HttpStatus(401 | 403 | 404 | 429 | 503)
+    )
 }
 
 enum TransferResult {
@@ -1346,6 +1425,115 @@ async fn transfer_job(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn send_http_request(
+    client: &Client,
+    request_url: &Url,
+    request_headers: HeaderMap,
+    job: &DownloadJob,
+    existing: u64,
+    resuming: bool,
+    if_range: Option<&str>,
+    cancellation: &CancellationToken,
+    paused: &mut watch::Receiver<bool>,
+) -> Result<reqwest::Response, DownloadError> {
+    let mut current_url = request_url.clone();
+    let initial_origin = request_url.origin();
+    let mut redirects = 0;
+    loop {
+        let mut headers = request_headers.clone();
+        if current_url.origin() != initial_origin {
+            headers.remove(AUTHORIZATION);
+            headers.remove(PROXY_AUTHORIZATION);
+            headers.remove(COOKIE);
+        }
+        if let Some(session) = &job.cloudflare_session {
+            headers.remove(COOKIE);
+            if !session.user_agent.trim().is_empty()
+                && let Ok(user_agent) = HeaderValue::from_str(&session.user_agent)
+            {
+                headers.insert(USER_AGENT, user_agent);
+            }
+            let cookie_header = session.cookie_header(&current_url);
+            if !cookie_header.is_empty() {
+                let cookie = HeaderValue::from_str(&cookie_header).map_err(|_| {
+                    DownloadError::InvalidJob("browser session cookie is invalid".to_owned())
+                })?;
+                headers.insert(COOKIE, cookie);
+            }
+        }
+
+        let mut request = client
+            .get(current_url.clone())
+            .headers(headers)
+            .header(ACCEPT_ENCODING, "identity");
+        if resuming {
+            request = request.header(RANGE, format!("bytes={existing}-"));
+            if let Some(if_range) = if_range {
+                request = request.header("if-range", if_range);
+            }
+        }
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => return Err(DownloadError::Cancelled),
+            _ = paused.changed() => return Err(DownloadError::Paused),
+            response = tokio::time::timeout(Duration::from_secs(60), request.send()) => {
+                match response {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(_)) => return Err(DownloadError::Request("HTTP transfer request failed".to_owned())),
+                    Err(_) => return Err(DownloadError::Request("HTTP response headers timed out".to_owned())),
+                }
+            },
+        };
+        if job.cloudflare_session.is_none() || !is_http_redirect(response.status()) {
+            return Ok(response);
+        }
+        if redirects >= 10 {
+            return Err(DownloadError::InvalidResponse(
+                "server returned too many redirects".to_owned(),
+            ));
+        }
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                DownloadError::InvalidResponse(
+                    "server returned a redirect without a valid location".to_owned(),
+                )
+            })?;
+        let mut next_url = current_url.join(location).map_err(|_| {
+            DownloadError::InvalidResponse("server returned an invalid redirect URL".to_owned())
+        })?;
+        if !matches!(next_url.scheme(), "http" | "https") || next_url.host_str().is_none() {
+            return Err(DownloadError::InvalidResponse(
+                "server redirected to a non-HTTP URL".to_owned(),
+            ));
+        }
+        if !next_url.username().is_empty() || next_url.password().is_some() {
+            next_url.set_username("").map_err(|()| {
+                DownloadError::InvalidResponse("redirect URL credentials are invalid".to_owned())
+            })?;
+            next_url.set_password(None).map_err(|()| {
+                DownloadError::InvalidResponse("redirect URL credentials are invalid".to_owned())
+            })?;
+        }
+        drop(response);
+        current_url = next_url;
+        redirects += 1;
+    }
+}
+
+fn is_http_redirect(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn transfer_http(
     client: &Client,
     config: &DownloadConfig,
@@ -1419,6 +1607,7 @@ async fn transfer_http(
                 .is_some_and(|value| value.size.is_some()));
     if existing == 0
         && config.segmented_downloads_enabled
+        && job.cloudflare_session.is_none()
         && expected_size.is_some_and(|size| {
             AdaptiveSegmentedDownloader::calculate_segment_count(
                 size,
@@ -1510,32 +1699,26 @@ async fn transfer_http(
         }
     }
     let (request_url, request_headers) = download_request_parts(url, job)?;
-    let mut request = client
-        .get(request_url)
-        .headers(request_headers)
-        .header(ACCEPT_ENCODING, "identity");
-    let mut if_range_sent = false;
-    if resuming {
-        request = request.header(RANGE, format!("bytes={existing}-"));
-        if let Some(if_range) = saved_validator
+    let if_range = if resuming {
+        saved_validator
             .as_ref()
             .and_then(RemoteValidatorSidecar::if_range)
-        {
-            request = request.header("if-range", if_range);
-            if_range_sent = true;
-        }
-    }
-    let response = tokio::select! {
-        _ = cancellation.cancelled() => return Err(DownloadError::Cancelled),
-        _ = paused.changed() => return Err(DownloadError::Paused),
-        response = tokio::time::timeout(Duration::from_secs(60), request.send()) => {
-            match response {
-                Ok(Ok(response)) => response,
-                Ok(Err(_)) => return Err(DownloadError::Request("HTTP transfer request failed".to_owned())),
-                Err(_) => return Err(DownloadError::Request("HTTP response headers timed out".to_owned())),
-            }
-        },
+    } else {
+        None
     };
+    let if_range_sent = if_range.is_some();
+    let response = send_http_request(
+        client,
+        &request_url,
+        request_headers,
+        job,
+        existing,
+        resuming,
+        if_range,
+        cancellation,
+        paused,
+    )
+    .await?;
     let status = response.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE && resuming {
         let total = response

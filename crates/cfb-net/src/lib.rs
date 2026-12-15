@@ -318,8 +318,12 @@ mod tests {
         let session = session.unwrap_or_else(|_| CloudflareSession::new("", Vec::new()));
         assert_eq!(session.user_agent, "fixture-agent");
         assert_eq!(
-            session.cookie_header(&parse_url("https://cdn.example.test/files")),
+            session.cookie_header(&parse_url("https://www.example.test/files")),
             "cf_clearance=pass"
+        );
+        assert_eq!(
+            session.cookie_header(&parse_url("https://cdn.example.test/files")),
+            ""
         );
     }
 

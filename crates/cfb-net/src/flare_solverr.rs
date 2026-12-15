@@ -21,7 +21,7 @@ pub enum FlareSolverrError {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct FlareSolverrCookie {
     #[serde(default)]
     pub name: String,
@@ -35,6 +35,19 @@ pub struct FlareSolverrCookie {
     pub secure: bool,
 }
 
+impl std::fmt::Debug for FlareSolverrCookie {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FlareSolverrCookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("secure", &self.secure)
+            .finish()
+    }
+}
+
 fn root_path() -> String {
     "/".into()
 }
@@ -43,6 +56,7 @@ fn root_path() -> String {
 pub struct CloudflareSession {
     pub user_agent: String,
     pub cookies: Vec<FlareSolverrCookie>,
+    origin: Option<SessionOrigin>,
 }
 
 impl CloudflareSession {
@@ -50,13 +64,35 @@ impl CloudflareSession {
         Self {
             user_agent: user_agent.into(),
             cookies,
+            origin: None,
         }
+    }
+
+    fn for_origin(mut self, url: &Url) -> Self {
+        self.origin = SessionOrigin::from_url(url);
+        self
+    }
+
+    /// Binds an unscoped session to the source URL without changing an origin
+    /// already recorded by FlareSolverr.
+    pub fn scoped_to_origin(mut self, url: &Url) -> Self {
+        if self.origin.is_none() {
+            self.origin = SessionOrigin::from_url(url);
+        }
+        self
     }
 
     /// Cookies are re-evaluated against every request URL, so a redirect to
     /// another host or path never carries cookies scoped to the origin.
     pub fn cookie_header(&self, request_url: &Url) -> String {
         if !matches!(request_url.scheme(), "http" | "https") || request_url.host_str().is_none() {
+            return String::new();
+        }
+        if self
+            .origin
+            .as_ref()
+            .is_some_and(|origin| !origin.matches(request_url))
+        {
             return String::new();
         }
         let host = request_url.host_str().unwrap_or_default();
@@ -73,12 +109,39 @@ impl CloudflareSession {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionOrigin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl SessionOrigin {
+    fn from_url(url: &Url) -> Option<Self> {
+        Some(Self {
+            scheme: url.scheme().to_ascii_lowercase(),
+            host: url.host_str()?.to_ascii_lowercase(),
+            port: url.port_or_known_default()?,
+        })
+    }
+
+    fn matches(&self, url: &Url) -> bool {
+        Self::from_url(url).as_ref() == Some(self)
+    }
+}
+
 /// Minimal browser-style cookie container (C# `CookieContainer` populated via
 /// `CloudflareSession.ApplyCookies`). Cookies are scoped by domain, path and
 /// the secure flag, and are re-evaluated for every request URL.
 #[derive(Debug, Clone, Default)]
 pub struct CookieContainer {
-    cookies: Vec<FlareSolverrCookie>,
+    cookies: Vec<ScopedCookie>,
+}
+
+#[derive(Debug, Clone)]
+struct ScopedCookie {
+    cookie: FlareSolverrCookie,
+    origin: Option<SessionOrigin>,
 }
 
 impl CookieContainer {
@@ -92,18 +155,41 @@ impl CookieContainer {
     pub fn apply_session(&mut self, session: &CloudflareSession, expire: bool) {
         for cookie in session.cookies.iter().filter(|cookie| valid_cookie(cookie)) {
             self.cookies.retain(|existing| {
-                !(existing.name == cookie.name
-                    && existing.domain.eq_ignore_ascii_case(&cookie.domain)
-                    && existing.path == cookie.path)
+                !(existing.cookie.name == cookie.name
+                    && existing.cookie.domain.eq_ignore_ascii_case(&cookie.domain)
+                    && existing.cookie.path == cookie.path
+                    && existing.origin == session.origin)
             });
             if !expire {
-                self.cookies.push(cookie.clone());
+                self.cookies.push(ScopedCookie {
+                    cookie: cookie.clone(),
+                    origin: session.origin.clone(),
+                });
             }
         }
     }
 
     pub fn cookie_header(&self, request_url: &Url) -> String {
-        CloudflareSession::new(String::new(), self.cookies.clone()).cookie_header(request_url)
+        if !matches!(request_url.scheme(), "http" | "https") || request_url.host_str().is_none() {
+            return String::new();
+        }
+        let host = request_url.host_str().unwrap_or_default();
+        let path = request_url.path();
+        self.cookies
+            .iter()
+            .filter(|stored| {
+                stored
+                    .origin
+                    .as_ref()
+                    .is_none_or(|origin| origin.matches(request_url))
+            })
+            .filter(|stored| valid_cookie(&stored.cookie))
+            .filter(|stored| domain_matches(host, &stored.cookie.domain))
+            .filter(|stored| path_matches(path, &stored.cookie.path))
+            .filter(|stored| !stored.cookie.secure || request_url.scheme() == "https")
+            .map(|stored| format!("{}={}", stored.cookie.name, stored.cookie.value))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     pub fn is_empty(&self) -> bool {
@@ -217,10 +303,7 @@ impl FlareSolverrClient {
         if solution.user_agent.trim().is_empty() {
             return Err(FlareSolverrError::InvalidResponse);
         }
-        Ok(CloudflareSession::new(
-            solution.user_agent,
-            solution.cookies,
-        ))
+        Ok(CloudflareSession::new(solution.user_agent, solution.cookies).for_origin(target_url))
     }
 }
 
@@ -301,6 +384,13 @@ mod tests {
     }
 
     #[test]
+    fn flaresolverr_cookie_debug_redacts_secret_value() {
+        let value = format!("{:?}", cookie("clearance", "secret-cookie", "example.com"));
+        assert!(!value.contains("secret-cookie"));
+        assert!(value.contains("<redacted>"));
+    }
+
+    #[test]
     fn host_only_cookie_does_not_match_subdomains() {
         assert!(domain_matches("example.com", "example.com"));
         assert!(!domain_matches("evil.example.com", "example.com"));
@@ -336,6 +426,41 @@ mod tests {
         );
         assert_eq!(
             session.cookie_header(&parse_url("ftp://example.com/file")),
+            ""
+        );
+    }
+
+    #[test]
+    fn session_cookie_is_bound_to_the_origin_that_created_it() {
+        let target = parse_url("https://example.com:8443/private/file");
+        let session =
+            CloudflareSession::new("fixture", vec![cookie("session", "secret", ".example.com")])
+                .for_origin(&target);
+
+        assert_eq!(
+            session.cookie_header(&parse_url("https://example.com:8443/private/other")),
+            "session=secret"
+        );
+        assert_eq!(
+            session.cookie_header(&parse_url("http://example.com:8443/private/file")),
+            ""
+        );
+        assert_eq!(
+            session.cookie_header(&parse_url("https://example.com/private/file")),
+            ""
+        );
+        assert_eq!(
+            session.cookie_header(&parse_url("https://sub.example.com:8443/private/file")),
+            ""
+        );
+        let mut container = CookieContainer::new();
+        container.apply_session(&session, false);
+        assert_eq!(
+            container.cookie_header(&parse_url("https://example.com:8443/private/file")),
+            "session=secret"
+        );
+        assert_eq!(
+            container.cookie_header(&parse_url("https://example.com/private/file")),
             ""
         );
     }

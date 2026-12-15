@@ -23,8 +23,8 @@ mod tests {
     use cfb_accounts::{AesGcmSecretProtector, SecretProtector};
     use cfb_model::ChecksumManifestStore;
     use cfb_net::{
-        BandwidthLimiter, DebridError, DebridLinkResolver, DebridProvider, DebridResolvedLink,
-        DownloadLinkResolver,
+        BandwidthLimiter, CloudflareSession, DebridError, DebridLinkResolver, DebridProvider,
+        DebridResolvedLink, DownloadLinkResolver, FlareSolverrCookie, NetworkConfiguration,
     };
     use mega_client::download::encrypt_download_data;
     use tempfile::TempDir;
@@ -907,6 +907,192 @@ mod tests {
 
         assert_eq!(report.failed, 1);
         assert_eq!(report.failures[0].id, "retry");
+        server.verify().await;
+    }
+
+    struct CloudflareRetryResponder {
+        redirect_location: String,
+    }
+
+    impl Respond for CloudflareRetryResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let has_refreshed_cookie = request
+                .headers
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("clearance=refreshed"))
+                && request
+                    .headers
+                    .get("user-agent")
+                    .and_then(|value| value.to_str().ok())
+                    == Some("browser-fixture");
+            if has_refreshed_cookie {
+                ResponseTemplate::new(302)
+                    .insert_header("location", self.redirect_location.as_str())
+            } else {
+                ResponseTemplate::new(403)
+            }
+        }
+    }
+
+    struct RejectRedirectCookieResponder;
+
+    impl Respond for RejectRedirectCookieResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            if request
+                .headers
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("clearance=refreshed"))
+            {
+                ResponseTemplate::new(403)
+            } else {
+                ResponseTemplate::new(200).set_body_bytes(b"download".to_vec())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manager_refreshes_flaresolverr_session_after_http_challenge() {
+        let solver = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"status":"ok","solution":{"userAgent":"browser-fixture","cookies":[{"name":"clearance","value":"refreshed","domain":"127.0.0.1","path":"/","secure":false}]}}"#,
+            ))
+            .expect(1)
+            .mount(&solver)
+            .await;
+
+        let foreign = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/final"))
+            .respond_with(RejectRedirectCookieResponder)
+            .expect(1)
+            .mount(&foreign)
+            .await;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/download"))
+            .respond_with(CloudflareRetryResponder {
+                redirect_location: format!("{}/final", foreign.uri()),
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let directory = TempDir::new().unwrap();
+        let job = DownloadJob::http(
+            "flare-retry",
+            "flare-retry.bin",
+            format!("{}/download", server.uri()),
+            directory.path().join("flare-retry.bin"),
+            Some(8),
+        );
+        let config = DownloadConfig {
+            max_retries: 1,
+            retry_delay: Duration::ZERO,
+            ..DownloadConfig::default()
+        };
+        let sensitive_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let manager = DownloadManager::new(config, None)
+            .with_flare_solverr(
+                solver.uri(),
+                Duration::from_secs(2),
+                NetworkConfiguration::default(),
+            )
+            .with_sensitive_http_client(sensitive_client);
+        let (events, _receiver) = mpsc::channel(32);
+
+        let report = manager.run(vec![job], events).await.unwrap();
+
+        assert_eq!(report.completed, 1);
+        assert_eq!(
+            tokio::fs::read(directory.path().join("flare-retry.bin"))
+                .await
+                .unwrap(),
+            b"download"
+        );
+        solver.verify().await;
+        server.verify().await;
+        foreign.verify().await;
+    }
+
+    struct CookieRedirectResponder;
+
+    impl Respond for CookieRedirectResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            if request.url.path() == "/private/source" {
+                ResponseTemplate::new(302).insert_header("location", "/public/final")
+            } else if request
+                .headers
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("clearance=secret"))
+            {
+                ResponseTemplate::new(403)
+            } else {
+                ResponseTemplate::new(200).set_body_bytes(b"download".to_vec())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn refreshed_cookie_is_rechecked_before_following_a_redirect() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(CookieRedirectResponder)
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let directory = TempDir::new().unwrap();
+        let session = CloudflareSession::new(
+            "browser-fixture",
+            vec![FlareSolverrCookie {
+                name: "clearance".into(),
+                value: "secret".into(),
+                domain: "127.0.0.1".into(),
+                path: "/private".into(),
+                secure: false,
+            }],
+        );
+        let job = DownloadJob::http(
+            "redirect-cookie",
+            "redirect-cookie.bin",
+            format!("{}/private/source", server.uri()),
+            directory.path().join("redirect-cookie.bin"),
+            Some(8),
+        )
+        .with_cloudflare_session(session);
+        let sensitive_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let manager = DownloadManager::new(
+            DownloadConfig {
+                segmented_downloads_enabled: false,
+                retry_delay: Duration::ZERO,
+                ..DownloadConfig::default()
+            },
+            None,
+        )
+        .with_sensitive_http_client(sensitive_client);
+        let (events, _receiver) = mpsc::channel(32);
+
+        let report = manager.run(vec![job], events).await.unwrap();
+
+        assert_eq!(report.completed, 1);
+        assert_eq!(
+            tokio::fs::read(directory.path().join("redirect-cookie.bin"))
+                .await
+                .unwrap(),
+            b"download"
+        );
         server.verify().await;
     }
 

@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use cfb_net::CloudflareSession;
 use chrono::{DateTime, Utc};
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,8 @@ pub struct DownloadJob {
     pub effective_route_name: String,
     pub expected_sha256: Option<String>,
     pub request_headers: HeaderMap,
+    /// Runtime-only browser session scoped to the provider URL's origin.
+    pub cloudflare_session: Option<CloudflareSession>,
 }
 
 impl DownloadJob {
@@ -162,6 +165,7 @@ impl DownloadJob {
             effective_route_name,
             expected_sha256: None,
             request_headers: HeaderMap::new(),
+            cloudflare_session: None,
         }
     }
 
@@ -177,6 +181,14 @@ impl DownloadJob {
 
     pub fn with_request_headers(mut self, headers: HeaderMap) -> Self {
         self.request_headers = headers;
+        self
+    }
+
+    pub fn with_cloudflare_session(mut self, session: CloudflareSession) -> Self {
+        self.cloudflare_session = Some(match reqwest::Url::parse(self.source_url()) {
+            Ok(url) => session.scoped_to_origin(&url),
+            Err(_) => session,
+        });
         self
     }
 
