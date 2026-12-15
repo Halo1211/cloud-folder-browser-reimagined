@@ -4,6 +4,59 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-15
+
+### Fixed
+
+- Drain aborted segmented-download workers before removing their artifact and
+  before falling back, so Windows file handles cannot make the cleanup fail.
+- Verify and record a download's SHA-256 after PAR2 repair or archive
+  extraction instead of before, and treat the preserved remote timestamp as
+  best effort so a committed file cannot be reported as failed.
+- Only skip an already completed download when the same history entry's file
+  still exists at its recorded size; deleted or replaced files download again.
+- Ignore a stale run's finalization after cancel-and-retry so it cannot remove
+  the new run's control or overwrite its status.
+- Deduplicate transfers by destination, honour the plan's explicit Overwrite
+  action, insert a queue row and its control together, and apply the configured
+  overwrite mode to history retries.
+- Keep exact transferred byte counts (instead of rounding through percent),
+  clear stale retry errors on progress, and keep FIFO order for equal jobs.
+- Report an overlapping manager run as an error instead of silently dropping
+  its jobs, and take the per-host limit before the global limit.
+- Include the segmented layout's temporary manifest in artifact validation and
+  cleanup, and handle bare relative output file names.
+- Scope WebDAV Basic credentials and custom headers to the configured origin so
+  a server-supplied absolute link cannot leak them to another host.
+- Retry MEGA congestion responses with bounded backoff, reject zero or
+  oversized server-supplied RSA components, redact secrets from `Debug`
+  output, and compare file MACs in constant time.
+- Apply the Windows system proxy to fallback provider clients (including the
+  blocking MEGA transport) and bound the MEGA API request time.
+- Make AllSync listings cancellable, fail instead of silently dropping entries,
+  and merge saved share passwords instead of overwriting newer ones.
+- Treat a premature Yandex listing page as an error, surface non-JSON error
+  bodies, and accept bracketed IPv6 custom DNS endpoints.
+- Propagate checksum-manifest read errors so a transient failure cannot wipe
+  saved baselines, validate the saved cloud-folder type marker exactly, and
+  keep DNS fallback and debrid resolver state bounded.
+- In the Tauri app: clean up pending credential prompts when their future is
+  dropped, and keep the configured overwrite mode for history retries.
+- In the UI: preserve tree check and expansion state across filters and
+  repaints, render toasts and context menus inside the top-layer dialog, never
+  save proxy rules before they loaded, repaint after local folder selection,
+  comparison and partial list imports, serialize theme and overlay saves with
+  revert on failure, ignore stale history loads, and guard double saves and
+  overlapping account actions.
+
+### Verification
+
+- `cargo fmt --all --check`, `cargo clippy --workspace -- -D warnings`, and
+  `cargo test --workspace` pass.
+- The Tauri crate passes clippy and its 64 tests; the frontend passes
+  `tsc --noEmit` and 102 Vitest tests.
+
+
 ## [1.0.5] - 2026-12-14
 
 ### Fixed

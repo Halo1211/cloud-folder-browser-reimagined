@@ -11,10 +11,10 @@
 | cfb-model, cfb-accounts, cfb-export | Folder tree + sync plan, encrypted accounts/backup, JDownloader/FogLink |
 | app | Tauri v2 GUI matching the original WinForms + custom title bar |
 
-- Local Windows verification: 500 workspace tests, 39 Tauri backend tests, 13 frontend tests, and 469 legacy WinForms tests passed. Rust formatting, Clippy, and the frontend production build passed.
+- Local Windows verification (2026-12-15): 548 workspace tests, 64 Tauri backend tests, 102 frontend tests, and 469 legacy WinForms tests passed. Rust formatting, Clippy, and the frontend production build passed.
 - The browser preview passed layout and interaction checks at 1100 × 680 and 900 × 560.
 - The Windows CI workflow checks the Rust workspace and the separate Tauri backend and frontend.
-- Bug passes: 21 findings (pass 1) + 35 findings from the comprehensive hunt (pass 2, fixed by Luna via Codex), each with a test.
+- Bug passes: 21 findings (pass 1) + 35 findings from the comprehensive hunt (pass 2, fixed by Luna via Codex) + about 50 verified findings from the 2026-12-15 Muse Free audit (pass 3), each with a test where the crate allows it.
 - `tools/Build-Release.ps1` puts the MSI, NSIS installer, portable ZIP, and their SHA-256 manifest in `release/`.
 
 ## Known limitations
