@@ -9,7 +9,6 @@ use crate::{
 };
 use cfb_download::{DownloadEvent, DownloadStatus};
 use cfb_model::{CloudFile, CloudFolder, min_datetime};
-use tokio_util::sync::CancellationToken;
 
 fn temporary_directory(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let path = std::env::temp_dir().join(format!(
@@ -373,31 +372,11 @@ async fn canceled_share_load_cannot_commit_its_folder() -> Result<(), Box<dyn st
 
     let mut stale = CloudFolder::new("stale", min_datetime(), min_datetime(), 0);
     stale.path = "/".into();
-    let cancellation = CancellationToken::new();
-    let (lock_ready_sender, lock_ready_receiver) = tokio::sync::oneshot::channel();
-    let (lock_release_sender, lock_release_receiver) = tokio::sync::oneshot::channel();
-    let lock_state = Arc::clone(&state);
-    let lock_task = tokio::spawn(async move {
-        lock_state
-            .hold_backend_lock_for_test(lock_ready_sender, lock_release_receiver)
-            .await;
-    });
-    lock_ready_receiver.await?;
-
-    let commit_state = Arc::clone(&state);
-    let commit_cancellation = cancellation.clone();
-    let (commit_started_sender, commit_started_receiver) = tokio::sync::oneshot::channel();
-    let commit_task = tokio::spawn(async move {
-        let _ = commit_started_sender.send(());
-        commit_state
-            .commit_loaded_share(share, stale, Vec::new(), None, &commit_cancellation)
-            .await
-    });
-    commit_started_receiver.await?;
-    cancellation.cancel();
-    let _ = lock_release_sender.send(());
-    lock_task.await?;
-    let result = commit_task.await?;
+    let cancellation = state.begin_share_load().await;
+    let _newer_cancellation = state.begin_share_load().await;
+    let result = state
+        .commit_loaded_share(share, stale, Vec::new(), None, &cancellation)
+        .await;
 
     assert!(result.is_err());
     assert_eq!(
@@ -409,6 +388,69 @@ async fn canceled_share_load_cannot_commit_its_folder() -> Result<(), Box<dyn st
             .map(|node| node.name.as_str()),
         Some("existing")
     );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn newer_share_load_waits_until_the_previous_load_commit_finishes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("share-load-commit-serialization")?;
+    let state = Arc::new(AppState::for_test(&directory)?);
+    let share = Share {
+        id: "share-test".into(),
+        name: "Test share".into(),
+        provider: "MEGA".into(),
+        key: "https://mega.nz/folder/key#secret".into(),
+        created_utc: "2026-01-01T00:00:00Z".into(),
+    };
+    state.save_share(share.clone()).await?;
+    let previous_cancellation = state.begin_share_load().await;
+    let mut stale = CloudFolder::new("stale", min_datetime(), min_datetime(), 0);
+    stale.path = "/".into();
+
+    let (lock_ready_sender, lock_ready_receiver) = tokio::sync::oneshot::channel();
+    let (lock_release_sender, lock_release_receiver) = tokio::sync::oneshot::channel();
+    let lock_state = Arc::clone(&state);
+    let lock_task = tokio::spawn(async move {
+        lock_state
+            .hold_backend_lock_for_test(lock_ready_sender, lock_release_receiver)
+            .await;
+    });
+    lock_ready_receiver.await?;
+
+    let commit_state = Arc::clone(&state);
+    let commit_cancellation = previous_cancellation.clone();
+    let (commit_started_sender, commit_started_receiver) = tokio::sync::oneshot::channel();
+    let commit_task = tokio::spawn(async move {
+        let _ = commit_started_sender.send(());
+        commit_state
+            .commit_loaded_share(share, stale, Vec::new(), None, &commit_cancellation)
+            .await
+    });
+    commit_started_receiver.await?;
+
+    let newer_state = Arc::clone(&state);
+    let (newer_started_sender, newer_started_receiver) = tokio::sync::oneshot::channel();
+    let newer_task = tokio::spawn(async move {
+        let _ = newer_started_sender.send(());
+        newer_state.begin_share_load().await
+    });
+    newer_started_receiver.await?;
+    tokio::task::yield_now().await;
+
+    assert!(!newer_task.is_finished());
+    let _ = lock_release_sender.send(());
+    lock_task.await?;
+    let committed = commit_task.await??;
+    let newer_cancellation = newer_task.await?;
+
+    assert_eq!(
+        committed.cloud_tree.first().map(|node| node.name.as_str()),
+        Some("stale")
+    );
+    assert!(previous_cancellation.is_cancelled());
+    assert!(!newer_cancellation.is_cancelled());
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }

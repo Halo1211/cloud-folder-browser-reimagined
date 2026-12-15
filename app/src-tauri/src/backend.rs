@@ -248,6 +248,25 @@ impl AppState {
         self.backend.lock().await.remote_folder = Some(folder);
     }
 
+    pub(crate) async fn begin_share_load(&self) -> CancellationToken {
+        let mut active = self.share_load_cancellation.lock().await;
+        active.cancel();
+        let next = CancellationToken::new();
+        *active = next.clone();
+        next
+    }
+
+    async fn lock_active_share_load(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<tokio::sync::MutexGuard<'_, CancellationToken>, AppError> {
+        let active = self.share_load_cancellation.lock().await;
+        if cancellation.is_cancelled() {
+            return Err(AppError::Validation("Share loading was superseded.".into()));
+        }
+        Ok(active)
+    }
+
     #[cfg(test)]
     pub(crate) async fn hold_backend_lock_for_test(
         &self,
@@ -528,13 +547,7 @@ impl AppState {
         id: &str,
         credential_broker: Arc<dyn CredentialBroker>,
     ) -> Result<Snapshot, AppError> {
-        let cancellation = {
-            let mut active = self.share_load_cancellation.lock().await;
-            active.cancel();
-            let next = CancellationToken::new();
-            *active = next.clone();
-            next
-        };
+        let cancellation = self.begin_share_load().await;
         let share = {
             let state = self.backend.lock().await;
             state
@@ -575,6 +588,7 @@ impl AppState {
         cancellation: &CancellationToken,
     ) -> Result<Snapshot, AppError> {
         folder.calculate_folder_size();
+        let active_load = self.lock_active_share_load(cancellation).await?;
         let mut state = self.backend.lock().await;
         if cancellation.is_cancelled() {
             return Err(AppError::Validation("Share loading was superseded.".into()));
@@ -598,6 +612,7 @@ impl AppState {
         self.invalidate_comparison();
         write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         drop(state);
+        drop(active_load);
         self.snapshot().await
     }
 

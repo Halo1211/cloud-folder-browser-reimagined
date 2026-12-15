@@ -28,7 +28,7 @@ pub struct TauriCredentialBroker {
 
 #[cfg(test)]
 mod tests {
-    use super::{CredentialWaitError, remove_pending, wait_for_credentials};
+    use super::{CredentialWaitError, wait_for_credentials_and_cleanup};
     use cfb_providers::Credentials;
     use std::{collections::HashMap, sync::Mutex, time::Duration};
     use tokio::sync::oneshot;
@@ -40,11 +40,24 @@ mod tests {
         let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
         let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
 
+        let waiting = wait_for_credentials_and_cleanup(
+            receiver,
+            &cancellation,
+            Duration::from_secs(300),
+            &pending,
+            "request-1",
+        );
+        tokio::pin!(waiting);
+        tokio::select! {
+            result = &mut waiting => panic!("credential request completed before cancellation: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+
         cancellation.cancel();
-        let result = wait_for_credentials(receiver, &cancellation, Duration::from_secs(300)).await;
-        remove_pending(&pending, "request-1");
+        let (result, was_pending) = waiting.await;
 
         assert!(matches!(result, Err(CredentialWaitError::Cancelled)));
+        assert!(was_pending);
         assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
     }
 }
@@ -65,6 +78,18 @@ async fn wait_for_credentials(
             Ok(result.ok().and_then(Result::ok).flatten())
         }
     }
+}
+
+async fn wait_for_credentials_and_cleanup(
+    receiver: oneshot::Receiver<Option<Credentials>>,
+    cancellation: &CancellationToken,
+    timeout: Duration,
+    pending: &Mutex<HashMap<String, oneshot::Sender<Option<Credentials>>>>,
+    id: &str,
+) -> (Result<Option<Credentials>, CredentialWaitError>, bool) {
+    let result = wait_for_credentials(receiver, cancellation, timeout).await;
+    let was_pending = remove_pending(pending, id);
+    (result, was_pending)
 }
 
 fn remove_pending(
@@ -124,9 +149,14 @@ impl CredentialBroker for TauriCredentialBroker {
                 remove_pending(&self.pending, &id);
                 return None;
             }
-            let result =
-                wait_for_credentials(receiver, cancellation, Duration::from_secs(300)).await;
-            let was_pending = remove_pending(&self.pending, &id);
+            let (result, was_pending) = wait_for_credentials_and_cleanup(
+                receiver,
+                cancellation,
+                Duration::from_secs(300),
+                &self.pending,
+                &id,
+            )
+            .await;
             if matches!(result, Err(CredentialWaitError::Cancelled)) && was_pending {
                 let event = CredentialRequestCancelledEvent { id: &id };
                 let _ = self.app.emit("credential-request-cancelled", event);
