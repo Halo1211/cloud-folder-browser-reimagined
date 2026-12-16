@@ -100,10 +100,10 @@ fn apply_style(ctx: &egui::Context) {
             .insert(Heading, FontId::new(17.0, FontFamily::Proportional));
         style
             .text_styles
-            .insert(Body, FontId::new(13.5, FontFamily::Proportional));
+            .insert(Body, FontId::new(13.0, FontFamily::Proportional));
         style
             .text_styles
-            .insert(Button, FontId::new(13.5, FontFamily::Proportional));
+            .insert(Button, FontId::new(13.0, FontFamily::Proportional));
         style
             .text_styles
             .insert(Small, FontId::new(11.5, FontFamily::Proportional));

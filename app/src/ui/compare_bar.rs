@@ -9,11 +9,12 @@ use crate::{
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
+    let row_height = (ui.available_height() - 8.0).clamp(24.0, 42.0);
     let overlay_width = text_width(ui, "Progress overlay", 13.5) + 24.0;
     let changed_width = text_width(ui, "Only changed files", 13.5) + 24.0;
     let cells = row_cells(
         ui,
-        32.0,
+        row_height,
         &[overlay_width, changed_width, 220.0, 144.0, 174.0],
         8.0,
     );

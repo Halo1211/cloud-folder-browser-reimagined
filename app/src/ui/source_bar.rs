@@ -7,8 +7,15 @@ use crate::{
     ui::{place, place_widget, primary_button, row_cells, section_box, subtle_button},
 };
 
-const ROW_HEIGHT: f32 = 28.0;
 const GAP: f32 = 8.0;
+
+fn row_height(ui: &egui::Ui) -> f32 {
+    if crate::ui::main_window::compact(ui) {
+        28.0
+    } else {
+        36.0
+    }
+}
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
@@ -34,8 +41,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn section_title(ui: &mut egui::Ui, p: &crate::theme::Palette, title: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    let height = if crate::ui::main_window::compact(ui) {
+        22.0
+    } else {
+        24.0
+    };
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
     place_widget(
         ui,
         rect,
@@ -59,7 +73,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
         .map(|share| share.name.clone())
         .unwrap_or_default();
 
-    let cells = row_cells(ui, ROW_HEIGHT, &[72.0, 72.0, 92.0], GAP);
+    let cells = row_cells(ui, row_height(ui), &[72.0, 72.0, 92.0], GAP);
     let enabled = !app.main.share_loading;
     place(ui, cells[0], |ui| {
         ui.add_enabled_ui(enabled, |ui| {
@@ -121,7 +135,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.add_space(8.0);
 
-    let cells = row_cells(ui, ROW_HEIGHT, &[104.0], GAP);
+    let cells = row_cells(ui, row_height(ui), &[104.0], GAP);
     let mut key = app.main.share_key.clone();
     let _ = place_widget(
         ui,
@@ -166,8 +180,10 @@ fn connect_share(app: &mut App) {
 fn local_section(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
     section_title(ui, &p, "Local folder");
-    ui.add_space(8.0);
-    let cells = row_cells(ui, ROW_HEIGHT, &[112.0], GAP);
+    // `.local-section .section-body` centers its single field row.
+    let height = row_height(ui);
+    ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
+    let cells = row_cells(ui, height, &[112.0], GAP);
     let mut path = app.main.local_path.clone();
     let _ = place_widget(
         ui,

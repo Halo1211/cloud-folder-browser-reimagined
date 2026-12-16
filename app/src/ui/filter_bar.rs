@@ -10,6 +10,8 @@ use crate::{
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
+    let compact = crate::ui::main_window::compact(ui);
+    let row_height = if compact { 28.0 } else { 32.0 };
     let selected = app.main.selected_label();
     let from_label = text_width(ui, "From", 13.5);
     let to_label = text_width(ui, "To", 13.5);
@@ -17,8 +19,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let selected_width = text_width(ui, &selected, 12.0) + 2.0;
     let cells = row_cells(
         ui,
-        28.0,
-        &[from_label, 88.0, to_label, 88.0, flat_width, selected_width],
+        row_height,
+        &[
+            from_label,
+            142.0,
+            to_label,
+            142.0,
+            flat_width,
+            selected_width,
+        ],
         8.0,
     );
     let search = place_widget(
@@ -29,7 +38,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let _ = place_widget(
         ui,
         cells[1],
-        egui::Label::new(RichText::new("From").color(p.text)),
+        egui::Label::new(RichText::new("From").color(p.muted)),
     );
     let mut from = date_or_today(&app.main.from_date);
     if place_widget(ui, cells[2], egui_extras::DatePickerButton::new(&mut from)).changed() {
@@ -38,7 +47,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let _ = place_widget(
         ui,
         cells[3],
-        egui::Label::new(RichText::new("To").color(p.text)),
+        egui::Label::new(RichText::new("To").color(p.muted)),
     );
     let mut to = date_or_today(&app.main.to_date);
     if place_widget(ui, cells[4], egui_extras::DatePickerButton::new(&mut to)).changed() {

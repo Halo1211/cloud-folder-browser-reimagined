@@ -2558,7 +2558,7 @@ mod tests {
                 },
                 app,
             );
-        harness.run();
+        harness.run_steps(4);
         harness.get_by_label("Settings").click();
         // The modal is an anchored area: its size is only known after the
         // first frame, so settle the layout before clicking inside it.
@@ -2573,7 +2573,7 @@ mod tests {
             harness.get_by_label(label);
         }
         harness.get_by_label("Cancel").click_accesskit();
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().dialogs.is_empty());
         Ok(())
     }

@@ -289,8 +289,14 @@ impl FileTree {
             ("Size", SortKey::Size),
         ];
         let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, p.surface);
+        let header_height = if crate::ui::main_window::compact(ui) {
+            26.0
+        } else {
+            32.0
+        };
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, header_height), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, p.surface_raised);
         ui.painter().line_segment(
             [rect.left_bottom(), rect.right_bottom()],
             egui::Stroke::new(1.0_f32, p.border),
@@ -315,7 +321,7 @@ impl FileTree {
             let response = place_widget(
                 ui,
                 cell,
-                egui::Button::new(RichText::new(format!("{label}{marker}")).size(12.5))
+                egui::Button::new(RichText::new(format!("{label}{marker}")).size(12.0))
                     .frame(false),
             );
             if response.clicked() {
@@ -337,7 +343,11 @@ impl FileTree {
         self.pending_menu = None;
         self.header(ui, p);
 
-        let row_height = 24.0;
+        let row_height = if crate::ui::main_window::compact(ui) {
+            26.0
+        } else {
+            30.0
+        };
         let rows = &self.rows;
         let selected = self.selected.clone();
         let checkboxes = self.checkboxes;
@@ -424,6 +434,10 @@ fn draw_row(
     if selected == Some(row.id.as_str()) {
         ui.painter().rect_filled(rect, 0.0, p.selection);
     }
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0_f32, p.border.gamma_multiply(0.45)),
+    );
     let columns = tree_columns(rect);
 
     let mut x = columns.name.left() + 6.0 + row_indent(row.depth, columns.name.width());
@@ -474,7 +488,7 @@ fn draw_row(
         let _ = place_widget(
             ui,
             label_rect,
-            egui::Label::new(RichText::new(&row.name).color(p.text))
+            egui::Label::new(RichText::new(&row.name).size(12.0).color(p.text))
                 .truncate()
                 .halign(egui::Align::LEFT),
         );
@@ -532,7 +546,7 @@ fn draw_row(
         egui::pos2(columns.size.right() - 6.0, columns.size.center().y),
         Align2::RIGHT_CENTER,
         format_size(row.size),
-        egui::FontId::proportional(12.5),
+        egui::FontId::proportional(12.0),
         p.muted,
     );
 }
@@ -542,7 +556,7 @@ fn date_cell(ui: &mut egui::Ui, rect: egui::Rect, iso: &str, p: &Palette) {
         egui::pos2(rect.left() + 2.0, rect.center().y),
         Align2::LEFT_CENTER,
         format_short_date(iso),
-        egui::FontId::proportional(12.5),
+        egui::FontId::proportional(12.0),
         p.muted,
     );
 }
@@ -635,8 +649,10 @@ struct TreeColumns {
 /// One column layout shared by the header and every row, so the boundaries
 /// can never drift apart.
 fn tree_columns(rect: egui::Rect) -> TreeColumns {
-    let size_width = 76.0;
-    let date_width = 88.0;
+    // styles.css: dates clamp(88..150) / size clamp(84..118) with the Name
+    // column absorbing the rest.
+    let date_width = (rect.width() * 0.175).clamp(88.0, 150.0);
+    let size_width = (rect.width() * 0.135).clamp(84.0, 118.0);
     let name_width = (rect.width() - size_width - date_width * 2.0).max(40.0);
     let name = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, rect.height()));
     let created = egui::Rect::from_min_size(

@@ -288,7 +288,7 @@ mod tests {
     fn main_window_renders_the_winforms_chrome() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
-        harness.run();
+        harness.run_steps(4);
         for label in [
             "Cloud Folder Browser",
             "Open list",
@@ -318,10 +318,10 @@ mod tests {
     fn flat_list_toggles_the_view_model() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
-        harness.run();
+        harness.run_steps(4);
         assert!(!harness.state().main.flat);
         harness.get_by_label("Flat list").click();
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().main.flat);
         Ok(())
     }
@@ -337,9 +337,9 @@ mod tests {
         let (_sink, rx) = EventSink::new(ctx.clone());
         let app = App::from_parts(Err("test service".into()), Some(snapshot), rx);
         let mut harness = harness(app);
-        harness.run();
+        harness.run_steps(4);
         harness.get_by_label("Compare folders").click();
-        harness.run();
+        harness.run_steps(4);
         assert_eq!(harness.state().main.status, "No files selected");
         assert_eq!(harness.state().main.status_percent, Some(100.0));
         Ok(())
@@ -349,9 +349,9 @@ mod tests {
     fn compare_reports_the_backend_error() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
-        harness.run();
+        harness.run_steps(4);
         harness.get_by_label("Compare folders").click();
-        harness.run();
+        harness.run_steps(4);
         assert_eq!(harness.state().main.status, "test service");
         Ok(())
     }
@@ -411,6 +411,41 @@ mod tests {
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window() -> Result<(), Box<dyn std::error::Error>> {
+        snapshot_at(egui::vec2(1000.0, 625.0), "main_window")
+    }
+
+    #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_main_window_large() -> Result<(), Box<dyn std::error::Error>> {
+        // Same client size as the WinForms reference screenshot.
+        snapshot_at(egui::vec2(1462.0, 916.0), "main_window_large")
+    }
+
+    fn snapshot_at(size: egui::Vec2, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let app = test_app(&ctx)?;
+        let mut applied = false;
+        let mut harness = Harness::builder().with_size(size).build_ui_state(
+            |ui, app: &mut App| {
+                if !applied {
+                    crate::theme::fonts::install_fonts(ui.ctx());
+                    crate::theme::apply(ui.ctx(), crate::model::ThemeMode::Light);
+                    applied = true;
+                }
+                app.drain_events();
+                super::show(app, ui);
+                crate::ui::dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
+        harness.run_steps(4);
+        harness.snapshot(name);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_settings_dialog() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let app = test_app(&ctx)?;
         let mut applied = false;
@@ -429,8 +464,10 @@ mod tests {
                 },
                 app,
             );
-        harness.run_steps(4);
-        harness.snapshot("main_window");
+        harness.run_steps(3);
+        harness.get_by_label("Settings").click();
+        harness.run_steps(5);
+        harness.snapshot("settings_dialog");
         Ok(())
     }
 
@@ -462,13 +499,13 @@ mod tests {
     fn add_link_dialog_opens_and_cancels() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
-        harness.run();
+        harness.run_steps(4);
         let add = harness.get_by_label("Add");
         add.click();
-        harness.run();
+        harness.run_steps(4);
         assert!(!harness.state().dialogs.is_empty());
         harness.get_by_label("Cancel").click();
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().dialogs.is_empty());
         Ok(())
     }
@@ -478,15 +515,15 @@ mod tests {
     {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
-        harness.run();
+        harness.run_steps(4);
         harness.get_by_label("Accounts").click();
-        harness.run();
+        harness.run_steps(4);
         assert!(matches!(
             harness.state().dialogs.first(),
             Some(crate::ui::dialogs::Dialog::Accounts(_))
         ));
         harness.get_by_label("Add account").click();
-        harness.run();
+        harness.run_steps(4);
         let editor_open = match harness.state().dialogs.first() {
             Some(crate::ui::dialogs::Dialog::Accounts(state)) => state.editor.is_some(),
             _ => false,
@@ -503,20 +540,20 @@ mod tests {
         let ctx = egui::Context::default();
         let (app, sink) = test_app_with_sink(&ctx)?;
         let mut harness = harness(app);
-        harness.run();
+        harness.run_steps(4);
         sink.send(AppEvent::CredentialRequest(CredentialRequest {
             id: "request-1".into(),
             provider: "Allsync".into(),
             share: "share".into(),
             kind: CredentialKindView::Password,
         }));
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().credential.is_some());
         harness.get_by_label("OK").click();
-        harness.run();
+        harness.run_steps(4);
         harness.get_by_label("Enter the share password.");
         harness.get_by_label("Cancel").click();
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().credential.is_none());
         Ok(())
     }
@@ -527,19 +564,19 @@ mod tests {
         let ctx = egui::Context::default();
         let (app, sink) = test_app_with_sink(&ctx)?;
         let mut harness = harness(app);
-        harness.run();
+        harness.run_steps(4);
         sink.send(AppEvent::CredentialRequest(CredentialRequest {
             id: "request-old".into(),
             provider: "AllSync / Qloud".into(),
             share: "old-share".into(),
             kind: CredentialKindView::Password,
         }));
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().credential.is_some());
         sink.send(AppEvent::CredentialRequestCancelled {
             id: "request-old".into(),
         });
-        harness.run();
+        harness.run_steps(4);
         assert!(harness.state().credential.is_none());
         Ok(())
     }

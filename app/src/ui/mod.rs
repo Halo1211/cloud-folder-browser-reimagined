@@ -29,8 +29,8 @@ pub fn subtle_button(text: &str, p: &Palette) -> Button<'static> {
 /// Borderless header button (WinForms `btn-ghost`).
 pub fn ghost_button(text: &str, p: &Palette) -> Button<'static> {
     Button::new(RichText::new(text).color(p.text))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, Color32::TRANSPARENT))
 }
 
 /// Fixed-size surface box with the WinForms `FixedSingle` frame border.
