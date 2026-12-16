@@ -244,7 +244,8 @@ pub fn show(
     let width = (ctx.content_rect().width() - 80.0).min(1080.0);
     let modal = egui::Modal::new(egui::Id::new("sync-preview")).show(ctx, |ui| {
         ui.set_width(width);
-        if crate::ui::dialogs::dialog_header(ui, "Review synchronization actions", &p) {
+        if crate::ui::dialogs::dialog_header(ui, "Review synchronization actions", &p, !state.busy)
+        {
             keep = false;
         }
         ui.add_space(4.0);

@@ -570,7 +570,7 @@ pub fn show(
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("download-manager")).show(ctx, |ui| {
         ui.set_width(width);
-        if crate::ui::dialogs::dialog_header(ui, "Persistent download history", &p) {
+        if crate::ui::dialogs::dialog_header(ui, "Persistent download history", &p, !state.busy()) {
             keep = false;
         }
         ui.label(

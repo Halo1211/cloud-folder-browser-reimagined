@@ -31,10 +31,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             theme_select(app, ui, &p, theme_width, theme_height);
+            let account_count = app
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.accounts.len())
+                .unwrap_or(0);
+            // MainForm.UpdateAccountButtonState: "Accounts (n)".
+            let accounts_label = if account_count > 0 {
+                format!("Accounts ({account_count})")
+            } else {
+                "Accounts".to_owned()
+            };
             if ui
                 .add_sized(
                     [accounts_btn, button_height],
-                    primary_button("Accounts", &p),
+                    primary_button(&accounts_label, &p),
                 )
                 .clicked()
             {

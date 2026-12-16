@@ -64,7 +64,7 @@ pub fn show(ctx: &egui::Context, app: &mut App, state: &mut FogLinkState) -> boo
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("fog-link")).show(ctx, |ui| {
         ui.set_width(460.0);
-        if crate::ui::dialogs::dialog_header(ui, "FogLink", &p) {
+        if crate::ui::dialogs::dialog_header(ui, "FogLink", &p, !state.busy) {
             keep = false;
         }
         ui.separator();

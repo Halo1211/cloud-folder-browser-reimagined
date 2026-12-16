@@ -139,6 +139,10 @@ pub struct AccountEditorState {
     pub secret: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// Id of the in-flight background save; 0 when idle.
+    pub(crate) save_request: u64,
+    /// Account id being saved, to report its provider when the result lands.
+    pub(crate) pending_id: String,
     /// The click that opened the editor is still in egui's input queue on the
     /// first frame; it must not be read as a backdrop click.
     just_opened: bool,
@@ -161,6 +165,8 @@ impl AccountEditorState {
             secret: String::new(),
             busy: false,
             error: None,
+            save_request: 0,
+            pending_id: String::new(),
             just_opened: true,
         }
     }
@@ -268,7 +274,7 @@ pub fn show(
     let mut confirm = state.confirm_remove.take();
     let modal = egui::Modal::new(egui::Id::new("accounts")).show(ctx, |ui| {
         ui.set_width(760.0);
-        if crate::ui::dialogs::dialog_header(ui, "Cloud accounts", &p) {
+        if crate::ui::dialogs::dialog_header(ui, "Cloud accounts", &p, !state.busy) {
             keep = false;
         }
         ui.label(
@@ -396,9 +402,13 @@ fn account_grid(
                 let location = if account.provider == AccountProvider::WebDav
                     && !account.server_url.is_empty()
                 {
-                    account.server_url.clone()
+                    // CloudAccountEditorForm.GetServerDisplay shows the host.
+                    url::Url::parse(&account.server_url)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_else(|| account.server_url.clone())
                 } else if account.user_name.is_empty() {
-                    "—".into()
+                    "-".into()
                 } else {
                     account.user_name.clone()
                 };
@@ -485,19 +495,27 @@ fn editor_modal(
     };
     let modal = egui::Modal::new(egui::Id::new("account-editor")).show(ctx, |ui| {
         ui.set_width(520.0);
-        if crate::ui::dialogs::dialog_header(ui, title, &p) {
+        if crate::ui::dialogs::dialog_header(ui, title, &p, !editor.busy) {
             keep = false;
         }
         ui.separator();
         ui.label(RichText::new("Provider").color(p.text));
-        egui::ComboBox::from_id_salt("account-provider")
-            .width(ui.available_width())
-            .selected_text(provider_name(editor.provider))
-            .show_ui(ui, |ui| {
-                for provider in PROVIDERS {
-                    ui.selectable_value(&mut editor.provider, provider, provider_name(provider));
-                }
-            });
+        // CloudAccountEditorForm.LoadValues disables the provider when
+        // editing an existing account.
+        ui.add_enabled_ui(editor.existing.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("account-provider")
+                .width(ui.available_width())
+                .selected_text(provider_name(editor.provider))
+                .show_ui(ui, |ui| {
+                    for provider in PROVIDERS {
+                        ui.selectable_value(
+                            &mut editor.provider,
+                            provider,
+                            provider_name(provider),
+                        );
+                    }
+                });
+        });
         ui.add_space(4.0);
         ui.label(RichText::new("Account name").color(p.text));
         let _ = ui.add_sized(
@@ -576,7 +594,11 @@ fn editor_modal(
     keep
 }
 
-fn save_account(app: &mut App, state: &mut AccountsState, editor: &mut AccountEditorState) -> bool {
+fn save_account(
+    app: &mut App,
+    _state: &mut AccountsState,
+    editor: &mut AccountEditorState,
+) -> bool {
     if editor.busy {
         return false;
     }
@@ -618,21 +640,19 @@ fn save_account(app: &mut App, state: &mut AccountsState, editor: &mut AccountEd
             .is_none_or(|account| account.is_active),
     };
     editor.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .save_account(account.clone(), Some(editor.secret.clone()))
-            .map_err(|error| error.to_string()),
+    editor.pending_id.clone_from(&account.id);
+    let request = match &app.service {
+        Ok(service) => Ok(service.spawn_save_account(account, Some(editor.secret.clone()))),
         Err(error) => Err(error.clone()),
     };
-    editor.busy = false;
-    match result {
-        Ok(accounts) => {
-            set_accounts(app, state, accounts);
-            state.selected_id = Some(account.id);
-            app.toast(format!("Connected to {}.", account.provider_name), false);
-            true
+    match request {
+        Ok(request_id) => {
+            editor.save_request = request_id;
+            // The editor stays open until AppEvent::AccountSaved arrives.
+            false
         }
         Err(error) => {
+            editor.busy = false;
             editor.error = Some(error.clone());
             app.toast(error, true);
             false
@@ -650,6 +670,11 @@ fn confirm_remove_modal(
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("remove-account")).show(ctx, |ui| {
         ui.set_width(380.0);
+        crate::ui::dialogs::right_aligned_row(ui, |ui| {
+            if crate::ui::dialogs::close_button(ui, &p) {
+                keep = false;
+            }
+        });
         ui.label(
             RichText::new(format!(
                 "Remove {}? The encrypted credential will also be deleted.",

@@ -325,6 +325,11 @@ pub fn show(
         let mb = (preview.total_bytes as f64 / 10_000.0).round() / 100.0;
         let modal = egui::Modal::new(egui::Id::new("import-confirm")).show(ctx, |ui| {
             ui.set_width(420.0);
+            crate::ui::dialogs::right_aligned_row(ui, |ui| {
+                if crate::ui::dialogs::close_button(ui, &p) {
+                    confirm = None;
+                }
+            });
             ui.label(format!(
                 "{} new files found. Size: {mb} MB. Download?",
                 preview.file_count

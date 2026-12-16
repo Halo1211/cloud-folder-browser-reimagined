@@ -53,7 +53,8 @@ pub fn section_box(
     place(ui, inner, add);
 }
 
-/// Opens a URL or folder with the platform shell.
+/// Splits `rect` into one flexible cell followed by fixed cells that never
+/// overflow it. Covered by unit tests at the end of this module.
 pub fn open_external(target: &str) {
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("explorer").arg(target).spawn();
@@ -68,30 +69,36 @@ pub fn open_external(target: &str) {
 pub fn row_cells(ui: &mut egui::Ui, height: f32, fixed: &[f32], gap: f32) -> Vec<egui::Rect> {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    split_cells(rect, fixed, gap)
+}
+
+/// Splits `rect` into one flexible cell followed by fixed cells that never
+/// overflow it, even on very narrow windows (150% zoom, minimum size).
+pub fn split_cells(rect: egui::Rect, fixed: &[f32], gap: f32) -> Vec<egui::Rect> {
     let mut widths = fixed.to_vec();
-    let requested: f32 = widths.iter().sum::<f32>() + gap * fixed.len() as f32;
-    // Never overflow the row: on very narrow windows (150% zoom, minimum
-    // size) scale the fixed cells down instead of pushing them off-screen.
-    if requested > rect.width() && requested > 0.0 {
-        let scale = rect.width() / requested;
+    let gap_total = gap * fixed.len() as f32;
+    let available_for_cells = (rect.width() - gap_total).max(0.0);
+    let widths_sum: f32 = widths.iter().sum();
+    if widths_sum > available_for_cells && widths_sum > 0.0 {
+        let scale = available_for_cells / widths_sum;
         for width in &mut widths {
             *width *= scale;
         }
     }
-    let fixed_total: f32 = widths.iter().sum::<f32>() + gap * fixed.len() as f32;
+    let fixed_total: f32 = widths.iter().sum::<f32>() + gap_total;
     let flex = (rect.width() - fixed_total).max(0.0);
     let mut cells = Vec::with_capacity(fixed.len() + 1);
     let mut x = rect.left();
     cells.push(egui::Rect::from_min_size(
         egui::pos2(x, rect.top()),
-        egui::vec2(flex, height),
+        egui::vec2(flex, rect.height()),
     ));
     x += flex;
     for &width in &widths {
         x += gap;
         cells.push(egui::Rect::from_min_size(
             egui::pos2(x, rect.top()),
-            egui::vec2(width, height),
+            egui::vec2(width, rect.height()),
         ));
         x += width;
     }
@@ -134,4 +141,31 @@ pub fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
         )
         .size()
         .x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_cells;
+
+    #[test]
+    fn cells_never_overflow_a_narrow_row() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 28.0));
+        let cells = split_cells(rect, &[72.0, 72.0, 92.0], 8.0);
+        assert_eq!(cells.len(), 4);
+        let last = cells.last().map(|cell| cell.right()).unwrap_or(0.0);
+        assert!(
+            last <= rect.right() + 0.01,
+            "last cell ends at {last}, row ends at {}",
+            rect.right()
+        );
+    }
+
+    #[test]
+    fn cells_keep_their_width_when_there_is_room() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 28.0));
+        let cells = split_cells(rect, &[72.0, 72.0, 92.0], 8.0);
+        assert!((cells[1].width() - 72.0).abs() < 0.01);
+        assert!((cells[3].width() - 92.0).abs() < 0.01);
+        assert!(cells[0].width() > 300.0);
+    }
 }

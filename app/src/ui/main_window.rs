@@ -310,7 +310,12 @@ mod tests {
             "Open results",
             "Compare folders",
         ] {
-            harness.get_by_label(label);
+            // The accounts button appends its count: "Accounts (n)".
+            if label == "Accounts" {
+                harness.get_by_label_contains(label);
+            } else {
+                harness.get_by_label(label);
+            }
         }
         Ok(())
     }
@@ -399,7 +404,11 @@ mod tests {
                 "Download history",
                 "Open results",
             ] {
-                let rect = harness.get_by_label(label).rect();
+                let rect = if label == "Accounts" {
+                    harness.get_by_label_contains(label).rect()
+                } else {
+                    harness.get_by_label(label).rect()
+                };
                 assert!(
                     window.contains_rect(rect),
                     "{label} at {rect:?} is outside {window:?}"
@@ -480,6 +489,7 @@ mod tests {
             ("light-min", 1.0, false, egui::vec2(900.0, 560.0)),
             ("dark", 1.0, true, egui::vec2(1000.0, 625.0)),
             ("zoom150", 1.5, false, egui::vec2(1350.0, 840.0)),
+            ("zoom150-default", 1.5, false, egui::vec2(1500.0, 937.5)),
         ];
         for (variant, zoom, dark, size) in variants {
             for case in [
@@ -660,7 +670,16 @@ mod tests {
             }
             if !window.expand(0.5).contains_rect(rect) {
                 if !strict_window {
-                    continue;
+                    let horizontally_inside =
+                        rect.left() >= window.left() - 0.5 && rect.right() <= window.right() + 0.5;
+                    // Content scrolled below the fold is expected at small
+                    // sizes; horizontal or top overflow never is.
+                    let below_the_fold = rect.top() >= window.center().y
+                        && rect.bottom() > window.bottom()
+                        && horizontally_inside;
+                    if below_the_fold {
+                        continue;
+                    }
                 }
                 problems.push(format!("outside window: [{label}] {rect:?}"));
                 continue;
@@ -832,7 +851,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
         harness.run_steps(4);
-        harness.get_by_label("Accounts").click();
+        harness.get_by_label_contains("Accounts").click();
         harness.run_steps(4);
         assert!(matches!(
             harness.state().dialogs.first(),

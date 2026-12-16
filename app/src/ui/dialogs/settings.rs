@@ -449,7 +449,7 @@ fn settings_main(
     keep: &mut bool,
 ) {
     ui.add_space(4.0);
-    if crate::ui::dialogs::dialog_header(ui, "Download and network settings", p) {
+    if crate::ui::dialogs::dialog_header(ui, "Download and network settings", p, !state.busy) {
         *keep = false;
     }
     ui.add_space(4.0);

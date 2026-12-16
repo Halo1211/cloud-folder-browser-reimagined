@@ -83,8 +83,14 @@ pub enum FooterAction {
 }
 
 /// Title row shared by every dialog: title on the left, close (X) on the
-/// right. Returns true when the user asked to close.
-pub fn dialog_header(ui: &mut egui::Ui, title: &str, p: &crate::theme::Palette) -> bool {
+/// right. The X is disabled while `close_enabled` is false (busy dialogs).
+/// Returns true when the user asked to close.
+pub fn dialog_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    p: &crate::theme::Palette,
+    close_enabled: bool,
+) -> bool {
     let mut close = false;
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
@@ -94,13 +100,20 @@ pub fn dialog_header(ui: &mut egui::Ui, title: &str, p: &crate::theme::Palette) 
     );
     crate::ui::place(ui, title_rect, |ui| {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(title).size(15.0).strong().color(p.text));
+            ui.add(
+                egui::Label::new(egui::RichText::new(title).size(15.0).strong().color(p.text))
+                    .truncate(),
+            );
         });
     });
     let close_rect =
         egui::Rect::from_min_max(egui::pos2(rect.right() - 28.0, rect.top()), rect.max);
     crate::ui::place(ui, close_rect, |ui| {
-        if close_button(ui, p) {
+        if ui
+            .add_enabled(close_enabled, crate::ui::subtle_button("✕", p))
+            .on_hover_text("Close")
+            .clicked()
+        {
             close = true;
         }
     });
@@ -109,14 +122,15 @@ pub fn dialog_header(ui: &mut egui::Ui, title: &str, p: &crate::theme::Palette) 
 
 /// Bare close (X) button for dialogs without a title row.
 pub fn close_button(ui: &mut egui::Ui, p: &crate::theme::Palette) -> bool {
-    ui.add(crate::ui::subtle_button("✕", p)).clicked()
+    ui.add(crate::ui::subtle_button("✕", p))
+        .on_hover_text("Close")
+        .clicked()
 }
 
-/// A fixed-height right-aligned row; unlike `with_layout` it cannot grow to
-/// the remaining dialog height.
+/// A fixed-height right-aligned row for the close button.
 pub fn right_aligned_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 22.0),
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
         egui::Layout::right_to_left(egui::Align::Center),
         add,
     );

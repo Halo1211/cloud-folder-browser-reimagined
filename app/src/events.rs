@@ -68,6 +68,11 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<Box<Snapshot>, String>,
     },
+    /// Result of saving (and validating) a cloud account.
+    AccountSaved {
+        request_id: u64,
+        result: Result<Vec<crate::model::Account>, String>,
+    },
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

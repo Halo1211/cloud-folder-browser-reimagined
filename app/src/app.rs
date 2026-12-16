@@ -316,6 +316,59 @@ impl App {
                         }
                     }
                 }
+                AppEvent::AccountSaved { request_id, result } => {
+                    let mut toast: Option<(String, bool)> = None;
+                    let mut saved: Option<Vec<crate::model::Account>> = None;
+                    if let Some(crate::ui::dialogs::Dialog::Accounts(state)) = self
+                        .dialogs
+                        .iter_mut()
+                        .find(|dialog| matches!(dialog, crate::ui::dialogs::Dialog::Accounts(_)))
+                        && state
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.save_request == request_id)
+                    {
+                        let pending_id = state
+                            .editor
+                            .as_ref()
+                            .map(|editor| editor.pending_id.clone())
+                            .unwrap_or_default();
+                        match result {
+                            Ok(accounts) => {
+                                let provider = accounts
+                                    .iter()
+                                    .find(|account| account.id == pending_id)
+                                    .map(|account| account.provider_name.clone())
+                                    .unwrap_or_default();
+                                state.editor = None;
+                                state.accounts.clone_from(&accounts);
+                                state.selected_id = Some(pending_id);
+                                saved = Some(accounts);
+                                toast = Some((
+                                    if provider.is_empty() {
+                                        "Account saved.".to_owned()
+                                    } else {
+                                        format!("Connected to {provider}.")
+                                    },
+                                    false,
+                                ));
+                            }
+                            Err(error) => {
+                                if let Some(editor) = &mut state.editor {
+                                    editor.busy = false;
+                                    editor.error = Some(error.clone());
+                                }
+                                toast = Some((error, true));
+                            }
+                        }
+                    }
+                    if let (Some(accounts), Some(snapshot)) = (saved, &mut self.snapshot) {
+                        snapshot.accounts = accounts;
+                    }
+                    if let Some((message, error)) = toast {
+                        self.toast(message, error);
+                    }
+                }
                 AppEvent::LocalFolderChanged { request_id, result } => {
                     if request_id != self.local_folder_request {
                         continue;

@@ -195,6 +195,26 @@ impl AppService {
         request_id
     }
 
+    /// Saves and validates an account in the background (this can hit the
+    /// provider's API), reporting through [`AppEvent::AccountSaved`].
+    pub fn spawn_save_account(
+        &self,
+        account: crate::model::Account,
+        secret: Option<String>,
+    ) -> u64 {
+        let request_id = next_request_id();
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .save_account(account, secret)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::AccountSaved { request_id, result });
+        });
+        request_id
+    }
+
     // ---- Snapshot and theme ----
 
     pub fn get_snapshot(&self) -> Result<Snapshot, AppError> {

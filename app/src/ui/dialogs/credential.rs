@@ -70,7 +70,11 @@ pub fn show(ctx: &egui::Context, app: &mut App) -> bool {
                 ui,
                 &format!("Sign in to {}", state.request.provider),
                 &p,
+                true,
             ) {
+                // Closing with X must cancel the pending broker request,
+                // exactly like the Cancel button.
+                answer = Some(None);
                 keep = false;
             }
             ui.label(RichText::new(format!("Share: {}", state.request.share)).color(p.muted));
