@@ -43,6 +43,9 @@ Thumbs.db
 # Rust
 target/
 
+# Generated egui snapshot renders (manual visual checks)
+app/tests/snapshots/
+
 # Secrets
 *.key
 .opencode-backup-key

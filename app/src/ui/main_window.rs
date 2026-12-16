@@ -409,6 +409,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_main_window() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let app = test_app(&ctx)?;
+        let mut applied = false;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1000.0, 625.0))
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    if !applied {
+                        crate::theme::fonts::install_fonts(ui.ctx());
+                        crate::theme::apply(ui.ctx(), crate::model::ThemeMode::Light);
+                        applied = true;
+                    }
+                    app.drain_events();
+                    super::show(app, ui);
+                    crate::ui::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(4);
+        harness.snapshot("main_window");
+        Ok(())
+    }
+
+    #[test]
     fn share_failure_guidance_names_the_shares_without_echoing_the_link() {
         let link = "https://example.invalid/share?token=private-query#private-fragment";
         let guidance = describe_share_load_failure(
