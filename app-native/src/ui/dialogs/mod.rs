@@ -9,6 +9,8 @@ use eframe::egui;
 
 use crate::app::App;
 
+pub mod accounts;
+pub mod credential;
 pub mod download_history;
 pub mod settings;
 pub mod share_editor;
@@ -22,6 +24,7 @@ pub enum Dialog {
     SyncResults(sync_results::SyncResultsState),
     DownloadHistory(download_history::DownloadHistoryState),
     Settings(settings::SettingsState),
+    Accounts(accounts::AccountsState),
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -36,6 +39,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Dialog::SyncResults(state) => sync_results::show(ctx, app, state, &mut opened),
             Dialog::DownloadHistory(state) => download_history::show(ctx, app, state, &mut opened),
             Dialog::Settings(state) => settings::show(ctx, app, state, &mut opened),
+            Dialog::Accounts(state) => accounts::show(ctx, app, state, &mut opened),
         };
         if keep {
             next.push(dialog);
@@ -43,6 +47,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         next.extend(opened);
     }
     app.dialogs = next;
+    let _ = credential::show(ctx, app);
 }
 
 /// Standard right-aligned footer.

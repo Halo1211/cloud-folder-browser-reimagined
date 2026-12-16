@@ -7,7 +7,7 @@ use crate::{
     model::{Snapshot, ThemeMode},
     service::AppService,
     theme::{self, DARK, LIGHT, Palette},
-    ui::{self, dialogs::Dialog, main_window::MainWindowState},
+    ui::{self, main_window::MainWindowState},
     widgets::toast::Toast,
 };
 
@@ -20,6 +20,7 @@ pub struct App {
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) main: MainWindowState,
     pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
+    pub(crate) credential: Option<ui::dialogs::credential::CredentialState>,
     pub(crate) toasts: Vec<Toast>,
 }
 
@@ -56,6 +57,7 @@ impl App {
             snapshot,
             main,
             dialogs: Vec::new(),
+            credential: None,
             toasts: Vec::new(),
         }
     }
@@ -105,8 +107,31 @@ impl App {
         self.main.apply_tree_options();
     }
 
-    fn drain_events(&mut self) {
+    pub(crate) fn drain_events(&mut self) {
         while let Ok(event) = self.events_rx.try_recv() {
+            match &event {
+                AppEvent::CredentialRequest(request) => {
+                    self.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
+                        request.clone(),
+                    ));
+                }
+                AppEvent::CredentialRequestCancelled { id } => {
+                    if self
+                        .credential
+                        .as_ref()
+                        .is_some_and(|state| &state.request.id == id)
+                    {
+                        self.credential = None;
+                    }
+                }
+                AppEvent::DownloadProgress(progress) => {
+                    for dialog in &mut self.dialogs {
+                        if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
+                            results.apply_progress(progress);
+                        }
+                    }
+                }
+            }
             self.last_event = Some(event);
         }
     }

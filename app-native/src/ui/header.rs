@@ -25,7 +25,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             theme_select(app, ui, &p);
-            let _ = ui.add_sized([142.0, 38.0], primary_button("Accounts", &p));
+            if ui
+                .add_sized([142.0, 38.0], primary_button("Accounts", &p))
+                .clicked()
+            {
+                let dialog = crate::ui::dialogs::Dialog::Accounts(
+                    crate::ui::dialogs::accounts::AccountsState::new(app),
+                );
+                app.dialogs.push(dialog);
+            }
             if ui
                 .add_sized([96.0, 38.0], ghost_button("Settings", &p))
                 .clicked()

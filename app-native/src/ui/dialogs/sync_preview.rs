@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Layout, RichText, TextEdit};
 use crate::{
     app::App,
     model::{ComparisonRow, SyncDifference, SyncPlanAction},
-    ui::dialogs::{Dialog, FooterAction},
+    ui::dialogs::Dialog,
 };
 
 const ACTIONS: [SyncPlanAction; 4] = [
@@ -109,8 +109,8 @@ fn decode_escape_run(escapes: &[[char; 2]]) -> String {
             (1_u32 << (7 - length)) - 1
         };
         let mut code_point = u32::from(first) & mask;
-        for index in 1..length {
-            code_point = (code_point << 6) | u32::from(scalar[index] & 0x3f);
+        for byte in scalar.iter().skip(1) {
+            code_point = (code_point << 6) | u32::from(byte & 0x3f);
         }
         if let Some(character) = char::from_u32(code_point) {
             output.push(character);
@@ -241,7 +241,7 @@ pub fn show(
 ) -> bool {
     let p = app.palette();
     let mut keep = true;
-    let width = (ctx.screen_rect().width() - 80.0).min(1080.0);
+    let width = (ctx.content_rect().width() - 80.0).min(1080.0);
     let modal = egui::Modal::new(egui::Id::new("sync-preview")).show(ctx, |ui| {
         ui.set_width(width);
         ui.label(
@@ -270,7 +270,7 @@ pub fn show(
         ui.add_space(6.0);
 
         egui::ScrollArea::vertical()
-            .max_height((ctx.screen_rect().height() - 280.0).max(160.0))
+            .max_height((ctx.content_rect().height() - 280.0).max(160.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 table(ui, &p, state);

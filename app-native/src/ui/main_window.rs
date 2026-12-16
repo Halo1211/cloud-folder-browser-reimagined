@@ -170,17 +170,26 @@ mod tests {
     use eframe::egui;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    use crate::{app::App, events::EventSink, model::Snapshot};
+    use crate::{
+        app::App,
+        events::{AppEvent, CredentialKindView, CredentialRequest, EventSink},
+        model::Snapshot,
+    };
 
-    fn test_app(ctx: &egui::Context) -> Result<App, Box<dyn std::error::Error>> {
-        let (_sink, rx) = EventSink::new(ctx.clone());
+    fn test_app_with_sink(
+        ctx: &egui::Context,
+    ) -> Result<(App, EventSink), Box<dyn std::error::Error>> {
+        let (sink, rx) = EventSink::new(ctx.clone());
         let snapshot: Snapshot =
             serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
-        Ok(App::from_parts(
-            Err("test service".into()),
-            Some(snapshot),
-            rx,
+        Ok((
+            App::from_parts(Err("test service".into()), Some(snapshot), rx),
+            sink,
         ))
+    }
+
+    fn test_app(ctx: &egui::Context) -> Result<App, Box<dyn std::error::Error>> {
+        Ok(test_app_with_sink(ctx)?.0)
     }
 
     fn harness(app: App) -> Harness<'static, App> {
@@ -188,6 +197,7 @@ mod tests {
             .with_size(egui::vec2(1180.0, 780.0))
             .build_ui_state(
                 |ui, app: &mut App| {
+                    app.drain_events();
                     super::show(app, ui);
                     crate::ui::dialogs::show(app, ui.ctx());
                 },
@@ -265,6 +275,77 @@ mod tests {
         harness.get_by_label("Cancel").click();
         harness.run();
         assert!(harness.state().dialogs.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn accounts_dialog_opens_and_add_account_shows_editor() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        harness.get_by_label("Accounts").click();
+        harness.run();
+        assert!(matches!(
+            harness.state().dialogs.first(),
+            Some(crate::ui::dialogs::Dialog::Accounts(_))
+        ));
+        harness.get_by_label("Add account").click();
+        harness.run();
+        let editor_open = match harness.state().dialogs.first() {
+            Some(crate::ui::dialogs::Dialog::Accounts(state)) => state.editor.is_some(),
+            _ => false,
+        };
+        assert!(editor_open);
+        harness.get_by_label("Save & connect");
+        harness.get_by_label("MEGA password");
+        Ok(())
+    }
+
+    #[test]
+    fn credential_request_opens_a_prompt_and_can_be_cancelled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let (app, sink) = test_app_with_sink(&ctx)?;
+        let mut harness = harness(app);
+        harness.run();
+        sink.send(AppEvent::CredentialRequest(CredentialRequest {
+            id: "request-1".into(),
+            provider: "Allsync".into(),
+            share: "share".into(),
+            kind: CredentialKindView::Password,
+        }));
+        harness.run();
+        assert!(harness.state().credential.is_some());
+        harness.get_by_label("OK").click();
+        harness.run();
+        harness.get_by_label("Enter the share password.");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().credential.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn broker_cancellation_dismisses_the_prompt_without_an_answer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let (app, sink) = test_app_with_sink(&ctx)?;
+        let mut harness = harness(app);
+        harness.run();
+        sink.send(AppEvent::CredentialRequest(CredentialRequest {
+            id: "request-old".into(),
+            provider: "AllSync / Qloud".into(),
+            share: "old-share".into(),
+            kind: CredentialKindView::Password,
+        }));
+        harness.run();
+        assert!(harness.state().credential.is_some());
+        sink.send(AppEvent::CredentialRequestCancelled {
+            id: "request-old".into(),
+        });
+        harness.run();
+        assert!(harness.state().credential.is_none());
         Ok(())
     }
 }

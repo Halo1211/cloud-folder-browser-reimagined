@@ -269,8 +269,8 @@ pub fn show(
     opened: &mut Vec<Dialog>,
 ) -> bool {
     let p = app.palette();
-    let width = (ctx.screen_rect().width() - 80.0).min(1180.0);
-    let height = (ctx.screen_rect().height() - 80.0).min(760.0);
+    let width = (ctx.content_rect().width() - 80.0).min(1180.0);
+    let height = (ctx.content_rect().height() - 80.0).min(760.0);
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
         ui.set_width(width);
