@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-const SEPARATOR_WIDTH: f32 = 17.0;
+const SEPARATOR_WIDTH: f32 = 16.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
@@ -40,8 +40,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let mut cloud_response = TreeResponse::default();
     place(ui, cloud_rect, |ui| {
-        section_box(ui, cloud_rect.size(), &p, egui::vec2(0.0, 0.0), |ui| {
-            pane_title(ui, &p, "Cloud files");
+        section_box(ui, cloud_rect.size(), &p, egui::Margin::ZERO, |ui| {
+            pane_title(ui, &p, "Cloud folder");
             let body = ui.available_rect_before_wrap();
             place(ui, body, |ui| {
                 cloud_response = app.main.cloud_tree.show(ui, &p, TreeMenu::Cloud);
@@ -54,8 +54,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let mut local_response = TreeResponse::default();
     place(ui, local_rect, |ui| {
-        section_box(ui, local_rect.size(), &p, egui::vec2(0.0, 0.0), |ui| {
-            pane_title(ui, &p, "Local files");
+        section_box(ui, local_rect.size(), &p, egui::Margin::ZERO, |ui| {
+            pane_title(ui, &p, "Local folder");
             let body = ui.available_rect_before_wrap();
             place(ui, body, |ui| {
                 local_response = app.main.local_tree.show(ui, &p, TreeMenu::Local);
@@ -154,11 +154,15 @@ fn handle_separator(
     }
     let color = if hovered { p.accent } else { p.border };
     let x = rect.center().x;
-    // Dotted grip, like `.panel-separator::before` in the old stylesheet.
-    let mut y = rect.center().y - 9.0;
-    while y <= rect.center().y + 9.0 {
-        ui.painter().circle_filled(egui::pos2(x, y), 1.0, color);
-        y += 4.0;
+    // Dotted grip, like `.panel-separator::before` in the old stylesheet;
+    // at rest the reference separator is a plain strip, so only show it on
+    // hover or while dragging.
+    if hovered {
+        let mut y = rect.center().y - 9.0;
+        while y <= rect.center().y + 9.0 {
+            ui.painter().circle_filled(egui::pos2(x, y), 1.0, color);
+            y += 4.0;
+        }
     }
 }
 
@@ -193,9 +197,14 @@ fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0_f32, p.border),
     );
-    place(ui, rect.shrink2(egui::vec2(12.0, 0.0)), |ui| {
+    place(ui, rect.shrink2(egui::vec2(18.0, 0.0)), |ui| {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(RichText::new(title).size(14.0).strong().color(p.text));
+            ui.label(
+                RichText::new(title)
+                    .size(14.0)
+                    .family(crate::theme::fonts::semibold_family())
+                    .color(p.text),
+            );
         });
     });
 }

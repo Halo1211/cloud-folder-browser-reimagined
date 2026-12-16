@@ -2565,13 +2565,10 @@ mod tests {
         let app = test_app(fixture_snapshot()?);
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1180.0, 780.0))
-            .build_ui_state(
-                |ui, app: &mut App| {
-                    crate::ui::main_window::show(app, ui);
-                    crate::ui::dialogs::show(app, ui.ctx());
-                },
-                app,
-            );
+            .build_eframe(move |cc| {
+                crate::theme::fonts::install_fonts(&cc.egui_ctx);
+                app
+            });
         harness.run_steps(4);
         harness.get_by_label("Settings").click();
         // The modal is an anchored area: its size is only known after the

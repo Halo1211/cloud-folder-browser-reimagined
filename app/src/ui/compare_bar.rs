@@ -4,79 +4,137 @@ use eframe::egui::{self, RichText};
 
 use crate::{
     app::App,
-    ui::{place, place_widget, primary_button, row_cells, subtle_button, text_width},
+    ui::{place, place_widget, place_with_layout},
 };
+
+fn lerp_color(from: egui::Color32, to: egui::Color32, amount: f32) -> egui::Color32 {
+    let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - amount) + f32::from(b) * amount).round() as u8;
+    egui::Color32::from_rgb(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+    )
+}
+
+/// The compare bar buttons use Segoe UI Semibold (9.5F Bold in the designer).
+fn compare_primary(text: &str, p: &crate::theme::Palette) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(text)
+            .family(crate::theme::fonts::semibold_family())
+            .color(p.accent_text),
+    )
+    .fill(p.accent)
+    .stroke(egui::Stroke::new(1.0_f32, p.accent_hover))
+}
+
+fn compare_subtle(text: &str, p: &crate::theme::Palette) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(text)
+            .family(crate::theme::fonts::semibold_family())
+            .color(p.text),
+    )
+    .fill(p.surface_raised)
+    .stroke(egui::Stroke::new(1.0_f32, p.border))
+}
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
     let row_height = (ui.available_height() - 4.0).clamp(24.0, 56.0);
-    // Reference columns (measured): checkbox+label 190 and 194, buttons
-    // 212/136/174, so the status keeps the rest of the row.
-    let overlay_width = text_width(ui, "Progress overlay", 13.5).max(166.0) + 24.0;
-    let changed_width = text_width(ui, "Only changed files", 13.5).max(170.0) + 24.0;
-    // Reference widths are 220/144/174; keep the ratio but shrink together
-    // when the bar is narrow so the status line stays readable.
-    let inner = ui.available_width();
-    let gap_total = 8.0 * 5.0;
-    let status_min = 180.0_f32.min(inner * 0.3);
-    let design = [212.0_f32, 136.0, 174.0];
-    let design_total: f32 = design.iter().sum();
-    let button_space = (inner - overlay_width - changed_width - gap_total - status_min).max(0.0);
-    let scale = (button_space / design_total).min(1.0);
-    let buttons = design.map(|width| width * scale);
-    let cells = row_cells(
+    let inner_width = ui.available_width();
+    let (row, _) =
+        ui.allocate_exact_size(egui::vec2(inner_width, row_height), egui::Sense::hover());
+    // Measured from the reference screenshot: the status keeps the rest,
+    // then the two checkbox columns (190, 194) sit edge to edge, followed by
+    // the three buttons 212/136/174 with 8 px between them.
+    let design = [190.0_f32, 194.0, 212.0, 8.0, 136.0, 8.0, 174.0];
+    let fixed: f32 = design.iter().sum();
+    let status_min = 150.0_f32.min(inner_width * 0.3);
+    let scale = if inner_width >= fixed + status_min {
+        1.0
+    } else {
+        ((inner_width - status_min).max(0.0) / fixed).min(1.0)
+    };
+    let mut x = row.left();
+    let mut cell = |width: f32| {
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, row.height()));
+        x += width;
+        rect
+    };
+    let status = cell((inner_width - fixed * scale).max(0.0));
+    let overlay_cell = cell(design[0] * scale);
+    let changed_cell = cell(design[1] * scale);
+    let download_cell = cell(design[2] * scale);
+    let _gap = cell(design[3] * scale);
+    let results_cell = cell(design[4] * scale);
+    let _gap = cell(design[5] * scale);
+    let compare_cell = cell(design[6] * scale);
+
+    let centered = egui::Layout::left_to_right(egui::Align::Center);
+    place_with_layout(ui, status.shrink2(egui::vec2(7.0, 0.0)), centered, |ui| {
+        ui.add(egui::Label::new(RichText::new(&app.main.status).color(p.muted)).truncate());
+    });
+    let overlay = crate::ui::win_checkbox(
         ui,
-        row_height,
-        &[
-            overlay_width,
-            changed_width,
-            buttons[0],
-            buttons[1],
-            buttons[2],
-        ],
-        8.0,
+        overlay_cell,
+        &mut app.main.progress_overlay,
+        "Progress overlay",
+        crate::ui::CheckboxStyle::Themed,
+        &p,
     );
-    let _ = place_widget(
+    let only_changed = crate::ui::win_checkbox(
         ui,
-        cells[0],
-        egui::Label::new(RichText::new(&app.main.status).color(p.muted)).truncate(),
+        changed_cell,
+        &mut app.main.only_changed,
+        "Only changed files",
+        crate::ui::CheckboxStyle::Themed,
+        &p,
     );
-    let overlay = place_widget(
-        ui,
-        cells[1],
-        egui::Checkbox::new(&mut app.main.progress_overlay, "Progress overlay"),
-    );
-    let only_changed = place_widget(
-        ui,
-        cells[2],
-        egui::Checkbox::new(&mut app.main.only_changed, "Only changed files"),
-    );
-    if place_widget(ui, cells[3], primary_button("Download history", &p)).clicked() {
+    if place_widget(ui, download_cell, compare_primary("Download history", &p)).clicked() {
         let dialog = crate::ui::dialogs::Dialog::DownloadHistory(
             crate::ui::dialogs::download_history::DownloadHistoryState::new(app),
         );
         app.dialogs.push(dialog);
     }
-    if place_widget(ui, cells[4], subtle_button("Open results", &p)).clicked() {
+    if place_widget(ui, results_cell, compare_subtle("Open results", &p)).clicked() {
         let dialog = crate::ui::dialogs::Dialog::SyncResults(
             crate::ui::dialogs::sync_results::SyncResultsState::new(app),
         );
         app.dialogs.push(dialog);
     }
     let comparing = app.main.comparing;
-    // The reference disables Compare folders while nothing is checked.
+    // The reference disables Compare folders while nothing is checked and
+    // paints the accent at ~74% over the bar instead of egui's grey disabled
+    // look.
     let can_compare = !app.main.cloud_tree.checked_file_paths().is_empty();
-    place(ui, cells[5], |ui| {
-        if ui
-            .add_enabled(
-                !comparing && can_compare,
-                primary_button("Compare folders", &p),
-            )
-            .clicked()
-        {
+    if can_compare && !comparing {
+        if place_widget(ui, compare_cell, compare_primary("Compare folders", &p)).clicked() {
             compare_folders(app);
         }
-    });
+    } else {
+        place(ui, compare_cell, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(compare_cell.size(), egui::Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, false, "Compare folders")
+            });
+            let painter = ui.painter();
+            painter.rect_filled(rect, 6.0, lerp_color(p.accent, p.surface, 0.26));
+            painter.rect_stroke(
+                rect,
+                6.0,
+                egui::Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Compare folders",
+                egui::FontId::new(13.0, crate::theme::fonts::semibold_family()),
+                p.accent_text,
+            );
+        });
+    }
     if overlay.changed() {
         save_progress_overlay(app);
     }
@@ -87,6 +145,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 2.0, p.surface_raised);
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, p.border),
+        egui::StrokeKind::Inside,
+    );
     if let Some(percent) = app.main.status_percent {
         let mut fill = rect;
         fill.set_width(rect.width() * (percent.clamp(0.0, 100.0) / 100.0));

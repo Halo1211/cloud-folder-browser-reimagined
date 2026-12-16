@@ -19,22 +19,47 @@ WinForms / a browser. The measurable goal is:
   no misaligned rows, in every sub-GUI and at every supported size.
 - Feature parity with the old frontend (see the checklist in section 6).
 
-## 2. Current state (2026-12-17)
+## 2. Current state (2026-12-17, after the second parity pass)
 
 Pixel parity of the main window against the reference screenshot
 (1440x900 client area, dark theme, measured with `tools/compare-reference.ps1`):
 
 | Band    | Match  | Mean abs diff |
 |---------|--------|---------------|
-| header  | 74.0%  | 58.5 |
-| source  | 74.7%  | 54.6 |
-| filter  | 75.3%  | 103.0 |
-| tree    | 87.4%  | 25.0 |
-| compare | 65.2%  | 72.7 |
+| header  | 93.9%  | 19.7 |
+| source  | 92.9%  | 20.9 |
+| filter  | 92.4%  | 23.3 |
+| tree    | 98.9%  | 3.1 |
+| compare | 93.0%  | 18.8 |
+
+Overall weighted match across the five bands: ~96%.
 
 Structural audit: **105 checks pass** (21 sub-GUIs x 5 variants, see section 4).
 `cargo test --workspace`, `cargo clippy --workspace --all-targets -D warnings`
 and `cargo fmt --check` are green. Release artifacts build.
+
+What changed in the second pass (all committed):
+
+- The reference snapshot now renders the same **state** as the screenshot:
+  share and paths filled in, empty trees, nothing checked, both compare
+  toggles on, share combo focused. Comparing chrome in a different state was
+  the largest source of fake differences (tree went 87.4% -> 96.9% from this
+  alone).
+- The Ui test harnesses run through `HarnessBuilder::build_eframe`, i.e. the
+  real `App::update` loop. `egui_kittest`'s Ui harness wraps the closure in a
+  `Frame` with an **8 px outer margin**; that offset alone cost ~12 points in
+  the header and put every band 8 px below the reference (compare 65 -> 85).
+- Main-window bands now follow the measured designer geometry: header title
+  26 px at x=27, Open list 112, designer margins, WinForms-style theme combo;
+  filter row with measured gaps and light date pickers; compare row with the
+  measured 190/194/212/8/136/8/174 columns, checked Win11 checkboxes and the
+  dim-accent disabled Compare button; cloud/local cards with the WinForms
+  row heights (38/8/44), 66/66/86 buttons and 104 px Connect; tree columns
+  300/112/112/90 with separators, 31 px header and the 16 px splitter.
+- The two trees no longer share one `ScrollArea` id (the duplicate-id warning
+  in the running app).
+- `theme::fonts` binds a `semibold` family (Segoe UI Semibold when the host
+  has `seguisb.ttf`); `build_eframe` applies fonts before the first frame.
 
 ## 3. Reference materials
 
@@ -115,17 +140,20 @@ Every one of them is a case in the audit test. Add new sub-GUIs there first.
 ## 7. Known measured values (keep in sync with the code)
 
 - Main window base: header 68, source 154, filter 52, compare 78,
-  padding 20, pane separator 17 (`app/src/ui/main_window.rs`,
-  `app/src/ui/file_panes.rs`).
+  padding 20 (header keeps the designer's 16 on the right),
+  pane separator 16 (`app/src/ui/main_window.rs`, `app/src/ui/file_panes.rs`).
 - Compact (window <= 1120 wide or <= 720 tall): 49 / 116 / 42 / 58, padding 16.
-- Header controls: buttons 96x38 base (84x30 compact), Accounts 142 (118),
-  theme combo 124x30 (110x26).
-- Source bar: share row 72/72/92, Connect 104, Browse 112, path input flexible.
-- Filter bar: date pickers 142 wide, row height 32 base / 28 compact.
-- Tree: header 32 base / 26 compact, row 30 / 26, columns
-  `name = rest, dates = clamp(17.5% ,88..150), size = clamp(13.5%, 84..110)`,
-  Created column hidden when the pane is <= 390 wide (container query parity).
-- Compare bar columns: checkbox columns 190 / 194, buttons 212 / 136 / 174
+- Header controls: buttons 96x38 base (84x30 compact), Open list 112,
+  Accounts 142 (118), theme combo 124x30 (110x26), title 26 px at x=27.
+- Source bar: share row 38 high with buttons 66/66/86, gap 8, path row 44
+  high with a 104 px Connect, Browse 112; cloud padding (12, 8, 12, 10),
+  local padding (12, 17, 12, 1).
+- Filter bar: row 31 high, date pickers 142 wide (light field), search input
+  ends 16 px before its cell, then measured gaps 34/11/18/13/13/5.
+- Tree: header 31 base / 26 compact, row 30 / 26, columns
+  300 / 112 / 112 / 90 (scaled down together; Created hidden when the pane
+  is <= 390 wide), 1 px `#0e0e0c` column separators.
+- Compare bar columns: status flex, then 190 / 194 / 212 / 8 / 136 / 8 / 174
   (scaled down together on narrow windows), row height fills the bar.
 - Palette: see `app/src/theme/mod.rs` (`LIGHT` / `DARK` constants).
 
@@ -162,22 +190,32 @@ Re-run that task (same prompt, fresh subagent) if the file is missing.
 
 ## 10. Remaining gaps and next steps
 
-- compare band (65.2%): text-heavy; check the exact x of the status label
-  (reference starts at 27, ours at 20), the checkbox label gaps, and the
-  button font (reference uses Segoe UI Semibold for the compare buttons).
-- filter band (75.3%): date picker internals (egui date button vs the
-  WinForms DateTimePicker), label colours, exact gaps.
-- header (74.0%): button text centring and the version link position.
-- source (74.7%): combo/button widths (reference Add/Edit/Delete 66/66/86),
-  Connect 104x44 vs our row height.
+The bands are now limited by text rasterisation and by strings we cannot know:
+
+- Font rendering: the reference uses GDI+/ClearType (subpixel colour fringes);
+  egui rasterises grayscale antialiasing. Every text run therefore differs at
+  the glyph level no matter the position. The reference text is also often
+  larger than the designer values imply (the app title measures ~26 px, which
+  is 13 pt at 144 dpi - the screenshot seems to mix 96 dpi layout with
+  scaled-up fonts). The title was tuned to 26 px empirically; other labels
+  were tested at larger sizes and got *worse*, so they stay at their current
+  sizes.
+- Reference strings we cannot know: the search box, the selected-files label
+  and the status sentence contain data from the original session; our
+  snapshot renders the empty-state strings.
+- The share combo shows a blue text selection in the reference (focused
+  WinForms DropDownList). We reproduce it when the combo has focus, which the
+  snapshot forces; the selection text itself differs (share name).
+- The `#0078d7`/`#005fb8` native accents and the light date pickers are
+  reproduced literally because the original controls did not follow the dark
+  theme.
+- Semibold: `seguisb.ttf` is not present on the current machine, so the
+  family falls back to the regular face; the infra is ready for hosts that
+  have it.
 - All dialogs: only structural parity so far. To go further, capture
-  screenshots of the original dialogs (the WinForms forms can be rendered from
-  `old/` on a Windows machine) and add them as references, then extend
+  screenshots of the original dialogs (the WinForms forms can be rendered
+  from `old/` on a Windows machine), add them as references, and extend
   `compare-reference.ps1` with a per-dialog reference.
-- Semibold titles: the reference uses Segoe UI Semibold; a custom font family
-  attempt was rolled back because of cross-test global state. A safe approach
-  would be a dedicated `FontFamily::Name` installed before the first frame in
-  every harness.
 
 ## 11. Constraints
 

@@ -282,19 +282,17 @@ impl FileTree {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        /// Aga.Controls grid line between header cells.
+        const SEPARATOR: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x0e, 0x0c);
         let width = ui.available_width();
         let header_height = if crate::ui::main_window::compact(ui) {
             26.0
         } else {
-            32.0
+            31.0
         };
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(width, header_height), egui::Sense::hover());
         ui.painter().rect_filled(rect, 0.0, p.surface_raised);
-        ui.painter().line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
-            egui::Stroke::new(1.0_f32, p.border),
-        );
         // Reserve the scrollbar width only when the rows actually scroll, so
         // the header lines up with the rows in both cases.
         let scrolling = self.rows.len() as f32 * 24.0 > (ui.available_height() - 26.0).max(0.0);
@@ -305,23 +303,55 @@ impl FileTree {
         };
         let inner = egui::Rect::from_min_size(rect.min, egui::vec2(inner_width, rect.height()));
         let cells = tree_columns(inner);
+        for boundary in [
+            Some(cells.name.right()),
+            cells.created.map(|cell| cell.right()),
+            Some(cells.modified.right()),
+            Some(cells.size.right()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let x = boundary - 0.5;
+            ui.painter().line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, SEPARATOR),
+            );
+        }
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            egui::Stroke::new(1.0_f32, p.border),
+        );
         let columns = [
-            ("Name", SortKey::Name, Some(cells.name)),
-            ("Created", SortKey::Created, cells.created),
-            ("Modified", SortKey::Modified, Some(cells.modified)),
-            ("Size", SortKey::Size, Some(cells.size)),
+            ("Name", SortKey::Name, Some(cells.name), false),
+            ("Created", SortKey::Created, cells.created, false),
+            ("Modified", SortKey::Modified, Some(cells.modified), false),
+            ("Size", SortKey::Size, Some(cells.size), true),
         ];
-        for (label, key, cell) in columns {
+        for (label, key, cell, right_aligned) in columns {
             let Some(cell) = cell else { continue };
             let marker = if self.sort_key == Some(key) {
                 if self.sort_ascending { " ▲" } else { " ▼" }
             } else {
                 ""
             };
-            let response = place_widget(
-                ui,
-                cell,
-                egui::Label::new(RichText::new(format!("{label}{marker}")).size(12.0))
+            // Measured: header labels sit 6 px inside their cell; Size is
+            // right-aligned to the same inset.
+            let (label_rect, layout) = if right_aligned {
+                (
+                    cell.with_max_x(cell.right() - 6.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                )
+            } else {
+                (
+                    cell.with_min_x(cell.left() + 6.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                )
+            };
+            let mut child =
+                ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(layout));
+            let response = child.add(
+                egui::Label::new(RichText::new(format!("{label}{marker}")).size(13.0))
                     .truncate()
                     .sense(egui::Sense::click()),
             );
@@ -354,6 +384,9 @@ impl FileTree {
         let checkboxes = self.checkboxes;
         let flat = self.options.flat;
         egui::ScrollArea::vertical()
+            // Both panes sit in identically-shaped child UIs, so the automatic
+            // id would collide between the cloud and local trees.
+            .id_salt(("file-tree", self.checkboxes))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, rows.len(), |ui, range| {
                 for index in range {
@@ -678,22 +711,17 @@ struct TreeColumns {
 /// can never drift apart. Mirrors the container queries in the old stylesheet.
 fn tree_columns(rect: egui::Rect) -> TreeColumns {
     let width = rect.width();
-    let (date_width, size_width) = if width >= 720.0 {
-        (
-            (width * 0.175).clamp(150.0, 190.0),
-            (width * 0.15).clamp(140.0, 170.0),
-        )
-    } else {
-        (
-            (width * 0.175).clamp(88.0, 150.0),
-            (width * 0.135).clamp(84.0, 110.0),
-        )
-    };
+    // Measured at the reference: Name 300, Created 112, Modified 112, Size 90
+    // (the rest of the strip stays empty), matching the designer widths.
+    let design = [300.0_f32, 112.0, 112.0, 90.0];
+    let design_total: f32 = design.iter().sum();
+    let scale = (width / design_total).min(1.0);
+    let column = |index: usize| design[index] * scale;
     if width <= 390.0 {
         // Narrow pane: keep Name, Modified and Size only.
-        let size = 84.0_f32.min(width * 0.3);
-        let modified = 88.0_f32.min((width - size) * 0.5);
-        let name = (width - size - modified).max(40.0);
+        let modified = column(2);
+        let size = column(3);
+        let name = (width - modified - size).max(40.0);
         let name_rect = egui::Rect::from_min_size(rect.min, egui::vec2(name, rect.height()));
         let modified_rect = egui::Rect::from_min_size(
             egui::pos2(name_rect.right(), rect.top()),
@@ -710,19 +738,18 @@ fn tree_columns(rect: egui::Rect) -> TreeColumns {
             size: size_rect,
         };
     }
-    let name_width = (width - size_width - date_width * 2.0).max(40.0);
-    let name = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, rect.height()));
+    let name = egui::Rect::from_min_size(rect.min, egui::vec2(column(0), rect.height()));
     let created = egui::Rect::from_min_size(
         egui::pos2(name.right(), rect.top()),
-        egui::vec2(date_width, rect.height()),
+        egui::vec2(column(1), rect.height()),
     );
     let modified = egui::Rect::from_min_size(
         egui::pos2(created.right(), rect.top()),
-        egui::vec2(date_width, rect.height()),
+        egui::vec2(column(2), rect.height()),
     );
     let size = egui::Rect::from_min_size(
         egui::pos2(modified.right(), rect.top()),
-        egui::vec2(size_width, rect.height()),
+        egui::vec2(column(3), rect.height()),
     );
     TreeColumns {
         name,

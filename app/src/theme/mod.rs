@@ -151,6 +151,17 @@ fn visuals(p: Palette, dark: bool) -> Visuals {
     v.widgets.active.weak_bg_fill = p.accent;
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.accent_text);
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    // The WinForms theme rounds buttons, fields and dialogs (6-8 px in the old
+    // stylesheet); egui's default is a 2 px radius.
+    for widget in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(6);
+    }
     v
 }
 

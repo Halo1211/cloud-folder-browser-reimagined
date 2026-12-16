@@ -5,67 +5,128 @@ use eframe::egui::{self, RichText, TextEdit};
 
 use crate::{
     app::App,
-    ui::{place_widget, row_cells, text_width},
+    ui::{CheckboxStyle, flex_row, place_with_layout, text_width, win_checkbox},
 };
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
     let compact = crate::ui::main_window::compact(ui);
-    let row_height = if compact { 28.0 } else { 32.0 };
+    let row_height = if compact { 28.0 } else { 31.0 };
     let selected = app.main.selected_label();
     let from_label = text_width(ui, "From", 13.5);
     let to_label = text_width(ui, "To", 13.5);
-    let flat_width = text_width(ui, "Flat list", 13.5) + 24.0;
-    let selected_width = text_width(ui, &selected, 12.0) + 2.0;
-    let cells = row_cells(
-        ui,
-        row_height,
+    let selected_width = if compact { 120.0 } else { 182.0 };
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_height),
+        egui::Sense::hover(),
+    );
+    // Measured from the reference screenshot at 1440: the search field ends
+    // 16 px before its cell, then 34 px, "From", 11, picker 142, 18, "To", 13,
+    // picker 142, 13, flat list, 5, selected label.
+    let cells = flex_row(
+        row,
         &[
-            from_label,
-            142.0,
-            to_label,
-            142.0,
-            flat_width,
-            selected_width,
+            (34.0, from_label),
+            (11.0, 142.0),
+            (18.0, to_label),
+            (13.0, 142.0),
+            (13.0, if compact { 96.0 } else { 116.0 }),
+            (5.0, selected_width),
         ],
-        8.0,
+        90.0,
     );
-    let search = place_widget(
+    let search_rect = cells[0].with_max_x((cells[0].right() - 16.0).max(cells[0].left()));
+    let search = place_with_layout(
         ui,
-        cells[0],
-        TextEdit::singleline(&mut app.main.filter).hint_text("Search cloud files by name"),
+        search_rect,
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.add_sized(
+                search_rect.size(),
+                TextEdit::singleline(&mut app.main.filter).hint_text("Search cloud files by name"),
+            )
+        },
     );
-    let _ = place_widget(
-        ui,
-        cells[1],
-        egui::Label::new(RichText::new("From").color(p.muted)),
-    );
+    let centered = egui::Layout::left_to_right(egui::Align::Center);
+    place_with_layout(ui, cells[1], centered, |ui| {
+        ui.add(egui::Label::new(RichText::new("From").color(p.muted)));
+    });
     let mut from = date_or_today(&app.main.from_date);
-    if place_widget(ui, cells[2], egui_extras::DatePickerButton::new(&mut from)).changed() {
+    if date_picker(ui, cells[2], &mut from).changed() {
         app.main.from_date = from.format("%Y-%m-%d").to_string();
     }
-    let _ = place_widget(
-        ui,
-        cells[3],
-        egui::Label::new(RichText::new("To").color(p.muted)),
-    );
+    place_with_layout(ui, cells[3], centered, |ui| {
+        ui.add(egui::Label::new(RichText::new("To").color(p.muted)));
+    });
     let mut to = date_or_today(&app.main.to_date);
-    if place_widget(ui, cells[4], egui_extras::DatePickerButton::new(&mut to)).changed() {
+    if date_picker(ui, cells[4], &mut to).changed() {
         app.main.to_date = to.format("%Y-%m-%d").to_string();
     }
-    let flat = place_widget(
+    let flat = win_checkbox(
         ui,
         cells[5],
-        egui::Checkbox::new(&mut app.main.flat, "Flat list"),
+        &mut app.main.flat,
+        "Flat list",
+        CheckboxStyle::Flat,
+        &p,
     );
-    let _ = place_widget(
-        ui,
-        cells[6],
-        egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)).truncate(),
-    );
-    if search.changed() || flat.changed() {
+    place_with_layout(ui, cells[6], centered, |ui| {
+        ui.add(egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)).truncate());
+    });
+    if search.changed() || flat.clicked() {
         app.main.apply_tree_options();
     }
+}
+
+/// The WinForms DateTimePicker stayed light in dark mode, so the reference
+/// shows a white field with dark text and a grey dropdown mark.
+fn date_picker(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    date: &mut chrono::NaiveDate,
+) -> egui::Response {
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x8d, 0x8d, 0x8d)),
+        egui::StrokeKind::Inside,
+    );
+    // The dropdown mark at the right edge, slightly past the field like the
+    // measured reference.
+    let mark_x = rect.right() - 7.0;
+    painter.line_segment(
+        [
+            egui::pos2(mark_x, rect.top() + 4.0),
+            egui::pos2(mark_x, rect.bottom() + 2.0),
+        ],
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x33, 0x33, 0x33)),
+    );
+    let inner = rect.shrink2(egui::vec2(2.0, 0.0));
+    place_with_layout(
+        ui,
+        inner,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let widgets = &mut ui.style_mut().visuals.widgets;
+            for visuals in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                visuals.bg_fill = egui::Color32::TRANSPARENT;
+                visuals.weak_bg_fill = egui::Color32::TRANSPARENT;
+                visuals.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
+                visuals.bg_stroke = egui::Stroke::NONE;
+            }
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(11.0));
+            ui.add(egui_extras::DatePickerButton::new(date))
+        },
+    )
 }
 
 fn date_or_today(value: &str) -> chrono::NaiveDate {

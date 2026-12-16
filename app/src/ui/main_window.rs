@@ -174,31 +174,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
     let compact = compact(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (header_height, source_height, filter_height, compare_height, horizontal) = if compact {
-        (49.0, 116.0, 42.0, 58.0, 16.0)
+    let (header_height, source_height, filter_height, compare_height) = if compact {
+        (49.0, 116.0, 42.0, 58.0)
     } else {
         // Measured from docs/screenshots/main-window.png (1462x956).
-        (68.0, 154.0, 52.0, 78.0, 20.0)
+        (68.0, 154.0, 52.0, 78.0)
     };
     bar(
         ui,
         header_height,
         p.surface,
-        egui::vec2(horizontal, 7.0),
+        // MainForm pads the header (20, 10, 16, 10).
+        egui::Margin {
+            left: 20,
+            right: 16,
+            top: 7,
+            bottom: 7,
+        },
         |ui| header::show(app, ui),
     );
     bar(
         ui,
         source_height,
         p.window,
-        egui::vec2(horizontal, if compact { 7.0 } else { 9.0 }),
+        egui::Margin::symmetric(20, if compact { 7 } else { 9 }),
         |ui| source_bar::show(app, ui),
     );
     bar(
         ui,
         filter_height,
         p.surface,
-        egui::vec2(horizontal, 6.0),
+        egui::Margin::symmetric(20, if compact { 7 } else { 8 }),
         |ui| filter_bar::show(app, ui),
     );
     let workspace_height = (ui.available_height() - compare_height).max(0.0);
@@ -206,14 +212,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui,
         workspace_height,
         p.window,
-        egui::vec2(horizontal, 0.0),
+        egui::Margin::symmetric(20, 0),
         |ui| file_panes::show(app, ui),
     );
     bar(
         ui,
         compare_height,
         p.surface,
-        egui::vec2(horizontal, 10.0),
+        egui::Margin::symmetric(20, 10),
         |ui| compare_bar::show(app, ui),
     );
 }
@@ -231,15 +237,15 @@ pub fn bar(
     ui: &mut egui::Ui,
     height: f32,
     fill: egui::Color32,
-    padding: egui::Vec2,
+    padding: egui::Margin,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, fill);
     let inner = egui::Rect::from_min_max(
-        rect.min + padding,
-        egui::pos2(rect.max.x - padding.x, rect.max.y - padding.y),
+        rect.min + egui::vec2(f32::from(padding.left), f32::from(padding.top)),
+        rect.max - egui::vec2(f32::from(padding.right), f32::from(padding.bottom)),
     );
     place(ui, inner, add);
 }
@@ -274,16 +280,25 @@ mod tests {
     }
 
     fn harness(app: App) -> Harness<'static, App> {
-        Harness::builder()
-            .with_size(egui::vec2(1180.0, 780.0))
-            .build_ui_state(
-                |ui, app: &mut App| {
-                    app.drain_events();
-                    super::show(app, ui);
-                    crate::ui::dialogs::show(app, ui.ctx());
-                },
-                app,
-            )
+        eframe_harness(egui::vec2(1180.0, 780.0), app, None)
+    }
+
+    /// Runs the real eframe update loop (the WinForms grid owns the whole
+    /// window, with no extra margins) with fonts installed before the first
+    /// frame, which named font families require.
+    fn eframe_harness(
+        size: egui::Vec2,
+        app: App,
+        theme: Option<crate::model::ThemeMode>,
+    ) -> Harness<'static, App> {
+        Harness::builder().with_size(size).build_eframe(move |cc| {
+            crate::theme::fonts::install_fonts(&cc.egui_ctx);
+            let mut app = app;
+            if let Some(mode) = theme {
+                app.set_theme_mode(&cc.egui_ctx, mode);
+            }
+            app
+        })
     }
 
     #[test]
@@ -299,12 +314,9 @@ mod tests {
             "Settings",
             "Accounts",
             "Cloud share",
-            "Local folder",
             "From",
             "To",
             "Flat list",
-            "Cloud files",
-            "Local files",
             "Progress overlay",
             "Only changed files",
             "Download history",
@@ -318,6 +330,10 @@ mod tests {
                 harness.get_by_label(label);
             }
         }
+        // The workspace titles; "Local folder" also names the source card and
+        // the share editor's dialog, so only assert it is present.
+        assert!(harness.query_all_by_label("Cloud folder").count() >= 1);
+        assert!(harness.query_all_by_label("Local folder").count() >= 2);
         Ok(())
     }
 
@@ -377,14 +393,7 @@ mod tests {
         for size in [egui::vec2(1000.0, 625.0), egui::vec2(900.0, 560.0)] {
             let ctx = egui::Context::default();
             let app = test_app(&ctx)?;
-            let mut harness = Harness::builder().with_size(size).build_ui_state(
-                |ui, app: &mut App| {
-                    app.drain_events();
-                    super::show(app, ui);
-                    crate::ui::dialogs::show(app, ui.ctx());
-                },
-                app,
-            );
+            let mut harness = eframe_harness(size, app, None);
             harness.run_steps(4);
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             for label in [
@@ -394,14 +403,12 @@ mod tests {
                 "Save list",
                 "Open list",
                 "Cloud share",
-                "Local folder",
                 "Connect",
                 "Browse",
                 "From",
                 "To",
                 "Flat list",
-                "Cloud files",
-                "Local files",
+                "Cloud folder",
                 "Compare folders",
                 "Download history",
                 "Open results",
@@ -436,9 +443,27 @@ mod tests {
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window_reference() -> Result<(), Box<dyn std::error::Error>> {
-        // Exact client area of docs/screenshots/main-window.png (1440x914
-        // below its 11px border and 25px titlebar).
-        snapshot_at(egui::vec2(1440.0, 900.0), "main_window_reference", true)
+        // Same state as docs/screenshots/main-window.png: a share and both
+        // paths are filled in, but no folder has been loaded yet, nothing is
+        // checked and both compare toggles are on. Comparing the chrome
+        // against the reference is only fair in the same state.
+        let ctx = egui::Context::default();
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
+        snapshot.cloud_tree.clear();
+        snapshot.local_tree.clear();
+        snapshot.comparison.clear();
+        let (_sink, rx) = EventSink::new(ctx.clone());
+        let app = App::from_parts(Err("test service".into()), Some(snapshot), rx);
+        // The reference has the share combo focused: WinForms highlights its
+        // selected item.
+        snapshot_app(
+            app,
+            egui::vec2(1440.0, 900.0),
+            "main_window_reference",
+            true,
+            Some("MEGA / Family"),
+        )
     }
 
     fn snapshot_at(
@@ -448,26 +473,36 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let app = test_app(&ctx)?;
-        let mut harness = Harness::builder().with_size(size).build_ui_state(
-            |ui, app: &mut App| {
-                app.drain_events();
-                super::show(app, ui);
-                crate::ui::dialogs::show(app, ui.ctx());
-            },
-            app,
-        );
-        // Fonts must be installed before the first frame: set_fonts applies
-        // from the next pass, and the custom semibold family would be unbound
-        // in the frame that draws it.
-        crate::theme::fonts::install_fonts(&harness.ctx);
+        snapshot_app(app, size, name, dark, None)
+    }
+
+    fn snapshot_app(
+        app: App,
+        size: egui::Vec2,
+        name: &str,
+        dark: bool,
+        focus: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mode = if dark {
             crate::model::ThemeMode::Dark
         } else {
             crate::model::ThemeMode::Light
         };
-        let ctx = harness.ctx.clone();
-        harness.state_mut().set_theme_mode(&ctx, mode);
+        let mut harness = eframe_harness(size, app, Some(mode));
         harness.run_steps(4);
+        if let Some(label) = focus {
+            let found = harness
+                .query_all_by_label_contains(label)
+                .next()
+                .is_some_and(|node| {
+                    node.focus();
+                    true
+                });
+            if !found {
+                harness.get_by_role(egui::accesskit::Role::ComboBox).focus();
+            }
+            harness.run_steps(2);
+        }
         harness.snapshot(name);
         Ok(())
     }
@@ -477,21 +512,11 @@ mod tests {
     fn snapshot_settings_dialog() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let app = test_app(&ctx)?;
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1000.0, 625.0))
-            .build_ui_state(
-                |ui, app: &mut App| {
-                    app.drain_events();
-                    super::show(app, ui);
-                    crate::ui::dialogs::show(app, ui.ctx());
-                },
-                app,
-            );
-        crate::theme::fonts::install_fonts(&harness.ctx);
-        let ctx = harness.ctx.clone();
-        harness
-            .state_mut()
-            .set_theme_mode(&ctx, crate::model::ThemeMode::Light);
+        let mut harness = eframe_harness(
+            egui::vec2(1000.0, 625.0),
+            app,
+            Some(crate::model::ThemeMode::Light),
+        );
         harness.run_steps(3);
         harness.get_by_label("Settings").click();
         harness.run_steps(5);
@@ -701,23 +726,12 @@ mod tests {
         }
         let show_main = case == "main-window";
         let check_text = !show_main;
-        let mut harness = Harness::builder().with_size(size).build_ui_state(
-            move |ui, app: &mut App| {
-                if show_main {
-                    super::show(app, ui);
-                }
-                crate::ui::dialogs::show(app, ui.ctx());
-            },
-            app,
-        );
-        crate::theme::fonts::install_fonts(&harness.ctx);
         let mode = if dark {
             crate::model::ThemeMode::Dark
         } else {
             crate::model::ThemeMode::Light
         };
-        let ctx = harness.ctx.clone();
-        harness.state_mut().set_theme_mode(&ctx, mode);
+        let mut harness = eframe_harness(size, app, Some(mode));
         if zoom != 1.0 {
             harness.ctx.set_zoom_factor(zoom);
         }

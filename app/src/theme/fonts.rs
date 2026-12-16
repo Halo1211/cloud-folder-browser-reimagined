@@ -3,6 +3,14 @@
 
 use std::sync::Arc;
 
+/// Named family for the semibold face of the shell font.
+pub const SEMIBOLD: &str = "semibold";
+
+/// The semibold family; bound by [`install_fonts`] in every context.
+pub fn semibold_family() -> egui::FontFamily {
+    egui::FontFamily::Name(SEMIBOLD.into())
+}
+
 /// Installs the shell font. Segoe UI is the WinForms font, but it may not be
 /// redistributable, so it is only read from the system at runtime.
 pub fn install_fonts(ctx: &egui::Context) {
@@ -18,6 +26,25 @@ pub fn install_fonts(ctx: &egui::Context) {
             }
         }
     }
+    // WinForms uses Segoe UI Semibold for titles and the compare buttons. The
+    // family is always bound so named-family text never hits an unbound font;
+    // without the face it falls back to the regular family list.
+    let fallback = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut semibold = fallback;
+    if let Some(bytes) = read_font("seguisb.ttf") {
+        fonts.font_data.insert(
+            "segoe-ui-semibold".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        semibold.insert(0, "segoe-ui-semibold".to_owned());
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(SEMIBOLD.into()), semibold);
     ctx.set_fonts(fonts);
 }
 

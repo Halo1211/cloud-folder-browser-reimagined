@@ -12,10 +12,11 @@ use crate::{
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
     let compact = crate::ui::main_window::compact(ui);
-    let (header_btn, accounts_btn, button_height, theme_width, theme_height) = if compact {
-        (84.0, 118.0, 30.0, 110.0, 26.0)
+    let (header_btn, open_btn, accounts_btn, button_height, theme_width, theme_height) = if compact
+    {
+        (84.0, 84.0, 118.0, 30.0, 110.0, 26.0)
     } else {
-        (96.0, 142.0, 38.0, 124.0, 30.0)
+        (96.0, 112.0, 142.0, 38.0, 124.0, 30.0)
     };
     let repository = app
         .snapshot
@@ -23,33 +24,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .map(|snapshot| snapshot.repository_url.clone())
         .unwrap_or_default();
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        if app.icon.is_none()
-            && let Some(icon) = App::icon_data()
-        {
-            app.icon = Some(ui.ctx().load_texture(
-                "app-icon",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &icon.rgba,
-                ),
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-        if let Some(texture) = &app.icon {
-            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                texture.id(),
-                egui::vec2(20.0, 20.0),
-            )));
-            ui.add_space(2.0);
-        }
+        // Measured: the title ink starts 7 px inside the 20 px header padding.
+        ui.add_space(7.0);
         ui.label(
             RichText::new("Cloud Folder Browser")
-                .size(17.0)
-                .strong()
+                .size(if compact { 20.0 } else { 26.0 })
+                .family(crate::theme::fonts::semibold_family())
                 .color(p.text),
         );
+        // MainForm numbers its columns left to right: title, version link,
+        // Open list (112), the three ghost buttons, Accounts (142), theme.
+        // In this right-to-left group the calls below run right to left, with
+        // the designer's margins between them.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             theme_select(app, ui, &p, theme_width, theme_height);
+            ui.add_space(if compact { 6.0 } else { 10.0 });
             let account_count = app
                 .snapshot
                 .as_ref()
@@ -73,6 +63,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
                 app.dialogs.push(dialog);
             }
+            ui.add_space(6.0);
             if ui
                 .add_sized([header_btn, button_height], ghost_button("Settings", &p))
                 .clicked()
@@ -82,6 +73,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
                 app.dialogs.push(dialog);
             }
+            ui.add_space(6.0);
             if ui
                 .add_sized([header_btn, button_height], ghost_button("FogLink", &p))
                 .clicked()
@@ -91,27 +83,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
                 app.dialogs.push(dialog);
             }
+            ui.add_space(6.0);
             if ui
                 .add_sized([header_btn, button_height], ghost_button("Save list", &p))
                 .clicked()
             {
                 save_share_list(app);
             }
+            ui.add_space(6.0);
             if ui
-                .add_sized([header_btn, button_height], ghost_button("Open list", &p))
+                .add_sized([open_btn, button_height], ghost_button("Open list", &p))
                 .clicked()
             {
                 open_share_list(app);
             }
+            ui.add_space(2.0);
             let link = ui.add(egui::Link::new(
                 RichText::new(format!("v {}", env!("CARGO_PKG_VERSION")))
                     .size(12.0)
                     .strong()
                     .color(p.accent),
             ));
+            // The reference link is underlined.
+            ui.painter().line_segment(
+                [link.rect.left_bottom(), link.rect.right_bottom()],
+                egui::Stroke::new(1.0_f32, p.accent),
+            );
             if link.clicked() && !repository.is_empty() {
                 open_external(&repository);
             }
+            ui.add_space(8.0);
         });
     });
 }
@@ -123,16 +124,39 @@ fn theme_select(app: &mut App, ui: &mut egui::Ui, p: &Palette, width: f32, heigh
         ThemeMode::Light => "Light",
         ThemeMode::Dark => "Dark",
     };
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = height;
-        egui::ComboBox::from_id_salt("theme-select")
-            .width(width)
-            .selected_text(RichText::new(label).color(p.text))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, ThemeMode::System, "System");
-                ui.selectable_value(&mut mode, ThemeMode::Light, "Light");
-                ui.selectable_value(&mut mode, ThemeMode::Dark, "Dark");
-            });
+    // Four extra pixels of height nudge the frame 2 px up, matching the
+    // measured reference position (17..47).
+    let (allocated, response) =
+        ui.allocate_exact_size(egui::vec2(width, height + 4.0), egui::Sense::click());
+    let rect = allocated.with_max_y(allocated.top() + height);
+    let painter = ui.painter();
+    // WinForms DropDownList combo: dark field inside a 1 px #8d8d8d frame and
+    // a white arrow field, as measured in the reference screenshot.
+    painter.rect_filled(rect, 0.0, p.input);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x8d, 0x8d, 0x8d)),
+        egui::StrokeKind::Inside,
+    );
+    crate::ui::combo_arrow_field(
+        ui,
+        rect,
+        28.0,
+        egui::Color32::WHITE,
+        egui::Color32::from_rgb(0x30, 0x30, 0x30),
+    );
+    painter.text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        p.text,
+    );
+    egui::Popup::menu(&response).width(width).show(|ui| {
+        ui.selectable_value(&mut mode, ThemeMode::System, "System");
+        ui.selectable_value(&mut mode, ThemeMode::Light, "Light");
+        ui.selectable_value(&mut mode, ThemeMode::Dark, "Dark");
     });
     if mode != app.theme_mode {
         app.set_theme_mode(ui.ctx(), mode);

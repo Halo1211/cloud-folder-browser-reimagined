@@ -16,7 +16,7 @@ use crate::theme::Palette;
 pub fn primary_button(text: &str, p: &Palette) -> Button<'static> {
     Button::new(RichText::new(text).color(p.accent_text))
         .fill(p.accent)
-        .stroke(Stroke::new(1.0_f32, p.accent))
+        .stroke(Stroke::new(1.0_f32, p.accent_hover))
 }
 
 /// Raised grey button (WinForms `btn-subtle`).
@@ -38,7 +38,7 @@ pub fn section_box(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     p: &Palette,
-    padding: egui::Vec2,
+    padding: egui::Margin,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -49,7 +49,10 @@ pub fn section_box(
         Stroke::new(1.0_f32, p.frame_border),
         egui::StrokeKind::Inside,
     );
-    let inner = egui::Rect::from_min_max(rect.min + padding, rect.max - padding);
+    let inner = egui::Rect::from_min_max(
+        rect.min + egui::vec2(f32::from(padding.left), f32::from(padding.top)),
+        rect.max - egui::vec2(f32::from(padding.right), f32::from(padding.bottom)),
+    );
     place(ui, inner, add);
 }
 
@@ -105,20 +108,161 @@ pub fn split_cells(rect: egui::Rect, fixed: &[f32], gap: f32) -> Vec<egui::Rect>
     cells
 }
 
+/// Splits `rect` into a flexible first cell followed by fixed cells with
+/// explicit gaps, shrinking the fixed run when the row is narrower than
+/// `min_flex` + the design. Returns the flex cell first.
+pub fn flex_row(rect: egui::Rect, cells: &[(f32, f32)], min_flex: f32) -> Vec<egui::Rect> {
+    let total: f32 = cells.iter().map(|(gap, width)| gap + width).sum();
+    let scale = if rect.width() - min_flex >= total || total <= 0.0 {
+        1.0
+    } else {
+        ((rect.width() - min_flex).max(0.0) / total).min(1.0)
+    };
+    let flex = (rect.width() - total * scale).max(0.0);
+    let mut out = Vec::with_capacity(cells.len() + 1);
+    out.push(egui::Rect::from_min_size(
+        rect.min,
+        egui::vec2(flex, rect.height()),
+    ));
+    let mut x = rect.left() + flex;
+    for (gap, width) in cells {
+        x += gap * scale;
+        out.push(egui::Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            egui::vec2(width * scale, rect.height()),
+        ));
+        x += width * scale;
+    }
+    out
+}
+
+/// Checkbox look of the reference screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckboxStyle {
+    /// Windows 11 themed control (compare bar): 20 px rounded box, accent
+    /// blue when checked.
+    Themed,
+    /// Classic `FlatStyle.Flat` control (filter bar): white 14 px box.
+    Flat,
+}
+
+/// Accent of the native Windows checkbox in the reference screenshot.
+const WINDOWS_CHECKBOX_ACCENT: Color32 = Color32::from_rgb(0x00, 0x5f, 0xb8);
+
+/// WinForms-looking checkbox drawn inside `rect`: the box is vertically
+/// centred and the label follows it with the reference gap.
+pub fn win_checkbox(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    checked: &mut bool,
+    label: &str,
+    style: CheckboxStyle,
+    p: &Palette,
+) -> egui::Response {
+    let (box_size, gap) = match style {
+        CheckboxStyle::Themed => (20.0, 11.0),
+        CheckboxStyle::Flat => (14.0, 19.0),
+    };
+    let response = ui.interact(
+        rect,
+        ui.id().with(("bar-check", label)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, label));
+    if response.clicked() {
+        *checked = !*checked;
+    }
+    let box_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + box_size / 2.0, rect.center().y - 2.0),
+        egui::vec2(box_size, box_size),
+    );
+    let painter = ui.painter();
+    match style {
+        CheckboxStyle::Themed => {
+            if *checked {
+                painter.rect_filled(box_rect, 4.0, WINDOWS_CHECKBOX_ACCENT);
+                check_mark(painter, box_rect, Color32::WHITE);
+            } else {
+                painter.rect(
+                    box_rect,
+                    4.0,
+                    p.surface,
+                    egui::Stroke::new(1.0_f32, p.frame_border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        CheckboxStyle::Flat => {
+            painter.rect(
+                box_rect,
+                0.0,
+                Color32::WHITE,
+                egui::Stroke::new(1.0_f32, p.frame_border),
+                egui::StrokeKind::Inside,
+            );
+            if *checked {
+                check_mark(painter, box_rect, p.text);
+            }
+        }
+    }
+    painter.text(
+        egui::pos2(box_rect.right() + gap, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        p.text,
+    );
+    response
+}
+
+fn check_mark(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let at = |x: f32, y: f32| rect.left_top() + egui::vec2(rect.width() * x, rect.height() * y);
+    painter.add(egui::Shape::line(
+        vec![at(0.2, 0.52), at(0.42, 0.74), at(0.8, 0.26)],
+        egui::Stroke::new(2.0_f32, color),
+    ));
+}
+
+/// Paints the WinForms combo arrow field (light square with a dark triangle)
+/// over a combo button.
+pub fn combo_arrow_field(
+    ui: &egui::Ui,
+    combo: egui::Rect,
+    field_width: f32,
+    field_fill: Color32,
+    arrow: Color32,
+) {
+    let field = egui::Rect::from_min_max(
+        egui::pos2(combo.right() - field_width - 1.0, combo.top() + 1.0),
+        egui::pos2(combo.right() - 1.0, combo.bottom() - 1.0),
+    );
+    ui.painter().rect_filled(field, 0.0, field_fill);
+    let center = egui::pos2(field.right() - 10.0, field.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(center.x - 4.0, center.y - 2.0),
+            egui::pos2(center.x + 4.0, center.y - 2.0),
+            egui::pos2(center.x, center.y + 3.0),
+        ],
+        arrow,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// Runs `add` inside an exact rectangle without moving the parent cursor.
 pub fn place(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui)) {
     place_with_layout(ui, rect, egui::Layout::top_down(egui::Align::Min), add);
 }
 
 /// Like [`place`], with an explicit layout for the child.
-pub fn place_with_layout(
+pub fn place_with_layout<R>(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     layout: egui::Layout,
-    add: impl FnOnce(&mut egui::Ui),
-) {
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    add(&mut child);
+    add(&mut child)
 }
 
 /// Adds `widget` at an exact rectangle without moving the parent cursor.

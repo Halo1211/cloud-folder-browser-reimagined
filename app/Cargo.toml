@@ -42,7 +42,7 @@ webdav-client = { path = "../crates/webdav-client" }
 yandex-disk = { path = "../crates/yandex-disk" }
 
 [dev-dependencies]
-egui_kittest = { version = "0.33", features = ["snapshot", "wgpu"] }
+egui_kittest = { version = "0.33", features = ["snapshot", "wgpu", "eframe"] }
 
 [lints]
 workspace = true
