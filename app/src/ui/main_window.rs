@@ -474,7 +474,9 @@ mod tests {
 
     #[test]
     fn dialogs_fit_the_window_without_clipped_text() -> Result<(), Box<dyn std::error::Error>> {
+        let only = std::env::var("CFB_AUDIT_CASE").ok();
         for case in [
+            "main-window",
             "settings",
             "accounts",
             "accounts-editor",
@@ -488,7 +490,13 @@ mod tests {
             "credential",
             "settings-export-backup",
         ] {
+            if only.as_deref().is_some_and(|only| only != case) {
+                continue;
+            }
             let problems = audit_dialog(case)?;
+            if problems.is_empty() {
+                eprintln!("audit {case}: OK");
+            }
             assert!(
                 problems.is_empty(),
                 "layout problems in dialog '{case}':\n{}",
@@ -553,6 +561,7 @@ mod tests {
                     message: "All downloads are finished.\nFailed: 1".into(),
                 },
             )),
+            "main-window" => None,
             "credential" => {
                 app.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
                     crate::events::CredentialRequest {
@@ -569,6 +578,8 @@ mod tests {
         if let Some(dialog) = dialog {
             app.dialogs.push(dialog);
         }
+        let show_main = case == "main-window";
+        let check_text = !show_main;
         let size = egui::vec2(1000.0, 625.0);
         let mut applied = false;
         let mut harness = Harness::builder().with_size(size).build_ui_state(
@@ -577,6 +588,9 @@ mod tests {
                     crate::theme::fonts::install_fonts(ui.ctx());
                     crate::theme::apply(ui.ctx(), crate::model::ThemeMode::Light);
                     applied = true;
+                }
+                if show_main {
+                    super::show(app, ui);
                 }
                 crate::ui::dialogs::show(app, ui.ctx());
             },
@@ -593,7 +607,7 @@ mod tests {
             let accesskit = node.accesskit_node();
             // Checkboxes carry the row name next to the box; their 13px box
             // is not where the text is drawn.
-            if accesskit.role() == egui::accesskit::Role::CheckBox {
+            if accesskit.role() == egui::accesskit::Role::CheckBox || !accesskit.has_bounds() {
                 continue;
             }
             let label = accesskit.label().unwrap_or_default();
@@ -602,10 +616,21 @@ mod tests {
                 problems.push(format!("outside window: [{label}] {rect:?}"));
                 continue;
             }
-            if label.is_empty() {
+            if let Some(parent) = node.parent() {
+                let parent_accesskit = parent.accesskit_node();
+                if parent_accesskit.has_bounds() {
+                    let parent_rect = parent.rect();
+                    if parent_rect.is_positive() && !parent_rect.expand(1.0).contains_rect(rect) {
+                        problems.push(format!(
+                            "outside parent: [{label}] {rect:?} not in {parent_rect:?}"
+                        ));
+                    }
+                }
+            }
+            if !check_text || label.is_empty() {
                 continue;
             }
-            let text_width = harness.ctx.fonts_mut(|fonts| {
+            let text = harness.ctx.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(
                         label.clone(),
@@ -613,13 +638,50 @@ mod tests {
                         egui::Color32::BLACK,
                     )
                     .size()
-                    .x
             });
-            if text_width > rect.width() * 1.1 + 4.0 {
+            if text.x > rect.width() + 4.0 {
                 problems.push(format!(
-                    "clipped text: [{label}] text {text_width:.0}px > box {:.0}px",
+                    "clipped text: [{label}] text {:.0}px > box {:.0}px",
+                    text.x,
                     rect.width()
                 ));
+            }
+            if text.y > rect.height() + 4.0 {
+                problems.push(format!(
+                    "clipped height: [{label}] text {:.0}px > box {:.0}px",
+                    text.y,
+                    rect.height()
+                ));
+            }
+            // Side-by-side siblings in one row should share a vertical center.
+            if let Some(parent) = node.parent() {
+                let my_id = accesskit.id();
+                for sibling in parent.children() {
+                    let sibling_accesskit = sibling.accesskit_node();
+                    if !sibling_accesskit.has_bounds()
+                        || sibling_accesskit.id() <= my_id
+                        || sibling_accesskit.role() == egui::accesskit::Role::CheckBox
+                    {
+                        continue;
+                    }
+                    let other = sibling.rect();
+                    let vertical_overlap =
+                        (rect.max.y.min(other.max.y) - rect.min.y.max(other.min.y)).max(0.0);
+                    let smaller = rect.height().min(other.height());
+                    let side_by_side = rect.max.x <= other.min.x || other.max.x <= rect.min.x;
+                    let center_delta = (rect.center().y - other.center().y).abs();
+                    if side_by_side
+                        && smaller > 0.0
+                        && vertical_overlap / smaller > 0.5
+                        && center_delta > 2.5
+                    {
+                        problems.push(format!(
+                            "misaligned: [{}] and [{}] centers differ by {center_delta:.1}px",
+                            label,
+                            sibling_accesskit.label().unwrap_or_default()
+                        ));
+                    }
+                }
             }
         }
         Ok(problems)

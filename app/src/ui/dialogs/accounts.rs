@@ -232,6 +232,19 @@ impl AccountsState {
     }
 }
 
+fn account_columns(width: f32) -> [f32; 4] {
+    // The status/provider/name columns keep the designer's 20/34/38 ratio;
+    // the account/server column gets the remainder, with a readable minimum.
+    let last = (width * 0.3).clamp(140.0, 260.0);
+    let rest = (width - last).max(0.0);
+    [
+        rest * 20.0 / 92.0,
+        rest * 34.0 / 92.0,
+        rest * 38.0 / 92.0,
+        last,
+    ]
+}
+
 fn set_accounts(app: &mut App, state: &mut AccountsState, accounts: Vec<Account>) {
     if let Some(snapshot) = &mut app.snapshot {
         snapshot.accounts.clone_from(&accounts);
@@ -351,21 +364,17 @@ fn account_grid(
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
     ui.painter().rect_filled(header, 0.0, p.surface_raised);
     let columns = ["Status", "Provider", "Account name", "Account / server"];
-    let widths = [0.2, 0.34, 0.38, 0.08];
+    let widths = account_columns(header.width());
     let mut x = header.left();
     for (index, label) in columns.iter().enumerate() {
-        let width = if index == 3 {
-            header.right() - x
-        } else {
-            header.width() * widths[index]
-        };
+        let width = widths[index];
         let cell = egui::Rect::from_min_size(
             egui::pos2(x, header.top()),
             egui::vec2(width, header.height()),
         );
-        place(ui, cell, |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(*label).strong().color(p.text));
+        place(ui, cell.shrink2(egui::vec2(6.0, 0.0)), |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(*label).strong().color(p.text)).truncate());
             });
         });
         x += width;
@@ -404,23 +413,19 @@ fn account_grid(
                 ];
                 let mut x = rect.left();
                 for (index, value) in values.iter().enumerate() {
-                    let width = if index == 3 {
-                        rect.right() - x
-                    } else {
-                        rect.width() * widths[index]
-                    };
+                    let width = widths[index];
                     let cell = egui::Rect::from_min_size(
                         egui::pos2(x, rect.top()),
                         egui::vec2(width, rect.height()),
                     );
-                    place(ui, cell, |ui| {
-                        ui.centered_and_justified(|ui| {
+                    place(ui, cell.shrink2(egui::vec2(6.0, 0.0)), |ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let text = if index == 0 && account.is_active {
                                 RichText::new(value).color(p.success)
                             } else {
                                 RichText::new(value).color(p.text)
                             };
-                            ui.label(text);
+                            ui.add(egui::Label::new(text).truncate());
                         });
                     });
                     x += width;

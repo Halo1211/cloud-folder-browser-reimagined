@@ -195,7 +195,7 @@ fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
         egui::Stroke::new(1.0_f32, p.border),
     );
     place(ui, rect.shrink2(egui::vec2(12.0, 0.0)), |ui| {
-        ui.centered_and_justified(|ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.label(RichText::new(title).size(14.0).strong().color(p.text));
         });
     });

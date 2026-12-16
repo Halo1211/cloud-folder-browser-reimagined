@@ -61,7 +61,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let _ = place_widget(
         ui,
         cells[6],
-        egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)),
+        egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)).truncate(),
     );
     if search.changed() || flat.changed() {
         app.main.apply_tree_options();

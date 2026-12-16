@@ -50,11 +50,11 @@ fn section_title(ui: &mut egui::Ui, p: &crate::theme::Palette, title: &str) {
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
-    place_widget(
-        ui,
-        rect,
-        egui::Label::new(RichText::new(title).size(14.0).strong().color(p.text)),
-    );
+    place(ui, rect, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(RichText::new(title).size(14.0).strong().color(p.text));
+        });
+    });
 }
 
 fn cloud_section(app: &mut App, ui: &mut egui::Ui) {

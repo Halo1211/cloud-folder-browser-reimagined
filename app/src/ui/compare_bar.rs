@@ -21,7 +21,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let _ = place_widget(
         ui,
         cells[0],
-        egui::Label::new(RichText::new(&app.main.status).color(p.muted)),
+        egui::Label::new(RichText::new(&app.main.status).color(p.muted)).truncate(),
     );
     let overlay = place_widget(
         ui,
