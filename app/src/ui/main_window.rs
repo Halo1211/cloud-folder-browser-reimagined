@@ -475,51 +475,68 @@ mod tests {
     #[test]
     fn dialogs_fit_the_window_without_clipped_text() -> Result<(), Box<dyn std::error::Error>> {
         let only = std::env::var("CFB_AUDIT_CASE").ok();
-        for case in [
-            "main-window",
-            "settings",
-            "accounts",
-            "accounts-editor",
-            "foglink",
-            "download-history",
-            "sync-results",
-            "share-editor",
-            "delete-share",
-            "sync-preview",
-            "downloads-finished",
-            "credential",
-            "settings-export-backup",
-        ] {
-            if only.as_deref().is_some_and(|only| only != case) {
-                continue;
+        for size in [egui::vec2(1000.0, 625.0), egui::vec2(900.0, 560.0)] {
+            for case in [
+                "main-window",
+                "settings",
+                "settings-dns",
+                "settings-advanced",
+                "accounts",
+                "accounts-editor",
+                "foglink",
+                "download-history",
+                "sync-results",
+                "share-editor",
+                "delete-share",
+                "sync-preview",
+                "downloads-finished",
+                "credential",
+                "settings-export-backup",
+            ] {
+                if only.as_deref().is_some_and(|only| only != case) {
+                    continue;
+                }
+                let problems = audit_dialog(case, size)?;
+                if problems.is_empty() {
+                    eprintln!("audit {case} at {}x{}: OK", size.x, size.y);
+                }
+                assert!(
+                    problems.is_empty(),
+                    "layout problems in '{case}' at {}x{}:\n{}",
+                    size.x,
+                    size.y,
+                    problems.join("\n")
+                );
             }
-            let problems = audit_dialog(case)?;
-            if problems.is_empty() {
-                eprintln!("audit {case}: OK");
-            }
-            assert!(
-                problems.is_empty(),
-                "layout problems in dialog '{case}':\n{}",
-                problems.join("\n")
-            );
         }
         Ok(())
     }
 
-    /// Opens one dialog at the default window size and reports widgets that
-    /// fall outside the window or labels wider than their box.
-    fn audit_dialog(case: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    /// Opens one dialog at `size` and reports widgets that fall outside the
+    /// window or their parent, clipped text and misaligned rows.
+    fn audit_dialog(
+        case: &str,
+        size: egui::Vec2,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::ui::dialogs::{
             Dialog, accounts, download_history, fog_link, settings, share_editor, sync_preview,
             sync_results,
         };
         let ctx = egui::Context::default();
         let mut app = test_app(&ctx)?;
-        let mut click: Option<&str> = None;
+        let mut clicks: Vec<&str> = Vec::new();
         let dialog = match case {
             "settings" => Some(Dialog::Settings(settings::SettingsState::new(&app))),
+            "settings-dns" => {
+                clicks.push("DNS and proxy");
+                Some(Dialog::Settings(settings::SettingsState::new(&app)))
+            }
+            "settings-advanced" => {
+                clicks.push("Advanced");
+                Some(Dialog::Settings(settings::SettingsState::new(&app)))
+            }
             "settings-export-backup" => {
-                click = Some("Export backup");
+                clicks.push("Export backup");
                 Some(Dialog::Settings(settings::SettingsState::new(&app)))
             }
             "accounts" => Some(Dialog::Accounts(accounts::AccountsState::new(&app))),
@@ -580,7 +597,6 @@ mod tests {
         }
         let show_main = case == "main-window";
         let check_text = !show_main;
-        let size = egui::vec2(1000.0, 625.0);
         let mut applied = false;
         let mut harness = Harness::builder().with_size(size).build_ui_state(
             move |ui, app: &mut App| {
@@ -597,11 +613,17 @@ mod tests {
             app,
         );
         harness.run_steps(5);
-        if let Some(label) = click {
-            harness.get_by_label(label).click();
-            harness.run_steps(4);
+        if !clicks.is_empty() {
+            for label in clicks {
+                harness.get_by_label(label).click();
+                harness.run_steps(4);
+            }
         }
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        // At the minimum window size dialog bodies scroll, so content below
+        // the window is expected; there we still require the visible chrome
+        // (footer buttons) to fit and audit everything inside the window.
+        let strict_window = size.y >= 625.0 || case == "main-window";
         let mut problems = Vec::new();
         for node in harness.get_all_by_label_contains("") {
             let accesskit = node.accesskit_node();
@@ -613,6 +635,9 @@ mod tests {
             let label = accesskit.label().unwrap_or_default();
             let rect = node.rect();
             if !window.expand(0.5).contains_rect(rect) {
+                if !strict_window {
+                    continue;
+                }
                 problems.push(format!("outside window: [{label}] {rect:?}"));
                 continue;
             }
@@ -680,6 +705,22 @@ mod tests {
                             label,
                             sibling_accesskit.label().unwrap_or_default()
                         ));
+                    }
+                }
+            }
+        }
+        if !strict_window {
+            // The modal chrome must still fit even when the body scrolls.
+            for label in [
+                "Done", "Cancel", "Close", "Continue", "Save", "Export", "Open", "Yes", "No",
+            ] {
+                for node in harness.query_all_by_label(label) {
+                    if node.accesskit_node().role() != egui::accesskit::Role::Button {
+                        continue;
+                    }
+                    let rect = node.rect();
+                    if !window.contains_rect(rect) {
+                        problems.push(format!("footer button outside window: [{label}] {rect:?}"));
                     }
                 }
             }
