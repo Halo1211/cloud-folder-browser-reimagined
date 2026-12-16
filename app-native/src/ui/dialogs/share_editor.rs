@@ -5,7 +5,7 @@ use eframe::egui::{self, RichText, TextEdit};
 use crate::{
     app::App,
     model::Share,
-    ui::dialogs::{DialogOutcome, FooterAction, footer},
+    ui::dialogs::{Dialog, FooterAction, footer},
 };
 
 pub struct ShareEditorState {
@@ -42,14 +42,16 @@ pub fn show_editor(
     ctx: &egui::Context,
     app: &mut App,
     state: &mut ShareEditorState,
-) -> DialogOutcome {
+    opened: &mut Vec<Dialog>,
+) -> bool {
+    let _ = opened;
     let p = app.palette();
     let title = if state.existing.is_some() {
         "Edit link"
     } else {
         "Add link"
     };
-    let mut outcome = DialogOutcome::Keep;
+    let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("share-editor")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.text));
@@ -73,17 +75,17 @@ pub fn show_editor(
         match footer(ui, &p, state.busy) {
             Some(FooterAction::Save) => {
                 if save(app, state) {
-                    outcome = DialogOutcome::Close;
+                    keep = false;
                 }
             }
-            Some(FooterAction::Cancel) => outcome = DialogOutcome::Close,
+            Some(FooterAction::Cancel) => keep = false,
             None => {}
         }
     });
     if modal.should_close() && !state.busy {
-        outcome = DialogOutcome::Close;
+        keep = false;
     }
-    outcome
+    keep
 }
 
 fn save(app: &mut App, state: &mut ShareEditorState) -> bool {
@@ -133,13 +135,9 @@ fn save(app: &mut App, state: &mut ShareEditorState) -> bool {
     }
 }
 
-pub fn show_delete(
-    ctx: &egui::Context,
-    app: &mut App,
-    state: &mut DeleteShareState,
-) -> DialogOutcome {
+pub fn show_delete(ctx: &egui::Context, app: &mut App, state: &mut DeleteShareState) -> bool {
     let p = app.palette();
-    let mut outcome = DialogOutcome::Keep;
+    let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("delete-share")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
@@ -152,7 +150,7 @@ pub fn show_delete(
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(crate::ui::subtle_button("Cancel", &p)).clicked() {
-                outcome = DialogOutcome::Close;
+                keep = false;
             }
             if ui
                 .add(egui::Button::new(RichText::new("Delete").color(p.accent_text)).fill(p.danger))
@@ -168,7 +166,7 @@ pub fn show_delete(
                 match result {
                     Ok(()) => {
                         refresh_snapshot(app);
-                        outcome = DialogOutcome::Close;
+                        keep = false;
                     }
                     Err(error) => app.toast(error, true),
                 }
@@ -176,9 +174,9 @@ pub fn show_delete(
         });
     });
     if modal.should_close() {
-        outcome = DialogOutcome::Close;
+        keep = false;
     }
-    outcome
+    keep
 }
 
 /// Re-reads the snapshot after a backend mutation.

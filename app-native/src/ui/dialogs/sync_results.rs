@@ -1,0 +1,727 @@
+//! `SyncFilesForm` ("Sync results"): files to transfer, transfer actions and
+//! the transfer queue with progress, speed and ETA per job.
+
+use eframe::egui::{self, Align, Layout, RichText, TextEdit};
+
+use crate::{
+    app::App,
+    backend::DownloadProgressEvent,
+    format::{format_count, format_eta, format_size, format_speed, progress_percent},
+    model::{
+        CloudImportPreview, ComparisonRow, DownloadJobStatus, FileNode, NodeKind, SyncPlanAction,
+        TransferAction, TransferJob,
+    },
+    ui::dialogs::Dialog,
+    widgets::file_tree::{FileTree, FileTreeOptions, TreeMenu},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferJobAction {
+    pub action: TransferAction,
+    pub label: &'static str,
+}
+
+/// The control actions a queue row validly offers for its status. Finished
+/// rows have no live control left; recovery goes through download history.
+pub fn transfer_job_actions(status: DownloadJobStatus) -> Vec<TransferJobAction> {
+    match status {
+        DownloadJobStatus::Queued | DownloadJobStatus::Downloading => vec![
+            TransferJobAction {
+                action: TransferAction::Pause,
+                label: "Pause",
+            },
+            TransferJobAction {
+                action: TransferAction::Cancel,
+                label: "Cancel",
+            },
+        ],
+        DownloadJobStatus::Paused => vec![
+            TransferJobAction {
+                action: TransferAction::Resume,
+                label: "Resume",
+            },
+            TransferJobAction {
+                action: TransferAction::Cancel,
+                label: "Cancel",
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Ids bulk-pause may act on: only queued/downloading jobs.
+pub fn pausable_job_ids(jobs: &[TransferJob]) -> Vec<String> {
+    jobs.iter()
+        .filter(|job| {
+            matches!(
+                job.status,
+                DownloadJobStatus::Downloading | DownloadJobStatus::Queued
+            )
+        })
+        .map(|job| job.id.clone())
+        .collect()
+}
+
+fn transfer_tree(rows: &[ComparisonRow]) -> Vec<FileNode> {
+    fn find_folder_mut<'a>(nodes: &'a mut Vec<FileNode>, path: &str) -> Option<&'a mut FileNode> {
+        let id = format!("folder:{path}");
+        for node in nodes {
+            if node.id == id {
+                return Some(node);
+            }
+            if let Some(found) = find_folder_mut(&mut node.children, path) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn ensure_folder(roots: &mut Vec<FileNode>, path: &str) {
+        if find_folder_mut(roots, path).is_some() {
+            return;
+        }
+        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let name = segments.last().copied().unwrap_or(path);
+        let folder = FileNode {
+            id: format!("folder:{path}"),
+            name: name.into(),
+            kind: NodeKind::Folder,
+            created_utc: String::new(),
+            modified_utc: String::new(),
+            size_bytes: 0,
+            check_state: Some(crate::model::CheckState::Checked),
+            children: Vec::new(),
+        };
+        if segments.len() <= 1 {
+            roots.push(folder);
+            return;
+        }
+        let parent_path = format!("/{}", segments[..segments.len() - 1].join("/"));
+        ensure_folder(roots, &parent_path);
+        if let Some(parent) = find_folder_mut(roots, &parent_path) {
+            parent.children.push(folder);
+        }
+    }
+
+    let mut roots = Vec::new();
+    for row in rows {
+        if row.action == SyncPlanAction::Skip {
+            continue;
+        }
+        let slash = row.cloud_path.rfind('/').unwrap_or(0);
+        let dir = if slash > 0 {
+            &row.cloud_path[..slash]
+        } else {
+            "/"
+        };
+        let file = FileNode {
+            id: row.id.clone(),
+            // The backend only honours a renamed target for Rename rows.
+            name: if row.action == SyncPlanAction::Rename {
+                if row.target_name.is_empty() {
+                    row.file_name.clone()
+                } else {
+                    row.target_name.clone()
+                }
+            } else {
+                row.file_name.clone()
+            },
+            kind: NodeKind::File,
+            created_utc: row.created_utc.clone(),
+            modified_utc: row.modified_utc.clone(),
+            size_bytes: row.size_bytes,
+            check_state: Some(crate::model::CheckState::Checked),
+            children: Vec::new(),
+        };
+        if dir == "/" {
+            roots.push(file);
+        } else {
+            ensure_folder(&mut roots, dir);
+            if let Some(folder) = find_folder_mut(&mut roots, dir) {
+                folder.children.push(file);
+            }
+        }
+    }
+    roots
+}
+
+fn status_from(event: &str) -> Option<DownloadJobStatus> {
+    match event {
+        "Queued" => Some(DownloadJobStatus::Queued),
+        "Downloading" => Some(DownloadJobStatus::Downloading),
+        "Paused" => Some(DownloadJobStatus::Paused),
+        "Completed" => Some(DownloadJobStatus::Completed),
+        "Skipped" => Some(DownloadJobStatus::Skipped),
+        "Failed" => Some(DownloadJobStatus::Failed),
+        _ => None,
+    }
+}
+
+pub struct SyncResultsState {
+    pub queue: Vec<TransferJob>,
+    pub tree: FileTree,
+    pub filter: String,
+    pub flat: bool,
+    pub route_id: String,
+    pub progress_label: String,
+    pub import_confirm: Option<(Vec<String>, CloudImportPreview)>,
+}
+
+impl SyncResultsState {
+    pub fn new(app: &App) -> Self {
+        let rows = app
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.comparison.clone())
+            .unwrap_or_default();
+        let queue = match &app.service {
+            Ok(service) => service.list_queue().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let route_id = app
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.settings.preferred_debrid_route_id.clone())
+            .unwrap_or_default();
+        let mut tree = FileTree::new(true);
+        tree.set_data(&transfer_tree(&rows), false, false);
+        let mut state = Self {
+            queue,
+            tree,
+            filter: String::new(),
+            flat: false,
+            route_id,
+            progress_label: "No transfer started yet".into(),
+            import_confirm: None,
+        };
+        state.update_progress_label();
+        state
+    }
+
+    pub fn summary(&self) -> String {
+        if self.queue.is_empty() {
+            return "No files queued yet. Choose Download selected files to start.".into();
+        }
+        let active = self
+            .queue
+            .iter()
+            .filter(|job| {
+                matches!(
+                    job.status,
+                    DownloadJobStatus::Downloading | DownloadJobStatus::Queued
+                )
+            })
+            .count();
+        let total: u64 = self.queue.iter().map(|job| job.total_bytes).sum();
+        let done: u64 = self.queue.iter().map(|job| job.bytes_downloaded).sum();
+        format!(
+            "{} job(s), {active} active — {} of {} transferred",
+            self.queue.len(),
+            format_size(done),
+            format_size(total)
+        )
+    }
+
+    pub fn update_progress_label(&mut self) {
+        match self
+            .queue
+            .iter()
+            .find(|job| job.status == DownloadJobStatus::Downloading)
+        {
+            Some(job) => {
+                self.progress_label = format!(
+                    "{} — {}, ETA {}",
+                    job.file_name,
+                    format_speed(job.bytes_per_second),
+                    format_eta(job.eta_seconds)
+                );
+            }
+            None => {
+                if self.queue.is_empty() {
+                    self.progress_label = "No transfer started yet".into();
+                }
+            }
+        }
+    }
+
+    /// Applies one coalesced progress event from the download manager.
+    pub fn apply_progress(&mut self, event: &DownloadProgressEvent) {
+        if let Some(job) = self.queue.iter_mut().find(|job| job.id == event.job_id) {
+            if let Some(status) = status_from(&event.status) {
+                job.status = status;
+            }
+            job.bytes_downloaded = event.bytes_transferred;
+            if let Some(total) = event.total_bytes {
+                job.total_bytes = total;
+            }
+            job.bytes_per_second = event.bytes_per_second;
+            job.eta_seconds = event.eta_seconds.unwrap_or(0);
+            job.error.clone_from(&event.error);
+        }
+        self.update_progress_label();
+    }
+}
+
+pub fn show(
+    ctx: &egui::Context,
+    app: &mut App,
+    state: &mut SyncResultsState,
+    opened: &mut Vec<Dialog>,
+) -> bool {
+    let p = app.palette();
+    let width = (ctx.screen_rect().width() - 80.0).min(1180.0);
+    let height = (ctx.screen_rect().height() - 80.0).min(760.0);
+    let mut keep = true;
+    let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
+        ui.set_width(width);
+        ui.set_height(height);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Sync results")
+                    .size(16.0)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let _ = ui.add(crate::ui::subtle_button("Settings", &p));
+            });
+        });
+        ui.separator();
+
+        let workspace_height = (height - 320.0).max(220.0);
+        let left_width = width * 0.55;
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_width, workspace_height),
+                Layout::top_down(Align::Min),
+                |ui| files_panel(ui, state, &p),
+            );
+            ui.add_space(8.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), workspace_height),
+                Layout::top_down(Align::Min),
+                |ui| actions_panel(ui, app, state, opened),
+            );
+        });
+        ui.separator();
+        queue_panel(ui, app, state, &p, height);
+    });
+    if modal.should_close() {
+        keep = false;
+    }
+    if let Some((paths, preview)) = state.import_confirm.clone() {
+        let mb = (preview.total_bytes as f64 / 10_000.0).round() / 100.0;
+        let confirm = egui::Modal::new(egui::Id::new("import-confirm")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(format!(
+                "{} new files found. Size: {mb} MB. Download?",
+                preview.file_count
+            ));
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(crate::ui::primary_button("Yes", &p)).clicked() {
+                    let result = match &app.service {
+                        Ok(service) => service.import_to_cloud_storage(&paths),
+                        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
+                    };
+                    match result {
+                        Ok(result) => app.toast(
+                            if result.message.is_empty() {
+                                "Finished".to_owned()
+                            } else {
+                                result.message
+                            },
+                            false,
+                        ),
+                        Err(error) => app.toast(error.to_string(), true),
+                    }
+                    state.import_confirm = None;
+                }
+                if ui.add(crate::ui::subtle_button("No", &p)).clicked() {
+                    state.import_confirm = None;
+                }
+            });
+        });
+        if confirm.should_close() {
+            state.import_confirm = None;
+        }
+    }
+    keep
+}
+
+fn files_panel(ui: &mut egui::Ui, state: &mut SyncResultsState, p: &crate::theme::Palette) {
+    ui.label(
+        RichText::new("Files to transfer")
+            .size(14.0)
+            .strong()
+            .color(p.text),
+    );
+    let filter = ui.add_sized(
+        [ui.available_width(), 24.0],
+        TextEdit::singleline(&mut state.filter).hint_text("Filter files by name"),
+    );
+    if filter.changed() {
+        state.tree.set_options(FileTreeOptions {
+            filter: state.filter.trim().to_lowercase(),
+            flat: state.flat,
+            ..FileTreeOptions::default()
+        });
+    }
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0_f32, p.frame_border))
+        .show(ui, |ui| {
+            let height = (ui.available_height() - 4.0).max(120.0);
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                let _ = state.tree.show(ui, p, TreeMenu::Cloud);
+            });
+        });
+}
+
+fn actions_panel(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    state: &mut SyncResultsState,
+    opened: &mut Vec<Dialog>,
+) {
+    let p = app.palette();
+    ui.label(
+        RichText::new("Transfer actions")
+            .size(14.0)
+            .strong()
+            .color(p.text),
+    );
+    ui.label(RichText::new(state.summary()).color(p.muted));
+    if ui.checkbox(&mut state.flat, "Flat file list").changed() {
+        state.tree.set_options(FileTreeOptions {
+            filter: state.filter.trim().to_lowercase(),
+            flat: state.flat,
+            ..FileTreeOptions::default()
+        });
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Download route").strong().color(p.text));
+    let routes = app
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.routes.clone())
+        .unwrap_or_default();
+    egui::ComboBox::from_id_salt("results-route")
+        .width(ui.available_width())
+        .selected_text(
+            routes
+                .iter()
+                .find(|route| route.id == state.route_id)
+                .map(|route| route.name.clone())
+                .unwrap_or_else(|| "Automatic".into()),
+        )
+        .show_ui(ui, |ui| {
+            for route in &routes {
+                ui.selectable_value(&mut state.route_id, route.id.clone(), &route.name);
+            }
+        });
+    ui.add_space(4.0);
+    if ui
+        .add_sized(
+            [ui.available_width(), 26.0],
+            crate::ui::subtle_button("Export JDownloader links", &p),
+        )
+        .clicked()
+    {
+        match &app.service {
+            Ok(service) => match service.export_jdownloader() {
+                Ok(path) => app.toast(format!("JDownloader archive saved: {path}"), false),
+                Err(error) => app.toast(error.to_string(), true),
+            },
+            Err(error) => app.toast(error.clone(), true),
+        }
+    }
+    if ui
+        .add_sized(
+            [ui.available_width(), 26.0],
+            crate::ui::subtle_button("Import to cloud storage", &p),
+        )
+        .clicked()
+    {
+        import_to_cloud(app, state, opened);
+    }
+    if ui
+        .add_sized(
+            [ui.available_width(), 26.0],
+            crate::ui::primary_button("Download selected files", &p),
+        )
+        .clicked()
+    {
+        start_transfers(app, state);
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Transfer progress").strong().color(p.text));
+    ui.label(RichText::new(&state.progress_label).color(p.muted));
+    for job in state.queue.iter().take(4) {
+        let percent = progress_percent(job.bytes_downloaded, job.total_bytes);
+        ui.label(
+            RichText::new(format!(
+                "{} — {:.1}% · {} · ETA {} ({:?})",
+                job.file_name,
+                percent,
+                format_speed(job.bytes_per_second),
+                format_eta(job.eta_seconds),
+                job.status
+            ))
+            .size(11.5)
+            .color(p.muted),
+        );
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, p.surface_raised);
+        let mut fill = rect;
+        fill.set_width(rect.width() * (percent as f32 / 100.0));
+        ui.painter().rect_filled(fill, 2.0, p.accent);
+    }
+    if ui
+        .add_sized(
+            [ui.available_width(), 26.0],
+            egui::Button::new(RichText::new("Pause downloads").color(p.danger))
+                .fill(p.surface_raised)
+                .stroke(egui::Stroke::new(1.0_f32, p.danger)),
+        )
+        .clicked()
+    {
+        pause_all(app, state);
+    }
+}
+
+fn import_to_cloud(app: &mut App, state: &mut SyncResultsState, opened: &mut Vec<Dialog>) {
+    let rows = app
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.comparison.clone())
+        .unwrap_or_default();
+    let path_by_id: std::collections::HashMap<&str, &str> = rows
+        .iter()
+        .map(|row| (row.id.as_str(), row.cloud_path.as_str()))
+        .collect();
+    let paths: Vec<String> = state
+        .tree
+        .checked_file_paths()
+        .iter()
+        .filter_map(|id| path_by_id.get(id.as_str()).map(|path| (*path).to_owned()))
+        .collect();
+    if paths.is_empty() {
+        app.toast("No files checked!", true);
+        return;
+    }
+    let preview = match &app.service {
+        Ok(service) => service.cloud_import_preview(&paths),
+        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
+    };
+    match preview {
+        Ok(preview) => {
+            if preview.provider == "None" || preview.needs_account {
+                let _ = opened;
+                app.toast("Sign in to an account first.", true);
+                return;
+            }
+            state.import_confirm = Some((paths, preview));
+        }
+        Err(error) => app.toast(error.to_string(), true),
+    }
+}
+
+fn start_transfers(app: &mut App, state: &mut SyncResultsState) {
+    let Some(snapshot) = &mut app.snapshot else {
+        return;
+    };
+    let mut settings = snapshot.settings.clone();
+    settings
+        .preferred_debrid_route_id
+        .clone_from(&state.route_id);
+    let service = match &app.service {
+        Ok(service) => service,
+        Err(error) => {
+            app.toast(error.clone(), true);
+            return;
+        }
+    };
+    match service.save_settings(settings) {
+        Ok(saved) => {
+            snapshot.settings = saved;
+            match service.start_transfers() {
+                Ok(queue) => {
+                    let count = queue.len();
+                    state.queue = queue;
+                    state.update_progress_label();
+                    app.main
+                        .set_status(format!("{count} transfer(s) queued"), Some(0.0));
+                }
+                Err(error) => app.toast(error.to_string(), true),
+            }
+        }
+        Err(error) => app.toast(error.to_string(), true),
+    }
+}
+
+fn pause_all(app: &mut App, state: &mut SyncResultsState) {
+    let ids = pausable_job_ids(&state.queue);
+    for id in ids {
+        if let Ok(service) = &app.service {
+            let _ = service.control_transfer(&id, TransferAction::Pause);
+        }
+    }
+    if let Ok(service) = &app.service {
+        match service.list_queue() {
+            Ok(queue) => state.queue = queue,
+            Err(error) => app.toast(error.to_string(), true),
+        }
+    }
+    state.progress_label = "Downloads paused".into();
+}
+
+fn queue_panel(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    state: &mut SyncResultsState,
+    p: &crate::theme::Palette,
+    height: f32,
+) {
+    ui.label(
+        RichText::new("Transfer queue")
+            .size(14.0)
+            .strong()
+            .color(p.text),
+    );
+    let max_height = (height - 560.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("results-queue")
+                .striped(true)
+                .spacing(egui::vec2(8.0, 4.0))
+                .show(ui, |ui| {
+                    for label in [
+                        "File", "Status", "Progress", "Speed", "ETA", "Route", "Segments", "",
+                    ] {
+                        ui.label(RichText::new(label).strong().color(p.text));
+                    }
+                    ui.end_row();
+                    let mut control: Option<(String, TransferAction)> = None;
+                    for job in &state.queue {
+                        ui.label(&job.file_name);
+                        ui.label(format!("{:?}", job.status));
+                        let percent = progress_percent(job.bytes_downloaded, job.total_bytes);
+                        ui.vertical(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(150.0, 12.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 2.0, p.surface_raised);
+                            let mut fill = rect;
+                            fill.set_width(rect.width() * (percent as f32 / 100.0));
+                            ui.painter().rect_filled(fill, 2.0, p.accent);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{percent:.1}% ({} / {})",
+                                    format_count(job.bytes_downloaded),
+                                    format_count(job.total_bytes)
+                                ))
+                                .size(11.0)
+                                .color(p.muted),
+                            );
+                        });
+                        ui.label(format_speed(job.bytes_per_second));
+                        ui.label(format_eta(job.eta_seconds));
+                        ui.label(&job.route_name);
+                        ui.label(job.segments.to_string());
+                        ui.horizontal(|ui| {
+                            for action in transfer_job_actions(job.status) {
+                                if ui.button(action.label).clicked() {
+                                    control = Some((job.id.clone(), action.action));
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    if let Some((id, action)) = control {
+                        match &app.service {
+                            Ok(service) => match service.control_transfer(&id, action) {
+                                Ok(queue) => state.queue = queue,
+                                Err(error) => app.toast(error.to_string(), true),
+                            },
+                            Err(error) => app.toast(error.clone(), true),
+                        }
+                    }
+                });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pausable_job_ids, transfer_job_actions};
+    use crate::model::{DownloadJobStatus, TransferAction, TransferJob};
+
+    fn actions_for(status: DownloadJobStatus) -> Vec<TransferAction> {
+        transfer_job_actions(status)
+            .into_iter()
+            .map(|action| action.action)
+            .collect()
+    }
+
+    #[test]
+    fn offers_pause_and_cancel_while_queued_or_downloading() {
+        for status in [DownloadJobStatus::Queued, DownloadJobStatus::Downloading] {
+            assert_eq!(
+                actions_for(status),
+                vec![TransferAction::Pause, TransferAction::Cancel]
+            );
+        }
+    }
+
+    #[test]
+    fn offers_resume_and_cancel_for_a_paused_transfer() {
+        assert_eq!(
+            actions_for(DownloadJobStatus::Paused),
+            vec![TransferAction::Resume, TransferAction::Cancel]
+        );
+    }
+
+    #[test]
+    fn offers_no_control_actions_for_finished_transfers() {
+        for status in [
+            DownloadJobStatus::Completed,
+            DownloadJobStatus::Failed,
+            DownloadJobStatus::Skipped,
+        ] {
+            assert!(actions_for(status).is_empty());
+        }
+    }
+
+    #[test]
+    fn selects_only_queued_and_downloading_jobs_for_bulk_pause() {
+        let statuses = [
+            DownloadJobStatus::Queued,
+            DownloadJobStatus::Downloading,
+            DownloadJobStatus::Paused,
+            DownloadJobStatus::Completed,
+            DownloadJobStatus::Failed,
+        ];
+        let jobs: Vec<TransferJob> = statuses
+            .iter()
+            .enumerate()
+            .map(|(index, status)| TransferJob {
+                id: format!("job-{index}"),
+                file_name: String::new(),
+                cloud_path: String::new(),
+                save_path: String::new(),
+                status: *status,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                bytes_per_second: 0,
+                eta_seconds: 0,
+                route_id: String::new(),
+                route_name: String::new(),
+                segments: 0,
+                error: String::new(),
+            })
+            .collect();
+        assert_eq!(pausable_job_ids(&jobs), ["job-0", "job-1"]);
+    }
+}

@@ -19,7 +19,7 @@ pub struct App {
     pub(crate) service: Result<AppService, String>,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) main: MainWindowState,
-    pub(crate) dialog: Option<Dialog>,
+    pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
     pub(crate) toasts: Vec<Toast>,
 }
 
@@ -55,7 +55,7 @@ impl App {
             service,
             snapshot,
             main,
-            dialog: None,
+            dialogs: Vec::new(),
             toasts: Vec::new(),
         }
     }

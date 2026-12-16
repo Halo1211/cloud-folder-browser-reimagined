@@ -1,41 +1,45 @@
-//! Modal dialog host.
+//! Modal dialog stack.
 //!
-//! One regular dialog is open at a time; the credential prompt is drawn on
-//! top of it because a provider can ask for a password at any moment.
+//! Dialogs are processed bottom to top; a dialog may open another one on top
+//! of itself (for example Accounts from Sync results). The credential prompt
+//! is a separate overlay because a provider can ask for a password at any
+//! moment, over any dialog.
 
 use eframe::egui;
 
 use crate::app::App;
 
 pub mod share_editor;
+pub mod sync_preview;
+pub mod sync_results;
 
 pub enum Dialog {
     ShareEditor(share_editor::ShareEditorState),
     DeleteShare(share_editor::DeleteShareState),
-}
-
-pub enum DialogOutcome {
-    Keep,
-    Close,
-    Open(Box<Dialog>),
+    SyncPreview(sync_preview::SyncPreviewState),
+    SyncResults(sync_results::SyncResultsState),
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    let Some(mut dialog) = app.dialog.take() else {
-        return;
-    };
-    let outcome = match &mut dialog {
-        Dialog::ShareEditor(state) => share_editor::show_editor(ctx, app, state),
-        Dialog::DeleteShare(state) => share_editor::show_delete(ctx, app, state),
-    };
-    match outcome {
-        DialogOutcome::Keep => app.dialog = Some(dialog),
-        DialogOutcome::Close => {}
-        DialogOutcome::Open(next) => app.dialog = Some(*next),
+    let mut current = std::mem::take(&mut app.dialogs);
+    let mut next = Vec::with_capacity(current.len());
+    for mut dialog in current.drain(..) {
+        let mut opened = Vec::new();
+        let keep = match &mut dialog {
+            Dialog::ShareEditor(state) => share_editor::show_editor(ctx, app, state, &mut opened),
+            Dialog::DeleteShare(state) => share_editor::show_delete(ctx, app, state),
+            Dialog::SyncPreview(state) => sync_preview::show(ctx, app, state, &mut opened),
+            Dialog::SyncResults(state) => sync_results::show(ctx, app, state, &mut opened),
+        };
+        if keep {
+            next.push(dialog);
+        }
+        next.extend(opened);
     }
+    app.dialogs = next;
 }
 
-/// Standard right-aligned footer. Returns true when the dialog should close.
+/// Standard right-aligned footer.
 pub fn footer(ui: &mut egui::Ui, p: &crate::theme::Palette, busy: bool) -> Option<FooterAction> {
     let mut action = None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

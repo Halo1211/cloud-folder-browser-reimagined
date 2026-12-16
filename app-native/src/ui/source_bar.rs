@@ -77,7 +77,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
             });
     });
     if place_widget(ui, cells[1], subtle_button("Add", &p)).clicked() {
-        app.dialog = Some(crate::ui::dialogs::Dialog::ShareEditor(
+        app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
             crate::ui::dialogs::share_editor::ShareEditorState::new(None),
         ));
     }
@@ -86,7 +86,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
             .iter()
             .find(|share| share.id == app.main.selected_share_id)
             .cloned();
-        app.dialog = Some(crate::ui::dialogs::Dialog::ShareEditor(
+        app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
             crate::ui::dialogs::share_editor::ShareEditorState::new(existing),
         ));
     }
@@ -99,7 +99,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
                 .find(|share| share.id == app.main.selected_share_id)
                 .cloned()
         {
-            app.dialog = Some(crate::ui::dialogs::Dialog::DeleteShare(
+            app.dialogs.push(crate::ui::dialogs::Dialog::DeleteShare(
                 crate::ui::dialogs::share_editor::DeleteShareState { share },
             ));
         }

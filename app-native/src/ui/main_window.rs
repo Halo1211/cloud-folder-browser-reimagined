@@ -261,10 +261,10 @@ mod tests {
         let add = harness.get_by_label("Add");
         add.click();
         harness.run();
-        assert!(harness.state().dialog.is_some());
+        assert!(!harness.state().dialogs.is_empty());
         harness.get_by_label("Cancel").click();
         harness.run();
-        assert!(harness.state().dialog.is_none());
+        assert!(harness.state().dialogs.is_empty());
         Ok(())
     }
 }
