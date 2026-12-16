@@ -570,12 +570,9 @@ pub fn show(
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("download-manager")).show(ctx, |ui| {
         ui.set_width(width);
-        ui.label(
-            RichText::new("Persistent download history")
-                .size(16.0)
-                .strong()
-                .color(p.text),
-        );
+        if crate::ui::dialogs::dialog_header(ui, "Persistent download history", &p) {
+            keep = false;
+        }
         ui.label(
             RichText::new("Interrupted HTTP downloads keep their .part file and can be resumed.")
                 .color(p.muted),

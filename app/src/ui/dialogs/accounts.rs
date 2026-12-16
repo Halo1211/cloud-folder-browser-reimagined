@@ -268,12 +268,9 @@ pub fn show(
     let mut confirm = state.confirm_remove.take();
     let modal = egui::Modal::new(egui::Id::new("accounts")).show(ctx, |ui| {
         ui.set_width(760.0);
-        ui.label(
-            RichText::new("Cloud accounts")
-                .size(16.0)
-                .strong()
-                .color(p.text),
-        );
+        if crate::ui::dialogs::dialog_header(ui, "Cloud accounts", &p) {
+            keep = false;
+        }
         ui.label(
             RichText::new(
                 "Cloud storage and debrid accounts stay separate, encrypted, and easy to switch.",
@@ -488,7 +485,9 @@ fn editor_modal(
     };
     let modal = egui::Modal::new(egui::Id::new("account-editor")).show(ctx, |ui| {
         ui.set_width(520.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+        if crate::ui::dialogs::dialog_header(ui, title, &p) {
+            keep = false;
+        }
         ui.separator();
         ui.label(RichText::new("Provider").color(p.text));
         egui::ComboBox::from_id_salt("account-provider")

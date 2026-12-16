@@ -448,12 +448,10 @@ fn settings_main(
     max_height: f32,
     keep: &mut bool,
 ) {
-    ui.label(
-        RichText::new("Download and network settings")
-            .size(16.0)
-            .strong()
-            .color(p.text),
-    );
+    ui.add_space(4.0);
+    if crate::ui::dialogs::dialog_header(ui, "Download and network settings", p) {
+        *keep = false;
+    }
     ui.add_space(4.0);
     route_bar(ui, p, state, routes);
     ui.add_space(6.0);

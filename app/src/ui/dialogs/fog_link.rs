@@ -64,7 +64,9 @@ pub fn show(ctx: &egui::Context, app: &mut App, state: &mut FogLinkState) -> boo
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("fog-link")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(RichText::new("FogLink").size(15.0).strong().color(p.text));
+        if crate::ui::dialogs::dialog_header(ui, "FogLink", &p) {
+            keep = false;
+        }
         ui.separator();
         // Designer label keeps the original "adress" spelling.
         ui.label(RichText::new("FogLink server adress").color(p.text));

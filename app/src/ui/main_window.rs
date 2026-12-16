@@ -475,7 +475,13 @@ mod tests {
     #[test]
     fn dialogs_fit_the_window_without_clipped_text() -> Result<(), Box<dyn std::error::Error>> {
         let only = std::env::var("CFB_AUDIT_CASE").ok();
-        for size in [egui::vec2(1000.0, 625.0), egui::vec2(900.0, 560.0)] {
+        let variants = [
+            ("light", 1.0_f32, false, egui::vec2(1000.0, 625.0)),
+            ("light-min", 1.0, false, egui::vec2(900.0, 560.0)),
+            ("dark", 1.0, true, egui::vec2(1000.0, 625.0)),
+            ("zoom150", 1.5, false, egui::vec2(1350.0, 840.0)),
+        ];
+        for (variant, zoom, dark, size) in variants {
             for case in [
                 "main-window",
                 "settings",
@@ -496,13 +502,13 @@ mod tests {
                 if only.as_deref().is_some_and(|only| only != case) {
                     continue;
                 }
-                let problems = audit_dialog(case, size)?;
+                let problems = audit_dialog(case, size, zoom, dark)?;
                 if problems.is_empty() {
-                    eprintln!("audit {case} at {}x{}: OK", size.x, size.y);
+                    eprintln!("audit {case} [{variant}] at {}x{}: OK", size.x, size.y);
                 }
                 assert!(
                     problems.is_empty(),
-                    "layout problems in '{case}' at {}x{}:\n{}",
+                    "layout problems in '{case}' [{variant}] at {}x{}:\n{}",
                     size.x,
                     size.y,
                     problems.join("\n")
@@ -517,6 +523,8 @@ mod tests {
     fn audit_dialog(
         case: &str,
         size: egui::Vec2,
+        zoom: f32,
+        dark: bool,
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::ui::dialogs::{
             Dialog, accounts, download_history, fog_link, settings, share_editor, sync_preview,
@@ -602,7 +610,14 @@ mod tests {
             move |ui, app: &mut App| {
                 if !applied {
                     crate::theme::fonts::install_fonts(ui.ctx());
-                    crate::theme::apply(ui.ctx(), crate::model::ThemeMode::Light);
+                    crate::theme::apply(
+                        ui.ctx(),
+                        if dark {
+                            crate::model::ThemeMode::Dark
+                        } else {
+                            crate::model::ThemeMode::Light
+                        },
+                    );
                     applied = true;
                 }
                 if show_main {
@@ -612,6 +627,9 @@ mod tests {
             },
             app,
         );
+        if zoom != 1.0 {
+            harness.ctx.set_zoom_factor(zoom);
+        }
         harness.run_steps(5);
         if !clicks.is_empty() {
             for label in clicks {
@@ -623,7 +641,7 @@ mod tests {
         // At the minimum window size dialog bodies scroll, so content below
         // the window is expected; there we still require the visible chrome
         // (footer buttons) to fit and audit everything inside the window.
-        let strict_window = size.y >= 625.0 || case == "main-window";
+        let strict_window = (size.y >= 625.0 && zoom == 1.0) || case == "main-window";
         let mut problems = Vec::new();
         for node in harness.get_all_by_label_contains("") {
             let accesskit = node.accesskit_node();
@@ -634,6 +652,12 @@ mod tests {
             }
             let label = accesskit.label().unwrap_or_default();
             let rect = node.rect();
+            if std::env::var("CFB_AUDIT_DUMP").is_ok() {
+                eprintln!(
+                    "dump {case}: [{label}] {rect:?} role={:?}",
+                    accesskit.role()
+                );
+            }
             if !window.expand(0.5).contains_rect(rect) {
                 if !strict_window {
                     continue;
@@ -726,6 +750,41 @@ mod tests {
             }
         }
         Ok(problems)
+    }
+
+    #[test]
+    fn close_button_dismisses_a_dialog() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx)?;
+        app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
+            crate::ui::dialogs::share_editor::ShareEditorState::new(None),
+        ));
+        let mut harness = harness(app);
+        harness.run_steps(4);
+        harness.get_by_label("✕").click();
+        harness.run_steps(4);
+        assert!(harness.state().dialogs.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn close_button_dismisses_the_credential_prompt() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let (app, sink) = test_app_with_sink(&ctx)?;
+        let mut harness = harness(app);
+        harness.run_steps(3);
+        sink.send(AppEvent::CredentialRequest(CredentialRequest {
+            id: "request-close".into(),
+            provider: "Allsync".into(),
+            share: "share".into(),
+            kind: CredentialKindView::Password,
+        }));
+        harness.run_steps(3);
+        assert!(harness.state().credential.is_some());
+        harness.get_by_label("✕").click();
+        harness.run_steps(3);
+        assert!(harness.state().credential.is_none());
+        Ok(())
     }
 
     #[test]

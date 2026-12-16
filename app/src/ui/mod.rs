@@ -68,7 +68,17 @@ pub fn open_external(target: &str) {
 pub fn row_cells(ui: &mut egui::Ui, height: f32, fixed: &[f32], gap: f32) -> Vec<egui::Rect> {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let fixed_total: f32 = fixed.iter().sum::<f32>() + gap * fixed.len() as f32;
+    let mut widths = fixed.to_vec();
+    let requested: f32 = widths.iter().sum::<f32>() + gap * fixed.len() as f32;
+    // Never overflow the row: on very narrow windows (150% zoom, minimum
+    // size) scale the fixed cells down instead of pushing them off-screen.
+    if requested > rect.width() && requested > 0.0 {
+        let scale = rect.width() / requested;
+        for width in &mut widths {
+            *width *= scale;
+        }
+    }
+    let fixed_total: f32 = widths.iter().sum::<f32>() + gap * fixed.len() as f32;
     let flex = (rect.width() - fixed_total).max(0.0);
     let mut cells = Vec::with_capacity(fixed.len() + 1);
     let mut x = rect.left();
@@ -77,7 +87,7 @@ pub fn row_cells(ui: &mut egui::Ui, height: f32, fixed: &[f32], gap: f32) -> Vec
         egui::vec2(flex, height),
     ));
     x += flex;
-    for &width in fixed {
+    for &width in &widths {
         x += gap;
         cells.push(egui::Rect::from_min_size(
             egui::pos2(x, rect.top()),

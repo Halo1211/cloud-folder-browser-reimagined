@@ -14,6 +14,11 @@ pub fn show(ctx: &egui::Context, app: &mut App, state: &mut DownloadsFinishedSta
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("downloads-finished")).show(ctx, |ui| {
         ui.set_width(380.0);
+        crate::ui::dialogs::right_aligned_row(ui, |ui| {
+            if crate::ui::dialogs::close_button(ui, &p) {
+                keep = false;
+            }
+        });
         ui.label(RichText::new(&state.message).color(p.text));
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

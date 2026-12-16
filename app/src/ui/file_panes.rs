@@ -154,13 +154,12 @@ fn handle_separator(
     }
     let color = if hovered { p.accent } else { p.border };
     let x = rect.center().x;
-    ui.painter().line_segment(
-        [
-            egui::pos2(x, rect.top() + 4.0),
-            egui::pos2(x, rect.bottom() - 4.0),
-        ],
-        egui::Stroke::new(1.0_f32, color),
-    );
+    // Dotted grip, like `.panel-separator::before` in the old stylesheet.
+    let mut y = rect.center().y - 9.0;
+    while y <= rect.center().y + 9.0 {
+        ui.painter().circle_filled(egui::pos2(x, y), 1.0, color);
+        y += 4.0;
+    }
 }
 
 fn save_split(app: &mut App) {

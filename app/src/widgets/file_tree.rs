@@ -579,14 +579,31 @@ fn draw_icon(ui: &mut egui::Ui, rect: egui::Rect, kind: NodeKind, p: &Palette) {
             );
         }
         NodeKind::File => {
+            // A page with a folded top-right corner, like the old SVG icon.
+            let body = egui::Rect::from_min_size(
+                rect.left_top() + egui::vec2(1.0, 1.0),
+                egui::vec2(rect.width() - 2.0, rect.height() - 2.0),
+            );
+            let fold = 4.0;
             ui.painter().rect_filled(
-                egui::Rect::from_min_size(
-                    rect.left_top() + egui::vec2(1.0, 1.0),
-                    egui::vec2(rect.width() - 2.0, rect.height() - 2.0),
-                ),
+                egui::Rect::from_min_max(body.min, egui::pos2(body.right() - fold, body.bottom())),
                 1.0,
                 p.muted,
             );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(egui::pos2(body.left(), body.top() + fold), body.max),
+                1.0,
+                p.muted,
+            );
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(body.right() - fold, body.top()),
+                    egui::pos2(body.right(), body.top() + fold),
+                    egui::pos2(body.right() - fold, body.top() + fold),
+                ],
+                p.muted,
+                egui::Stroke::NONE,
+            ));
         }
     }
 }

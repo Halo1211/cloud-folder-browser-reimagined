@@ -66,12 +66,13 @@ pub fn show(ctx: &egui::Context, app: &mut App) -> bool {
     let modal =
         egui::Modal::new(egui::Id::new(("credential", state.request.id.clone()))).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(
-                RichText::new(format!("Sign in to {}", state.request.provider))
-                    .size(15.0)
-                    .strong()
-                    .color(p.text),
-            );
+            if crate::ui::dialogs::dialog_header(
+                ui,
+                &format!("Sign in to {}", state.request.provider),
+                &p,
+            ) {
+                keep = false;
+            }
             ui.label(RichText::new(format!("Share: {}", state.request.share)).color(p.muted));
             ui.add_space(6.0);
             if state.request.kind == CredentialKindView::Login {

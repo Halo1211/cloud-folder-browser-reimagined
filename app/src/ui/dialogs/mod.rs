@@ -81,3 +81,43 @@ pub enum FooterAction {
     Save,
     Cancel,
 }
+
+/// Title row shared by every dialog: title on the left, close (X) on the
+/// right. Returns true when the user asked to close.
+pub fn dialog_header(ui: &mut egui::Ui, title: &str, p: &crate::theme::Palette) -> bool {
+    let mut close = false;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    let title_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2((rect.right() - 30.0).max(rect.left()), rect.bottom()),
+    );
+    crate::ui::place(ui, title_rect, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(title).size(15.0).strong().color(p.text));
+        });
+    });
+    let close_rect =
+        egui::Rect::from_min_max(egui::pos2(rect.right() - 28.0, rect.top()), rect.max);
+    crate::ui::place(ui, close_rect, |ui| {
+        if close_button(ui, p) {
+            close = true;
+        }
+    });
+    close
+}
+
+/// Bare close (X) button for dialogs without a title row.
+pub fn close_button(ui: &mut egui::Ui, p: &crate::theme::Palette) -> bool {
+    ui.add(crate::ui::subtle_button("✕", p)).clicked()
+}
+
+/// A fixed-height right-aligned row; unlike `with_layout` it cannot grow to
+/// the remaining dialog height.
+pub fn right_aligned_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 22.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    );
+}

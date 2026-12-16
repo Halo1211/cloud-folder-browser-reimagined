@@ -54,7 +54,9 @@ pub fn show_editor(
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("share-editor")).show(ctx, |ui| {
         ui.set_width(420.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+        if crate::ui::dialogs::dialog_header(ui, title, &p) {
+            keep = false;
+        }
         ui.separator();
         ui.label(RichText::new("Name").color(p.text));
         let _ = ui.add_sized(
@@ -144,6 +146,11 @@ pub fn show_delete(ctx: &egui::Context, app: &mut App, state: &mut DeleteShareSt
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("delete-share")).show(ctx, |ui| {
         ui.set_width(380.0);
+        crate::ui::dialogs::right_aligned_row(ui, |ui| {
+            if crate::ui::dialogs::close_button(ui, &p) {
+                keep = false;
+            }
+        });
         ui.label(
             RichText::new(format!(
                 "Delete \"{}\"? The saved public folder key will be removed.",
