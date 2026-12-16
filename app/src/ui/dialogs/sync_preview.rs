@@ -269,7 +269,7 @@ pub fn show(
         );
         ui.add_space(6.0);
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .max_height((ctx.content_rect().height() - 280.0).max(160.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -375,9 +375,18 @@ fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewSt
                 row.action = action;
 
                 let _ = ui.add_sized([220.0, 22.0], TextEdit::singleline(&mut row.target_name));
-                ui.label(RichText::new(&row.cloud_path).color(p.muted));
-                ui.label(difference_label(row.difference));
-                ui.label(RichText::new(&row.reason).color(p.muted));
+                ui.add_sized(
+                    [200.0, 22.0],
+                    egui::Label::new(RichText::new(&row.cloud_path).color(p.muted)).truncate(),
+                );
+                ui.add_sized(
+                    [100.0, 22.0],
+                    egui::Label::new(difference_label(row.difference)).truncate(),
+                );
+                ui.add_sized(
+                    [180.0, 22.0],
+                    egui::Label::new(RichText::new(&row.reason).color(p.muted)).truncate(),
+                );
                 ui.end_row();
             }
         });

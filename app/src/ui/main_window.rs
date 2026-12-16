@@ -247,6 +247,7 @@ pub fn bar(
 mod tests {
     use super::describe_share_load_failure;
     use eframe::egui;
+    use egui_kittest::kittest::NodeT;
     use egui_kittest::{Harness, kittest::Queryable};
 
     use crate::{
@@ -469,6 +470,159 @@ mod tests {
         harness.run_steps(5);
         harness.snapshot("settings_dialog");
         Ok(())
+    }
+
+    #[test]
+    fn dialogs_fit_the_window_without_clipped_text() -> Result<(), Box<dyn std::error::Error>> {
+        for case in [
+            "settings",
+            "accounts",
+            "accounts-editor",
+            "foglink",
+            "download-history",
+            "sync-results",
+            "share-editor",
+            "delete-share",
+            "sync-preview",
+            "downloads-finished",
+            "credential",
+            "settings-export-backup",
+        ] {
+            let problems = audit_dialog(case)?;
+            assert!(
+                problems.is_empty(),
+                "layout problems in dialog '{case}':\n{}",
+                problems.join("\n")
+            );
+        }
+        Ok(())
+    }
+
+    /// Opens one dialog at the default window size and reports widgets that
+    /// fall outside the window or labels wider than their box.
+    fn audit_dialog(case: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        use crate::ui::dialogs::{
+            Dialog, accounts, download_history, fog_link, settings, share_editor, sync_preview,
+            sync_results,
+        };
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx)?;
+        let mut click: Option<&str> = None;
+        let dialog = match case {
+            "settings" => Some(Dialog::Settings(settings::SettingsState::new(&app))),
+            "settings-export-backup" => {
+                click = Some("Export backup");
+                Some(Dialog::Settings(settings::SettingsState::new(&app)))
+            }
+            "accounts" => Some(Dialog::Accounts(accounts::AccountsState::new(&app))),
+            "accounts-editor" => {
+                let mut state = accounts::AccountsState::new(&app);
+                state.editor = Some(accounts::AccountEditorState::new(None));
+                Some(Dialog::Accounts(state))
+            }
+            "foglink" => Some(Dialog::FogLink(fog_link::FogLinkState::new(&app))),
+            "download-history" => Some(Dialog::DownloadHistory(
+                download_history::DownloadHistoryState::new(&app),
+            )),
+            "sync-results" => Some(Dialog::SyncResults(sync_results::SyncResultsState::new(
+                &app,
+            ))),
+            "share-editor" => Some(Dialog::ShareEditor(share_editor::ShareEditorState::new(
+                None,
+            ))),
+            "delete-share" => {
+                let share = app
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.shares.first().cloned());
+                share.map(|share| Dialog::DeleteShare(share_editor::DeleteShareState { share }))
+            }
+            "sync-preview" => {
+                let rows = app
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.comparison.clone())
+                    .unwrap_or_default();
+                Some(Dialog::SyncPreview(sync_preview::SyncPreviewState::new(
+                    &rows,
+                )))
+            }
+            "downloads-finished" => Some(Dialog::DownloadsFinished(
+                crate::ui::dialogs::downloads_finished::DownloadsFinishedState {
+                    directory: "C:\\Downloads".into(),
+                    message: "All downloads are finished.\nFailed: 1".into(),
+                },
+            )),
+            "credential" => {
+                app.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
+                    crate::events::CredentialRequest {
+                        id: "request-audit".into(),
+                        provider: "Allsync".into(),
+                        share: "audit share".into(),
+                        kind: crate::events::CredentialKindView::Password,
+                    },
+                ));
+                None
+            }
+            other => return Err(format!("unknown dialog {other}").into()),
+        };
+        if let Some(dialog) = dialog {
+            app.dialogs.push(dialog);
+        }
+        let size = egui::vec2(1000.0, 625.0);
+        let mut applied = false;
+        let mut harness = Harness::builder().with_size(size).build_ui_state(
+            move |ui, app: &mut App| {
+                if !applied {
+                    crate::theme::fonts::install_fonts(ui.ctx());
+                    crate::theme::apply(ui.ctx(), crate::model::ThemeMode::Light);
+                    applied = true;
+                }
+                crate::ui::dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
+        harness.run_steps(5);
+        if let Some(label) = click {
+            harness.get_by_label(label).click();
+            harness.run_steps(4);
+        }
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut problems = Vec::new();
+        for node in harness.get_all_by_label_contains("") {
+            let accesskit = node.accesskit_node();
+            // Checkboxes carry the row name next to the box; their 13px box
+            // is not where the text is drawn.
+            if accesskit.role() == egui::accesskit::Role::CheckBox {
+                continue;
+            }
+            let label = accesskit.label().unwrap_or_default();
+            let rect = node.rect();
+            if !window.expand(0.5).contains_rect(rect) {
+                problems.push(format!("outside window: [{label}] {rect:?}"));
+                continue;
+            }
+            if label.is_empty() {
+                continue;
+            }
+            let text_width = harness.ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        label.clone(),
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::BLACK,
+                    )
+                    .size()
+                    .x
+            });
+            if text_width > rect.width() * 1.1 + 4.0 {
+                problems.push(format!(
+                    "clipped text: [{label}] text {text_width:.0}px > box {:.0}px",
+                    rect.width()
+                ));
+            }
+        }
+        Ok(problems)
     }
 
     #[test]

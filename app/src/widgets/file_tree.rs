@@ -465,7 +465,7 @@ fn draw_row(
             egui::pos2(x + 7.0, rect.center().y),
             egui::vec2(13.0, 13.0),
         );
-        if checkbox(ui, box_rect, row.check_state, p, &row.id) {
+        if checkbox(ui, box_rect, row.check_state, p, &row.id, &row.name) {
             let next = match row.check_state {
                 CheckState::Checked => CheckState::Unchecked,
                 _ => CheckState::Checked,
@@ -592,9 +592,16 @@ fn draw_icon(ui: &mut egui::Ui, rect: egui::Rect, kind: NodeKind, p: &Palette) {
 }
 
 /// Minimal tri-state checkbox matching the WinForms `NodeCheckBox`.
-fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette, id: &str) -> bool {
+fn checkbox(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    state: CheckState,
+    p: &Palette,
+    id: &str,
+    label: &str,
+) -> bool {
     let response = ui.interact(rect, ui.id().with(("tree-check", id)), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, id));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, label));
     let fill = match state {
         CheckState::Checked | CheckState::Indeterminate => p.accent,
         CheckState::Unchecked => p.input,
