@@ -77,7 +77,10 @@ impl AppService {
                 .await
                 .map(Box::new)
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::ShareConnected(result));
+            sink.send(crate::events::AppEvent::ShareConnected {
+                share_id: id,
+                result,
+            });
         });
     }
 

@@ -30,7 +30,10 @@ pub enum AppEvent {
         id: String,
     },
     /// Result of an async share load.
-    ShareConnected(Result<Box<Snapshot>, String>),
+    ShareConnected {
+        share_id: String,
+        result: Result<Box<Snapshot>, String>,
+    },
     /// Result of an async folder comparison.
     ComparisonReady(Result<Vec<ComparisonRow>, String>),
 }

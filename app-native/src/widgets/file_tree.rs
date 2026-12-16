@@ -73,6 +73,7 @@ pub struct FileTree {
     selected: Option<String>,
     pending_check: Option<(String, CheckState)>,
     pending_expand: Option<String>,
+    pending_select: Option<String>,
     pending_menu: Option<MenuAction>,
 }
 
@@ -101,6 +102,7 @@ impl FileTree {
             selected: None,
             pending_check: None,
             pending_expand: None,
+            pending_select: None,
             pending_menu: None,
         }
     }
@@ -290,7 +292,8 @@ impl FileTree {
             } else {
                 ""
             };
-            let response = ui.put(
+            let response = place_widget(
+                ui,
                 cell,
                 egui::Button::new(RichText::new(format!("{label}{marker}")).size(12.5))
                     .frame(false),
@@ -311,6 +314,7 @@ impl FileTree {
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, menu: TreeMenu) -> TreeResponse {
         self.pending_check = None;
         self.pending_expand = None;
+        self.pending_select = None;
         self.pending_menu = None;
         self.header(ui, p);
 
@@ -335,6 +339,7 @@ impl FileTree {
                         menu,
                         &mut self.pending_check,
                         &mut self.pending_expand,
+                        &mut self.pending_select,
                         &mut self.pending_menu,
                     );
                 }
@@ -349,6 +354,9 @@ impl FileTree {
         if let Some(id) = self.pending_expand.take() {
             self.toggle_expanded(&id);
             self.rebuild_rows();
+        }
+        if let Some(id) = self.pending_select.take() {
+            self.selected = Some(id);
         }
         match self.pending_menu.take() {
             Some(MenuAction::CheckAll) => {
@@ -389,6 +397,7 @@ fn draw_row(
     menu: TreeMenu,
     pending_check: &mut Option<(String, CheckState)>,
     pending_expand: &mut Option<String>,
+    pending_select: &mut Option<String>,
     pending_menu: &mut Option<MenuAction>,
 ) {
     let width = ui.available_width();
@@ -420,9 +429,12 @@ fn draw_row(
             egui::vec2(14.0, 14.0),
         );
         let glyph = if row.expanded { "▾" } else { "▸" };
-        if ui
-            .put(glyph_rect, egui::Button::new(glyph).frame(false).small())
-            .clicked()
+        if place_widget(
+            ui,
+            glyph_rect,
+            egui::Button::new(glyph).frame(false).small(),
+        )
+        .clicked()
         {
             *pending_expand = Some(row.id.clone());
         }
@@ -435,7 +447,7 @@ fn draw_row(
             egui::pos2(x + 7.0, rect.center().y),
             egui::vec2(13.0, 13.0),
         );
-        if checkbox(ui, box_rect, row.check_state, p) {
+        if checkbox(ui, box_rect, row.check_state, p, &row.id) {
             let next = match row.check_state {
                 CheckState::Checked => CheckState::Unchecked,
                 _ => CheckState::Checked,
@@ -450,7 +462,8 @@ fn draw_row(
     x += 18.0;
 
     let label_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), name_rect.right_bottom());
-    ui.put(
+    let _ = place_widget(
+        ui,
         label_rect,
         egui::Label::new(RichText::new(&row.name).color(p.text))
             .truncate()
@@ -462,6 +475,9 @@ fn draw_row(
         ui.id().with(("tree-row", row.id.as_str())),
         egui::Sense::click(),
     );
+    if row_response.clicked() {
+        *pending_select = Some(row.id.clone());
+    }
     if row_response.double_clicked() && row.kind == NodeKind::Folder && row.has_children && !flat {
         *pending_expand = Some(row.id.clone());
     }
@@ -552,8 +568,9 @@ fn draw_icon(ui: &mut egui::Ui, rect: egui::Rect, kind: NodeKind, p: &Palette) {
 }
 
 /// Minimal tri-state checkbox matching the WinForms `NodeCheckBox`.
-fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette) -> bool {
-    let response = ui.interact(rect, ui.id().with("check"), egui::Sense::click());
+fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette, id: &str) -> bool {
+    let response = ui.interact(rect, ui.id().with(("tree-check", id)), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, id));
     let fill = match state {
         CheckState::Checked | CheckState::Indeterminate => p.accent,
         CheckState::Unchecked => p.input,
@@ -597,6 +614,11 @@ fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette)
 }
 
 // ---- data helpers ----
+
+fn place_widget(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -> egui::Response {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.add_sized(rect.size(), widget)
+}
 
 fn walk(nodes: &[FileNode], visit: &mut impl FnMut(&FileNode)) {
     for node in nodes {

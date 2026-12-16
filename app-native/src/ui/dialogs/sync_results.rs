@@ -283,6 +283,7 @@ pub fn show(
     let width = (ctx.content_rect().width() - 80.0).min(1180.0);
     let height = (ctx.content_rect().height() - 80.0).min(760.0);
     let mut keep = true;
+    let mut confirm = state.import_confirm.take();
     let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
         ui.set_width(width);
         ui.set_height(height);
@@ -324,9 +325,12 @@ pub fn show(
     if modal.should_close() {
         keep = false;
     }
-    if let Some((paths, preview)) = state.import_confirm.clone() {
+    // The confirmation is drawn one frame after it opens, so the click that
+    // opened it cannot also press one of its buttons.
+    let opened_confirm = state.import_confirm.take();
+    if let Some((paths, preview)) = confirm.clone() {
         let mb = (preview.total_bytes as f64 / 10_000.0).round() / 100.0;
-        let confirm = egui::Modal::new(egui::Id::new("import-confirm")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("import-confirm")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(format!(
                 "{} new files found. Size: {mb} MB. Download?",
@@ -350,17 +354,18 @@ pub fn show(
                         ),
                         Err(error) => app.toast(error.to_string(), true),
                     }
-                    state.import_confirm = None;
+                    confirm = None;
                 }
                 if ui.add(crate::ui::subtle_button("No", &p)).clicked() {
-                    state.import_confirm = None;
+                    confirm = None;
                 }
             });
         });
-        if confirm.should_close() {
-            state.import_confirm = None;
+        if modal.should_close() {
+            confirm = None;
         }
     }
+    state.import_confirm = confirm.or(opened_confirm);
     keep
 }
 
