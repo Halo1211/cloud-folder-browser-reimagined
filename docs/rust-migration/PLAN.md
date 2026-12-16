@@ -51,4 +51,4 @@ Rencana kerja: `docs/superpowers/plans/2026-12-16-native-egui-ui.md`.
 - [x] Hapus aplikasi Tauri, rename `app-native` → `app`, update CI/README/CHANGELOG
 - [x] Rilis MSI + NSIS + portable ZIP dengan identitas produk yang sama
 - [ ] Verifikasi visual terhadap `docs/screenshots/main-window.png` dan form designer (butuh mata pengguna)
-- [ ] Bug-fix pass komprehensif
+- [x] Bug-fix pass komprehensif (dua ronde review independen + perbaikan)
