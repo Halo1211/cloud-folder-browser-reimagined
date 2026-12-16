@@ -11,6 +11,8 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   gone. All main-window, settings, accounts, download history, sync
   preview/results, share and FogLink workflows are available in the native
   window. Releases keep the MSI, NSIS installer and portable ZIP.
+  Measured idle memory of the release build: ~95 MB private / ~135 MB working
+  set in a single process, with no WebView2 runtime or child processes.
 
 ## [1.0.8] - 2026-12-15
 
