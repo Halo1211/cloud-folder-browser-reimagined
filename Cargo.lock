@@ -737,6 +737,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "egui_kittest",
+ "image",
  "mega-client",
  "reqwest",
  "rfd",
