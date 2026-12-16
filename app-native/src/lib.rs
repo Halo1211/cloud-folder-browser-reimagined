@@ -1,0 +1,14 @@
+//! Native egui shell for Cloud Folder Browser Reimagined.
+
+pub mod app;
+pub mod backend;
+pub mod credential_broker;
+pub mod error;
+pub mod events;
+pub mod model;
+pub mod paths;
+pub mod theme;
+
+#[cfg(test)]
+#[path = "backend_tests.rs"]
+mod backend_tests;

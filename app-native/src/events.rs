@@ -1,0 +1,69 @@
+//! Events sent from background work to the egui UI thread.
+
+use egui::Context;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::backend::DownloadProgressEvent;
+
+/// The kind of secret a provider is asking for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialKindView {
+    Password,
+    Login,
+}
+
+/// A credential prompt raised by a provider while it runs in the background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialRequest {
+    pub id: String,
+    pub provider: String,
+    pub share: String,
+    pub kind: CredentialKindView,
+}
+
+#[derive(Clone, Debug)]
+pub enum AppEvent {
+    DownloadProgress(DownloadProgressEvent),
+    CredentialRequest(CredentialRequest),
+    CredentialRequestCancelled { id: String },
+}
+
+/// Cloneable handle used by background tasks to reach the UI.
+///
+/// Sending an event also wakes egui, which otherwise only repaints on input.
+#[derive(Clone)]
+pub struct EventSink {
+    tx: UnboundedSender<AppEvent>,
+    ctx: Context,
+}
+
+impl EventSink {
+    pub fn new(ctx: Context) -> (Self, UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = unbounded_channel();
+        (Self { tx, ctx }, rx)
+    }
+
+    pub fn send(&self, event: AppEvent) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppEvent, EventSink};
+
+    #[test]
+    fn send_delivers_and_keeps_order() {
+        let (sink, mut rx) = EventSink::new(egui::Context::default());
+        sink.send(AppEvent::CredentialRequestCancelled { id: "a".into() });
+        sink.send(AppEvent::CredentialRequestCancelled { id: "b".into() });
+        let mut ids = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let AppEvent::CredentialRequestCancelled { id } = event {
+                ids.push(id);
+            }
+        }
+        assert_eq!(ids, ["a", "b"]);
+    }
+}

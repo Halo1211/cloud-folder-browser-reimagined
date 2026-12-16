@@ -1,0 +1,43 @@
+[package]
+name = "cfb-app"
+version = "1.0.8"
+edition = "2024"
+description = "Native egui desktop app for Cloud Folder Browser Reimagined"
+authors = ["Cloud Folder Browser contributors"]
+license = "GPL-3.0-only"
+repository = "https://github.com/Halo1211/cloud-folder-browser-reimagined"
+
+[[bin]]
+name = "cloud-folder-browser"
+path = "src/main.rs"
+
+[lib]
+name = "cfb_app"
+path = "src/lib.rs"
+
+[dependencies]
+cfb-accounts = { path = "../crates/cfb-accounts", features = ["keyring"] }
+cfb-download = { path = "../crates/cfb-download" }
+cfb-export = { path = "../crates/cfb-export" }
+cfb-model = { path = "../crates/cfb-model" }
+cfb-net = { path = "../crates/cfb-net" }
+cfb-providers = { path = "../crates/cfb-providers" }
+chrono = { version = "0.4", features = ["serde"] }
+eframe = "0.33"
+egui = "0.33"
+mega-client = { path = "../crates/mega-client" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
+webdav-client = { path = "../crates/webdav-client" }
+yandex-disk = { path = "../crates/yandex-disk" }
+
+[dev-dependencies]
+egui_kittest = "0.33"
+
+[lints]
+workspace = true
