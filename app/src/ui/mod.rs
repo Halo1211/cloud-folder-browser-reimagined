@@ -237,7 +237,7 @@ pub fn combo_arrow_field(
         egui::pos2(combo.right() - 1.0, combo.bottom() - 1.0),
     );
     ui.painter().rect_filled(field, 0.0, field_fill);
-    let center = egui::pos2(field.right() - 10.0, field.center().y);
+    let center = egui::pos2(field.right() - 7.0, field.center().y);
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
             egui::pos2(center.x - 4.0, center.y - 2.0),

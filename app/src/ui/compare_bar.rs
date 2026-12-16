@@ -31,7 +31,7 @@ fn compare_subtle(text: &str, p: &crate::theme::Palette) -> egui::Button<'static
     egui::Button::new(
         egui::RichText::new(text)
             .family(crate::theme::fonts::semibold_family())
-            .color(p.text),
+            .color(p.muted),
     )
     .fill(p.surface_raised)
     .stroke(egui::Stroke::new(1.0_f32, p.border))
