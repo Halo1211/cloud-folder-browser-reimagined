@@ -283,7 +283,11 @@ pub fn show(
                     .color(p.text),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let _ = ui.add(crate::ui::subtle_button("Settings", &p));
+                if ui.add(crate::ui::subtle_button("Settings", &p)).clicked() {
+                    opened.push(Dialog::Settings(
+                        crate::ui::dialogs::settings::SettingsState::new(app),
+                    ));
+                }
             });
         });
         ui.separator();

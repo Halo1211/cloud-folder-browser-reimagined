@@ -32,8 +32,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         cells[2],
         egui::Checkbox::new(&mut app.main.only_changed, "Only changed files"),
     );
-    let _ = place_widget(ui, cells[3], primary_button("Download history", &p));
-    let _ = place_widget(ui, cells[4], subtle_button("Open results", &p));
+    if place_widget(ui, cells[3], primary_button("Download history", &p)).clicked() {
+        let dialog = crate::ui::dialogs::Dialog::DownloadHistory(
+            crate::ui::dialogs::download_history::DownloadHistoryState::new(app),
+        );
+        app.dialogs.push(dialog);
+    }
+    if place_widget(ui, cells[4], subtle_button("Open results", &p)).clicked() {
+        let dialog = crate::ui::dialogs::Dialog::SyncResults(
+            crate::ui::dialogs::sync_results::SyncResultsState::new(app),
+        );
+        app.dialogs.push(dialog);
+    }
     if place_widget(ui, cells[5], primary_button("Compare folders", &p)).clicked() {
         compare_folders(app);
     }
