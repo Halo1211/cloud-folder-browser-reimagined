@@ -4,7 +4,10 @@ use egui::Context;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::backend::DownloadProgressEvent;
-use crate::model::{ComparisonRow, Snapshot};
+use crate::model::{
+    ComparisonRow, FlareSolverrTestResult, NetworkDiagnosticsView, ProviderHealthResultView,
+    Snapshot,
+};
 
 /// The kind of secret a provider is asking for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,11 +34,25 @@ pub enum AppEvent {
     },
     /// Result of an async share load.
     ShareConnected {
+        request_id: u64,
         share_id: String,
         result: Result<Box<Snapshot>, String>,
     },
     /// Result of an async folder comparison.
-    ComparisonReady(Result<Vec<ComparisonRow>, String>),
+    ComparisonReady {
+        request_id: u64,
+        result: Result<Vec<ComparisonRow>, String>,
+    },
+    /// Result of the settings network diagnostics.
+    NetworkDiagnosticsReady(Result<NetworkDiagnosticsView, String>),
+    /// Result of a provider health check.
+    ProviderHealthReady(Result<Vec<ProviderHealthResultView>, String>),
+    /// Result of a FlareSolverr probe.
+    FlareSolverrReady(Result<FlareSolverrTestResult, String>),
+    /// Result of encrypting a FogLink URL.
+    FogLinkEncrypted(Result<String, String>),
+    /// Result of selecting or rescanning the local folder.
+    LocalFolderChanged(Result<Box<Snapshot>, String>),
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

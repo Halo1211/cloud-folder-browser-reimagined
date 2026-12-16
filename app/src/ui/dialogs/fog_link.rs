@@ -105,21 +105,19 @@ fn encrypt(app: &mut App, state: &mut FogLinkState) {
         state.result = "Enter a valid URL to encrypt.".into();
         return;
     };
-    let server = state.server.trim().to_owned();
-    state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service.export_foglink(&server, &source_url),
-        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
-    };
-    state.busy = false;
-    // Editing while the request ran makes this answer stale.
-    if state.server.trim() != server {
+    let Some(server) = normalize_fog_link_server(&state.server) else {
+        state.result = "Enter a valid HTTP or HTTPS FogLink server address.".into();
         return;
-    }
-    state.result = match result {
-        Ok(url) => format!("Encrypted FogLink URL: {url}"),
-        Err(error) => error.to_string(),
     };
+    state.busy = true;
+    state.result = "Encrypting…".into();
+    match &app.service {
+        Ok(service) => service.spawn_fog_link_encrypt(server, source_url),
+        Err(error) => {
+            state.busy = false;
+            state.result = error.clone();
+        }
+    }
 }
 
 fn save(app: &mut App, state: &mut FogLinkState) -> bool {

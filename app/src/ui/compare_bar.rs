@@ -76,10 +76,10 @@ fn compare_folders(app: &mut App) {
         app.main.set_status("No files selected", Some(100.0));
         return;
     }
+    let token = app.comparison_request + 1;
     let error = match &app.service {
         Ok(service) => {
-            service.spawn_compare_folders(paths);
-            app.main.comparing = true;
+            service.spawn_compare_folders(paths, token);
             None
         }
         Err(error) => Some(error.clone()),
@@ -87,7 +87,8 @@ fn compare_folders(app: &mut App) {
     match error {
         Some(error) => app.main.set_status(error, Some(0.0)),
         None => {
-            app.set_busy(Some("Preparing comparison…".into()));
+            app.comparison_request = token;
+            app.main.comparing = true;
             app.main.set_status("Preparing comparison.", Some(0.0));
         }
     }

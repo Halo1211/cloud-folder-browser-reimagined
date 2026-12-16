@@ -583,18 +583,33 @@ fn start_transfers(app: &mut App, state: &mut SyncResultsState) {
 
 fn pause_all(app: &mut App, state: &mut SyncResultsState) {
     let ids = pausable_job_ids(&state.queue);
+    if ids.is_empty() {
+        return;
+    }
+    let mut paused = 0;
+    let mut first_error = None;
     for id in ids {
-        if let Ok(service) = &app.service {
-            let _ = service.control_transfer(&id, TransferAction::Pause);
+        match &app.service {
+            Ok(service) => match service.control_transfer(&id, TransferAction::Pause) {
+                Ok(queue) => {
+                    paused += 1;
+                    state.queue = queue;
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| error.to_string());
+                }
+            },
+            Err(error) => {
+                first_error.get_or_insert_with(|| error.clone());
+            }
         }
     }
-    if let Ok(service) = &app.service {
-        match service.list_queue() {
-            Ok(queue) => state.queue = queue,
-            Err(error) => app.toast(error.to_string(), true),
-        }
+    if let Some(error) = first_error {
+        app.toast(error, true);
     }
-    state.progress_label = "Downloads paused".into();
+    if paused > 0 {
+        state.progress_label = "Downloads paused".into();
+    }
 }
 
 fn queue_panel(

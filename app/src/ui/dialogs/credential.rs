@@ -113,8 +113,17 @@ pub fn show(ctx: &egui::Context, app: &mut App) -> bool {
         answer = Some(None);
     }
     if let Some(answer) = answer {
-        if let Ok(service) = &app.service {
-            let _ = service.answer_credential_request(&state.request.id, answer);
+        let had_credentials = answer.is_some();
+        let answered = if let Ok(service) = &app.service {
+            service.answer_credential_request(&state.request.id, answer)
+        } else {
+            false
+        };
+        if !answered && had_credentials {
+            app.toast(
+                "The credential request is no longer active. Load the link again.",
+                true,
+            );
         }
         keep = false;
     }

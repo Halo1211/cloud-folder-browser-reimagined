@@ -11,8 +11,9 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, TextEdit};
 use crate::{
     app::App,
     model::{
-        BackupPreview, NetworkDiagnosticsView, ProviderHealthResultView, ProviderProxyRuleInput,
-        ProviderProxyRuleView, ProviderRouteOption, RouteOption, Settings, Snapshot,
+        BackupPreview, FlareSolverrTestResult, NetworkDiagnosticsView, ProviderHealthResultView,
+        ProviderProxyRuleInput, ProviderProxyRuleView, ProviderRouteOption, RouteOption, Settings,
+        Snapshot,
     },
     theme::Palette,
     ui::dialogs::Dialog,
@@ -939,22 +940,14 @@ fn save_settings(app: &mut App, state: &mut SettingsState) -> bool {
 
 fn run_diagnostics(app: &mut App, state: &mut SettingsState) {
     state.network_status = StatusLine::muted("Resolving example.com and testing HTTPS...");
+    let settings = state.draft.clone();
     state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .run_network_diagnostics(state.draft.clone())
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    state.busy = false;
-    match result {
-        Ok(view) => {
-            state.network_status = StatusLine::success(network_ready_text(&view));
-            state.diagnostics = Some(Box::new(view));
-            state.diagnostics_copied = false;
-            state.view = SettingsView::Diagnostics;
+    match &app.service {
+        Ok(service) => service.spawn_network_diagnostics(settings),
+        Err(error) => {
+            state.busy = false;
+            state.network_status = StatusLine::danger(format!("Failed: {error}"));
         }
-        Err(error) => state.network_status = StatusLine::danger(format!("Failed: {error}")),
     }
 }
 
@@ -986,45 +979,78 @@ fn open_provider_health(app: &mut App, state: &mut SettingsState) {
 
 fn run_health_check(app: &mut App, state: &mut SettingsState) {
     state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .check_provider_health()
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
     if let Some(health) = &mut state.health {
-        match result {
-            Ok(results) => {
-                health.status = provider_health_status(&results);
-                health.results = results;
-            }
-            Err(error) => {
-                health.results.clear();
+        health.status = StatusLine::muted("Checking providers...");
+    }
+    match &app.service {
+        Ok(service) => service.spawn_provider_health(),
+        Err(error) => {
+            state.busy = false;
+            if let Some(health) = &mut state.health {
                 health.status = StatusLine::danger(format!("Failed: {error}"));
             }
         }
     }
-    state.busy = false;
+}
+
+impl SettingsState {
+    pub(crate) fn apply_network_diagnostics(
+        &mut self,
+        result: Result<NetworkDiagnosticsView, String>,
+    ) {
+        self.busy = false;
+        match result {
+            Ok(view) => {
+                self.network_status = StatusLine::success(network_ready_text(&view));
+                self.diagnostics = Some(Box::new(view));
+                self.diagnostics_copied = false;
+                self.view = SettingsView::Diagnostics;
+            }
+            Err(error) => self.network_status = StatusLine::danger(format!("Failed: {error}")),
+        }
+    }
+
+    pub(crate) fn apply_provider_health(
+        &mut self,
+        result: Result<Vec<ProviderHealthResultView>, String>,
+    ) {
+        self.busy = false;
+        if let Some(health) = &mut self.health {
+            match result {
+                Ok(results) => {
+                    health.status = provider_health_status(&results);
+                    health.results = results;
+                }
+                Err(error) => {
+                    health.results.clear();
+                    health.status = StatusLine::danger(format!("Failed: {error}"));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_flare_result(&mut self, result: Result<FlareSolverrTestResult, String>) {
+        self.busy = false;
+        self.flare_status = match result {
+            Ok(result) if result.ok => StatusLine::success(result.message),
+            Ok(result) => StatusLine::danger(format!("Failed: {}", result.message)),
+            Err(error) => StatusLine::danger(format!("Failed: {error}")),
+        };
+    }
 }
 
 fn test_flare(app: &mut App, state: &mut SettingsState) {
     state.flare_status = StatusLine::muted("Testing...");
+    let url = state.draft.flare_solverr_url.trim().to_owned();
+    let timeout = state.draft.flare_solverr_timeout_seconds;
     state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .test_flare_solverr(
-                state.draft.flare_solverr_url.trim(),
-                state.draft.flare_solverr_timeout_seconds,
-            )
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    state.busy = false;
-    state.flare_status = match result {
-        Ok(result) if result.ok => StatusLine::success(result.message),
-        Ok(result) => StatusLine::danger(format!("Failed: {}", result.message)),
-        Err(error) => StatusLine::danger(format!("Failed: {error}")),
-    };
+    match &app.service {
+        Ok(service) => service.spawn_flare_solverr(url, timeout),
+        Err(error) => {
+            state.busy = false;
+            state.flare_status = StatusLine::danger(format!("Failed: {error}"));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

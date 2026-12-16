@@ -71,17 +71,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn refresh_local_folder(app: &mut App) {
-    let result = match &app.service {
-        Ok(service) => service
-            .refresh_local_folder()
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
+    let error = match &app.service {
+        Ok(service) => {
+            service.spawn_refresh_local_folder();
+            None
+        }
+        Err(error) => Some(error.clone()),
     };
-    match result {
-        Ok(snapshot) => app.set_snapshot(snapshot),
-        Err(error) => app
-            .main
-            .set_status(format!("Could not refresh the folder: {error}"), Some(0.0)),
+    match error {
+        Some(error) => app.main.set_status(error, Some(0.0)),
+        None => app.main.set_status("Refreshing local folder…", None),
     }
 }
 
@@ -121,6 +120,8 @@ fn handle_separator(
                 "ArrowRight",
                 "ArrowUp",
                 "ArrowDown",
+                "PageUp",
+                "PageDown",
                 "Home",
                 "End",
             ] {
@@ -129,6 +130,8 @@ fn handle_separator(
                     "ArrowRight" => egui::Key::ArrowRight,
                     "ArrowUp" => egui::Key::ArrowUp,
                     "ArrowDown" => egui::Key::ArrowDown,
+                    "PageUp" => egui::Key::PageUp,
+                    "PageDown" => egui::Key::PageDown,
                     "Home" => egui::Key::Home,
                     _ => egui::Key::End,
                 }) {

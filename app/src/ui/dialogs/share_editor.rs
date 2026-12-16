@@ -115,6 +115,7 @@ fn save(app: &mut App, state: &mut ShareEditorState) -> bool {
             }),
     };
     state.busy = true;
+    let share_id = share.id.clone();
     let result = match &app.service {
         Ok(service) => service
             .save_share(share)
@@ -125,6 +126,9 @@ fn save(app: &mut App, state: &mut ShareEditorState) -> bool {
     state.busy = false;
     match result {
         Ok(()) => {
+            if app.main.pending_share_edit.as_deref() == Some(share_id.as_str()) {
+                app.main.pending_share_edit = None;
+            }
             refresh_snapshot(app);
             true
         }
@@ -165,6 +169,9 @@ pub fn show_delete(ctx: &egui::Context, app: &mut App, state: &mut DeleteShareSt
                 };
                 match result {
                     Ok(()) => {
+                        if app.main.pending_share_edit.as_deref() == Some(state.share.id.as_str()) {
+                            app.main.pending_share_edit = None;
+                        }
                         refresh_snapshot(app);
                         keep = false;
                     }

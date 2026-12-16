@@ -85,7 +85,12 @@ impl MainWindowState {
             .unwrap_or_default();
         self.local_path.clone_from(&snapshot.local_folder_path);
         self.progress_overlay = snapshot.settings.use_progress_bar;
-        self.split_percent = snapshot.settings.file_split_percent;
+        let split = snapshot.settings.file_split_percent;
+        self.split_percent = if split.is_finite() && split > 0.0 && split < 100.0 {
+            split
+        } else {
+            50.0
+        };
         self.reload_trees(snapshot);
     }
 
@@ -319,11 +324,8 @@ mod tests {
         let mut harness = harness(test_app(&ctx)?);
         harness.run();
         assert!(!harness.state().main.flat);
-        let flat = harness.get_by_label("Flat list");
-        eprintln!("FLAT RECT {:?}", flat.rect());
-        flat.click();
+        harness.get_by_label("Flat list").click();
         harness.run();
-        eprintln!("FLAT AFTER {:?}", harness.state().main.flat);
         assert!(harness.state().main.flat);
         Ok(())
     }

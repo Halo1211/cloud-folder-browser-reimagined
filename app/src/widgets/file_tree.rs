@@ -70,6 +70,7 @@ pub struct FileTree {
     rows: Vec<TreeRow>,
     sort_key: Option<SortKey>,
     sort_ascending: bool,
+    initialized: bool,
     selected: Option<String>,
     pending_check: Option<(String, CheckState)>,
     pending_expand: Option<String>,
@@ -99,6 +100,7 @@ impl FileTree {
             rows: Vec::new(),
             sort_key: None,
             sort_ascending: true,
+            initialized: false,
             selected: None,
             pending_check: None,
             pending_expand: None,
@@ -117,7 +119,7 @@ impl FileTree {
     }
 
     /// Replaces the tree data. `preserve_checks` keeps user check state by
-    /// node id and `preserve_expanded` keeps open folders, as the web view did.
+    /// node id and `preserve_expanded` keeps the expand/collapse state.
     pub fn set_data(&mut self, nodes: &[FileNode], preserve_checks: bool, preserve_expanded: bool) {
         if !preserve_checks {
             self.remembered_checks.clear();
@@ -127,17 +129,21 @@ impl FileTree {
         } else {
             HashSet::new()
         };
+        // The first fill expands every folder (the TreeViewAdv default);
+        // later refreshes keep exactly what the user had open.
+        let expand_all = !preserve_expanded || !self.initialized;
         self.data = nodes.to_vec();
         self.expanded.clear();
         walk_mut(&mut self.data, &mut |node| {
-            if node.kind == NodeKind::Folder {
+            if node.kind == NodeKind::Folder && (expand_all || previous_expanded.contains(&node.id))
+            {
                 self.expanded.insert(node.id.clone());
             }
             if node.check_state.is_none() && self.checkboxes {
                 node.check_state = Some(CheckState::Unchecked);
             }
         });
-        self.expanded.extend(previous_expanded);
+        self.initialized = true;
         if preserve_checks {
             let remembered = self.remembered_checks.clone();
             walk_mut(&mut self.data, &mut |node| {
@@ -273,20 +279,17 @@ impl FileTree {
             [rect.left_bottom(), rect.right_bottom()],
             egui::Stroke::new(1.0_f32, p.border),
         );
-        let mut x = rect.left() + 4.0;
-        for (index, (label, key)) in columns.iter().enumerate() {
-            let cell_width = if index == 0 {
-                (rect.width() - 88.0 - 88.0 - 76.0 - 8.0).max(80.0)
-            } else {
-                match key {
-                    SortKey::Created | SortKey::Modified => 88.0,
-                    _ => 76.0,
-                }
-            };
-            let cell = egui::Rect::from_min_size(
-                egui::pos2(x, rect.top()),
-                egui::vec2(cell_width, rect.height()),
-            );
+        // Reserve the scrollbar width so the header lines up with the rows.
+        let inner = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2(
+                (rect.width() - ui.spacing().scroll.bar_width).max(80.0),
+                rect.height(),
+            ),
+        );
+        let cells = tree_columns(inner);
+        let cells = [cells.name, cells.created, cells.modified, cells.size];
+        for ((label, key), cell) in columns.iter().zip(cells) {
             let marker = if self.sort_key == Some(*key) {
                 if self.sort_ascending { " ▲" } else { " ▼" }
             } else {
@@ -307,7 +310,6 @@ impl FileTree {
                 }
                 self.rebuild_rows();
             }
-            x += cell_width;
         }
     }
 
@@ -405,24 +407,9 @@ fn draw_row(
     if selected == Some(row.id.as_str()) {
         ui.painter().rect_filled(rect, 0.0, p.selection);
     }
-    let size_width = 76.0;
-    let date_width = 88.0;
-    let name_width = (rect.width() - size_width - date_width * 2.0).max(80.0);
-    let name_rect = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, height));
-    let created_rect = egui::Rect::from_min_size(
-        egui::pos2(name_rect.right(), rect.top()),
-        egui::vec2(date_width, height),
-    );
-    let modified_rect = egui::Rect::from_min_size(
-        egui::pos2(created_rect.right(), rect.top()),
-        egui::vec2(date_width, height),
-    );
-    let size_rect = egui::Rect::from_min_size(
-        egui::pos2(modified_rect.right(), rect.top()),
-        egui::vec2(size_width, height),
-    );
+    let columns = tree_columns(rect);
 
-    let mut x = name_rect.left() + 6.0 + row.depth as f32 * 18.0;
+    let mut x = columns.name.left() + 6.0 + row_indent(row.depth, columns.name.width());
     if row.kind == NodeKind::Folder && row.has_children && !flat {
         let glyph_rect = egui::Rect::from_center_size(
             egui::pos2(x + 7.0, rect.center().y),
@@ -461,17 +448,23 @@ fn draw_row(
     draw_icon(ui, icon_rect, row.kind, p);
     x += 18.0;
 
-    let label_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), name_rect.right_bottom());
-    let _ = place_widget(
-        ui,
-        label_rect,
-        egui::Label::new(RichText::new(&row.name).color(p.text))
-            .truncate()
-            .halign(egui::Align::LEFT),
+    let label_left = x.min(columns.name.right());
+    let label_rect = egui::Rect::from_min_max(
+        egui::pos2(label_left, rect.top()),
+        columns.name.right_bottom(),
     );
+    if label_rect.width() >= 12.0 {
+        let _ = place_widget(
+            ui,
+            label_rect,
+            egui::Label::new(RichText::new(&row.name).color(p.text))
+                .truncate()
+                .halign(egui::Align::LEFT),
+        );
+    }
 
     let row_response = ui.interact(
-        name_rect,
+        columns.name,
         ui.id().with(("tree-row", row.id.as_str())),
         egui::Sense::click(),
     );
@@ -516,10 +509,10 @@ fn draw_row(
         }
     });
 
-    date_cell(ui, created_rect, &row.created_utc, p);
-    date_cell(ui, modified_rect, &row.modified_utc, p);
+    date_cell(ui, columns.created, &row.created_utc, p);
+    date_cell(ui, columns.modified, &row.modified_utc, p);
     ui.painter().text(
-        egui::pos2(size_rect.right() - 6.0, size_rect.center().y),
+        egui::pos2(columns.size.right() - 6.0, columns.size.center().y),
         Align2::RIGHT_CENTER,
         format_size(row.size),
         egui::FontId::proportional(12.5),
@@ -614,6 +607,45 @@ fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette,
 }
 
 // ---- data helpers ----
+
+struct TreeColumns {
+    name: egui::Rect,
+    created: egui::Rect,
+    modified: egui::Rect,
+    size: egui::Rect,
+}
+
+/// One column layout shared by the header and every row, so the boundaries
+/// can never drift apart.
+fn tree_columns(rect: egui::Rect) -> TreeColumns {
+    let size_width = 76.0;
+    let date_width = 88.0;
+    let name_width = (rect.width() - size_width - date_width * 2.0).max(80.0);
+    let name = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, rect.height()));
+    let created = egui::Rect::from_min_size(
+        egui::pos2(name.right(), rect.top()),
+        egui::vec2(date_width, rect.height()),
+    );
+    let modified = egui::Rect::from_min_size(
+        egui::pos2(created.right(), rect.top()),
+        egui::vec2(date_width, rect.height()),
+    );
+    let size = egui::Rect::from_min_size(
+        egui::pos2(modified.right(), rect.top()),
+        egui::vec2(size_width, rect.height()),
+    );
+    TreeColumns {
+        name,
+        created,
+        modified,
+        size,
+    }
+}
+
+/// Indentation capped so a deep tree cannot push the name out of its column.
+fn row_indent(depth: usize, name_width: f32) -> f32 {
+    (depth as f32 * 18.0).min((name_width - 120.0).max(0.0))
+}
 
 fn place_widget(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -> egui::Response {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -896,8 +928,22 @@ mod tests {
         tree.set_data(&sample(), false, false);
         tree.apply_check("file-1", CheckState::Checked);
         tree.toggle_expanded("folder-a");
+        tree.rebuild_rows();
+        assert!(
+            !tree
+                .visible_rows()
+                .iter()
+                .any(|(name, _)| name == "beach.jpg")
+        );
         tree.set_data(&sample(), true, true);
         assert_eq!(tree.checked_file_paths(), vec!["file-1".to_owned()]);
+        // The collapsed folder stays collapsed after the refresh.
+        assert!(
+            !tree
+                .visible_rows()
+                .iter()
+                .any(|(name, _)| name == "beach.jpg")
+        );
         assert_eq!(
             tree.data
                 .iter()
@@ -905,5 +951,18 @@ mod tests {
                 .map(|node| node.check_state),
             Some(Some(CheckState::Indeterminate))
         );
+    }
+
+    #[test]
+    fn deep_rows_cap_the_indentation_and_columns_stay_ordered() {
+        assert_eq!(super::row_indent(2, 500.0), 36.0);
+        assert!(super::row_indent(30, 500.0) <= 380.0);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 24.0));
+        let columns = super::tree_columns(rect);
+        assert_eq!(columns.name.left(), 0.0);
+        assert_eq!(columns.created.left(), columns.name.right());
+        assert_eq!(columns.modified.left(), columns.created.right());
+        assert_eq!(columns.size.left(), columns.modified.right());
+        assert!(columns.size.right() <= rect.right());
     }
 }

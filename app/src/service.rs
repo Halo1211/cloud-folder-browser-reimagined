@@ -69,7 +69,7 @@ impl AppService {
 
     /// Loads a share in the background; the result arrives as
     /// [`AppEvent::ShareConnected`].
-    pub fn spawn_connect_share(&self, id: String) {
+    pub fn spawn_connect_share(&self, id: String, request_id: u64) {
         let state = Arc::clone(&self.state);
         let broker = Arc::clone(&self.broker);
         let sink = self.sink.clone();
@@ -80,6 +80,7 @@ impl AppService {
                 .map(Box::new)
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::ShareConnected {
+                request_id,
                 share_id: id,
                 result,
             });
@@ -88,7 +89,7 @@ impl AppService {
 
     /// Compares the selected cloud paths in the background; the result
     /// arrives as [`AppEvent::ComparisonReady`].
-    pub fn spawn_compare_folders(&self, paths: Vec<String>) {
+    pub fn spawn_compare_folders(&self, paths: Vec<String>, request_id: u64) {
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -96,7 +97,81 @@ impl AppService {
                 .compare_folders(&paths)
                 .await
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::ComparisonReady(result));
+            sink.send(crate::events::AppEvent::ComparisonReady { request_id, result });
+        });
+    }
+
+    pub fn spawn_network_diagnostics(&self, settings: Settings) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .run_network_diagnostics(settings)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::NetworkDiagnosticsReady(result));
+        });
+    }
+
+    pub fn spawn_provider_health(&self) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .check_provider_health()
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::ProviderHealthReady(result));
+        });
+    }
+
+    pub fn spawn_flare_solverr(&self, url: String, timeout_seconds: u32) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .test_flare_solverr(&url, timeout_seconds)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::FlareSolverrReady(result));
+        });
+    }
+
+    pub fn spawn_fog_link_encrypt(&self, server: String, source: String) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .export_foglink(&server, &source)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::FogLinkEncrypted(result));
+        });
+    }
+
+    pub fn spawn_select_local_folder(&self, path: String) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .select_local_folder(&path)
+                .await
+                .map(Box::new)
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::LocalFolderChanged(result));
+        });
+    }
+
+    pub fn spawn_refresh_local_folder(&self) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .refresh_local_folder()
+                .await
+                .map(Box::new)
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::LocalFolderChanged(result));
         });
     }
 

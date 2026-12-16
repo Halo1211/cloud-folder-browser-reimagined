@@ -22,7 +22,8 @@ pub struct App {
     pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
     pub(crate) credential: Option<ui::dialogs::credential::CredentialState>,
     pub(crate) toasts: Vec<Toast>,
-    pub(crate) busy: Option<String>,
+    pub(crate) share_request: u64,
+    pub(crate) comparison_request: u64,
 }
 
 impl App {
@@ -60,7 +61,8 @@ impl App {
             dialogs: Vec::new(),
             credential: None,
             toasts: Vec::new(),
-            busy: None,
+            share_request: 0,
+            comparison_request: 0,
         }
     }
 
@@ -69,13 +71,18 @@ impl App {
         self.toasts.push(Toast::new(message, error));
     }
 
-    /// Shows the blocking indicator with `message`.
-    pub fn set_busy(&mut self, message: Option<String>) {
-        self.busy = message;
+    fn busy_message(&self) -> Option<&'static str> {
+        if self.main.comparing {
+            Some("Preparing comparison…")
+        } else if self.main.share_loading {
+            Some("Loading cloud folder…")
+        } else {
+            None
+        }
     }
 
     fn show_busy(&self, ctx: &egui::Context) {
-        let Some(message) = &self.busy else {
+        let Some(message) = self.busy_message() else {
             return;
         };
         let p = self.palette();
@@ -143,6 +150,14 @@ impl App {
             self.last_event = Some(event.clone());
             match event {
                 AppEvent::CredentialRequest(request) => {
+                    // A new prompt replaces the old one; the old request must
+                    // not keep waiting for a dialog that is gone.
+                    if let Some(old) = self.credential.take()
+                        && old.request.id != request.id
+                        && let Ok(service) = &self.service
+                    {
+                        let _ = service.answer_credential_request(&old.request.id, None);
+                    }
                     self.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
                         request,
                     ));
@@ -164,28 +179,23 @@ impl App {
                             Some(percent),
                         );
                     }
-                    let mut finished = false;
                     for dialog in &mut self.dialogs {
                         if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
                             results.apply_progress(&progress);
-                            finished = results.all_finished();
                         }
                     }
-                    if finished
-                        && !self.dialogs.iter().any(|dialog| {
-                            matches!(dialog, crate::ui::dialogs::Dialog::DownloadsFinished(_))
-                        })
-                    {
-                        let state =
-                            crate::ui::dialogs::downloads_finished::DownloadsFinishedState::new(
-                                self,
-                            );
-                        self.dialogs
-                            .push(crate::ui::dialogs::Dialog::DownloadsFinished(state));
+                    if matches!(progress.status.as_str(), "Completed" | "Failed" | "Skipped") {
+                        self.maybe_open_downloads_finished();
                     }
                 }
-                AppEvent::ShareConnected { share_id, result } => {
-                    self.busy = None;
+                AppEvent::ShareConnected {
+                    request_id,
+                    share_id,
+                    result,
+                } => {
+                    if request_id != self.share_request {
+                        continue;
+                    }
                     self.main.share_loading = false;
                     match result {
                         Ok(snapshot) => {
@@ -237,8 +247,10 @@ impl App {
                         }
                     }
                 }
-                AppEvent::ComparisonReady(result) => {
-                    self.busy = None;
+                AppEvent::ComparisonReady { request_id, result } => {
+                    if request_id != self.comparison_request {
+                        continue;
+                    }
                     self.main.comparing = false;
                     match result {
                         Ok(rows) => {
@@ -259,8 +271,108 @@ impl App {
                         Err(error) => self.main.set_status(error, Some(0.0)),
                     }
                 }
+                AppEvent::NetworkDiagnosticsReady(result) => {
+                    if let Some(state) = self.settings_state_mut() {
+                        state.apply_network_diagnostics(result);
+                    }
+                }
+                AppEvent::ProviderHealthReady(result) => {
+                    if let Some(state) = self.settings_state_mut() {
+                        state.apply_provider_health(result);
+                    }
+                }
+                AppEvent::FlareSolverrReady(result) => {
+                    if let Some(state) = self.settings_state_mut() {
+                        state.apply_flare_result(result);
+                    }
+                }
+                AppEvent::FogLinkEncrypted(result) => {
+                    for dialog in &mut self.dialogs {
+                        if let crate::ui::dialogs::Dialog::FogLink(state) = dialog {
+                            state.busy = false;
+                            state.result = match &result {
+                                Ok(url) => format!("Encrypted FogLink URL: {url}"),
+                                Err(error) => error.clone(),
+                            };
+                        }
+                    }
+                }
+                AppEvent::LocalFolderChanged(result) => match result {
+                    Ok(snapshot) => {
+                        let path = snapshot.local_folder_path.clone();
+                        self.set_snapshot(*snapshot);
+                        self.main.set_status(format!("Local folder: {path}"), None);
+                    }
+                    Err(error) => self.main.set_status(error, Some(0.0)),
+                },
             }
         }
+    }
+
+    fn settings_state_mut(&mut self) -> Option<&mut crate::ui::dialogs::settings::SettingsState> {
+        self.dialogs.iter_mut().find_map(|dialog| match dialog {
+            crate::ui::dialogs::Dialog::Settings(state) => Some(state),
+            _ => None,
+        })
+    }
+
+    /// Opens `DownloadsFinishedForm` once the queue drains, even when the
+    /// results dialog is closed, and reports failed transfers like the C#
+    /// form does.
+    fn maybe_open_downloads_finished(&mut self) {
+        use crate::model::DownloadJobStatus;
+        if self
+            .dialogs
+            .iter()
+            .any(|dialog| matches!(dialog, crate::ui::dialogs::Dialog::DownloadsFinished(_)))
+        {
+            return;
+        }
+        let Ok(service) = &self.service else {
+            return;
+        };
+        let Ok(queue) = service.list_queue() else {
+            return;
+        };
+        let finished = |status: DownloadJobStatus| {
+            matches!(
+                status,
+                DownloadJobStatus::Completed
+                    | DownloadJobStatus::Skipped
+                    | DownloadJobStatus::Failed
+            )
+        };
+        if queue.is_empty() || !queue.iter().all(|job| finished(job.status)) {
+            return;
+        }
+        let failed = queue
+            .iter()
+            .filter(|job| job.status == DownloadJobStatus::Failed)
+            .count();
+        let directory = queue
+            .iter()
+            .find_map(|job| {
+                let parent = crate::format::parent_directory(&job.save_path);
+                (!parent.is_empty()).then_some(parent)
+            })
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.local_folder_path.clone())
+            })
+            .unwrap_or_default();
+        let message = if failed > 0 {
+            format!("All downloads are finished.\nFailed: {failed}")
+        } else {
+            "All downloads are finished.".to_owned()
+        };
+        self.dialogs
+            .push(crate::ui::dialogs::Dialog::DownloadsFinished(
+                crate::ui::dialogs::downloads_finished::DownloadsFinishedState {
+                    directory,
+                    message,
+                },
+            ));
     }
 }
 

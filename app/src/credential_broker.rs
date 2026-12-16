@@ -45,11 +45,32 @@ mod tests {
         assert!(was_pending);
         assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
     }
+
+    #[tokio::test]
+    async fn a_timeout_also_cleans_up_and_reports_itself() {
+        let cancellation = CancellationToken::new();
+        let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
+        let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
+
+        let (result, was_pending) = wait_for_credentials_and_cleanup(
+            receiver,
+            &cancellation,
+            Duration::from_millis(1),
+            &pending,
+            "request-1",
+        )
+        .await;
+
+        assert!(matches!(result, Err(CredentialWaitError::TimedOut)));
+        assert!(was_pending);
+        assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum CredentialWaitError {
     Cancelled,
+    TimedOut,
 }
 
 /// Removes a pending prompt when the requesting future is dropped before the
@@ -72,8 +93,10 @@ async fn wait_for_credentials(
 ) -> Result<Option<Credentials>, CredentialWaitError> {
     tokio::select! {
         _ = cancellation.cancelled() => Err(CredentialWaitError::Cancelled),
-        result = tokio::time::timeout(timeout, receiver) => {
-            Ok(result.ok().and_then(Result::ok).flatten())
+        result = tokio::time::timeout(timeout, receiver) => match result {
+            Ok(Ok(credentials)) => Ok(credentials),
+            Ok(Err(_)) => Ok(None),
+            Err(_) => Err(CredentialWaitError::TimedOut),
         }
     }
 }
@@ -156,7 +179,7 @@ impl CredentialBroker for EguiCredentialBroker {
                 &id,
             )
             .await;
-            if matches!(result, Err(CredentialWaitError::Cancelled)) && was_pending {
+            if result.is_err() && was_pending {
                 self.sink
                     .send(AppEvent::CredentialRequestCancelled { id: id.clone() });
             }

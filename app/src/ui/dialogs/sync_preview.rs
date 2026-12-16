@@ -161,7 +161,7 @@ fn target_path_key(row: &ComparisonRow) -> String {
         .collect();
     let target_name = if row.action == SyncPlanAction::Rename {
         safe_windows_path_segment(&decode_path_segment(&safe_windows_path_segment(
-            row.target_name.trim(),
+            &row.target_name,
         )))
     } else {
         safe_windows_path_segment(&decode_path_segment(&file_name))

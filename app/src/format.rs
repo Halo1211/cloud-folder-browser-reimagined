@@ -130,27 +130,44 @@ pub fn parse_iso_date(value: &str) -> String {
     }
 }
 
-/// `Path.GetDirectoryName(savePath)` for both separator styles.
+/// `Path.GetDirectoryName(...)` for both separator styles.
 pub fn parent_directory(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
     let trimmed = path.trim_end_matches(['\\', '/']);
-    let index = trimmed.rfind(['\\', '/']);
-    let Some(index) = index else {
+    if trimmed.len() != path.len() {
+        // A trailing separator names a directory: its parent is the
+        // directory itself without the separator (`GetDirectoryName`).
+        return if is_path_root(trimmed) {
+            String::new()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    let Some(index) = trimmed.rfind(['\\', '/']) else {
         return String::new();
     };
     if index == 0 {
         return trimmed.chars().take(1).collect();
     }
     let parent = &trimmed[..index];
-    let mut chars = parent.chars();
-    let looks_like_drive = matches!(
-        (chars.next(), chars.next(), chars.next()),
-        (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic()
-    );
-    if looks_like_drive {
+    if is_path_root(parent) {
         format!("{parent}\\")
     } else {
         parent.to_owned()
     }
+}
+
+fn is_path_root(path: &str) -> bool {
+    if path == "\\" || path == "/" {
+        return true;
+    }
+    let mut chars = path.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic()
+    )
 }
 
 #[cfg(test)]
@@ -216,6 +233,13 @@ mod tests {
         assert_eq!(parent_directory("C:/folder/file.txt"), "C:/folder");
         assert_eq!(parent_directory(r"C:\file.txt"), r"C:\");
         assert_eq!(parent_directory("file.txt"), "");
-        assert_eq!(parent_directory(r"C:\folder\"), r"C:\");
+        // .NET returns the directory itself for a trailing separator.
+        assert_eq!(parent_directory(r"C:\folder\"), r"C:\folder");
+        assert_eq!(parent_directory("C:/folder/"), "C:/folder");
+        assert_eq!(parent_directory(r"C:\"), "");
+        assert_eq!(
+            parent_directory(r"\\server\share\file.txt"),
+            r"\\server\share"
+        );
     }
 }

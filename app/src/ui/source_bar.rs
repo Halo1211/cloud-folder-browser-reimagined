@@ -145,9 +145,10 @@ fn connect_share(app: &mut App) {
         app.main.set_status("Choose a cloud share first", Some(0.0));
         return;
     }
+    let token = app.share_request + 1;
     let error = match &app.service {
         Ok(service) => {
-            service.spawn_connect_share(id);
+            service.spawn_connect_share(id, token);
             None
         }
         Err(error) => Some(error.clone()),
@@ -155,8 +156,8 @@ fn connect_share(app: &mut App) {
     match error {
         Some(error) => app.main.set_status(error, Some(0.0)),
         None => {
+            app.share_request = token;
             app.main.share_loading = true;
-            app.set_busy(Some("Loading cloud folder…".into()));
             app.main.set_status("Loading cloud folder…", None);
         }
     }
@@ -187,19 +188,15 @@ fn browse_local_folder(app: &mut App) {
         return;
     };
     let path = folder.to_string_lossy().to_string();
-    let result = match &app.service {
-        Ok(service) => service
-            .select_local_folder(&path)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    match result {
-        Ok(snapshot) => {
-            app.set_snapshot(snapshot);
-            app.main.set_status(format!("Local folder: {path}"), None);
+    let error = match &app.service {
+        Ok(service) => {
+            service.spawn_select_local_folder(path.clone());
+            None
         }
-        Err(error) => app
-            .main
-            .set_status(format!("Could not open the folder: {error}"), Some(0.0)),
+        Err(error) => Some(error.clone()),
+    };
+    match error {
+        Some(error) => app.main.set_status(error, Some(0.0)),
+        None => app.main.set_status(format!("Scanning {path}…"), None),
     }
 }
