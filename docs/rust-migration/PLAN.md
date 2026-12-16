@@ -42,13 +42,13 @@ Struktur target:
 ## Fase 5 — GUI native egui (menggantikan Tauri)
 Detail desain: `docs/superpowers/specs/2026-12-16-native-egui-ui-design.md`.
 Rencana kerja: `docs/superpowers/plans/2026-12-16-native-egui-ui.md`.
-- [ ] Scaffold `cfb-app` (eframe) + tema/palet WinForms + font
-- [ ] Pindahkan backend dan buat `AppService`/`AppEvent` tanpa Tauri
-- [ ] Main window: header, source bar, filter bar, compare bar, progress
-- [ ] File tree virtual (checkbox tri-state, filter, flat, context menu) + splitter pane
-- [ ] Dialog: share editor, sync preview, sync results, download history, accounts+credential, settings+provider rules+backup, FogLink, downloads finished
-- [ ] Port semua test frontend TS yang relevan ke Rust + test UI egui_kittest
-- [ ] Hapus aplikasi Tauri, rename `app-native` → `app`, update CI/README/CHANGELOG
-- [ ] Rilis MSI + NSIS + portable ZIP dengan identitas produk yang sama
-- [ ] Verifikasi visual terhadap `docs/screenshots/main-window.png` dan form designer
+- [x] Scaffold `cfb-app` (eframe) + tema/palet WinForms + font
+- [x] Pindahkan backend dan buat `AppService`/`AppEvent` tanpa Tauri
+- [x] Main window: header, source bar, filter bar, compare bar, progress
+- [x] File tree virtual (checkbox tri-state, filter, flat, context menu) + splitter pane
+- [x] Dialog: share editor, sync preview, sync results, download history, accounts+credential, settings+provider rules+backup, FogLink, downloads finished
+- [x] Port semua test frontend TS yang relevan ke Rust + test UI egui_kittest
+- [x] Hapus aplikasi Tauri, rename `app-native` → `app`, update CI/README/CHANGELOG
+- [x] Rilis MSI + NSIS + portable ZIP dengan identitas produk yang sama
+- [ ] Verifikasi visual terhadap `docs/screenshots/main-window.png` dan form designer (butuh mata pengguna)
 - [ ] Bug-fix pass komprehensif
