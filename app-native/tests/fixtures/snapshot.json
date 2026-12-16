@@ -1,0 +1,696 @@
+{
+  "productName": "Cloud Folder Browser Reimagined",
+  "appVersion": "1.0.4",
+  "repositoryUrl": "https://github.com/Halo1211/cloud-folder-browser-reimagined",
+  "themeMode": "System",
+  "localFolderPath": "C:\\Users\\Albert\\Downloads\\Family archive",
+  "activeShareId": "share-mega-family",
+  "shares": [
+    {
+      "id": "share-mega-family",
+      "name": "MEGA / Family archive 2024",
+      "provider": "Mega",
+      "key": "https://mega.nz/folder/aB3dEf9K#q7Xr2LmNoPqRsTuVwXyZ0",
+      "createdUtc": "2023-04-11T08:15:00Z"
+    },
+    {
+      "id": "share-allsync-masters",
+      "name": "Allsync / 4K masters",
+      "provider": "Allsync",
+      "key": "https://allsync.nl/d/8f3c21aa-b7d4-4c11-9a1e-5d2c9f0b1122",
+      "createdUtc": "2023-09-02T17:42:00Z"
+    },
+    {
+      "id": "share-mega-music",
+      "name": "MEGA / Music archive",
+      "provider": "Mega",
+      "key": "https://mega.nz/folder/zZ9yY8xX#1a2b3c4d5e6f7g8h9i0j",
+      "createdUtc": "2022-01-19T11:05:00Z"
+    },
+    {
+      "id": "share-broken",
+      "name": "MEGA / Expired link (demo)",
+      "provider": "Mega",
+      "key": "https://mega.nz/folder/expired#demo",
+      "createdUtc": "2024-01-01T00:00:00Z"
+    }
+  ],
+  "cloudTree": [
+    {
+      "id": "/",
+      "name": "Family archive 2024",
+      "kind": "folder",
+      "createdUtc": "2023-04-11T08:15:00Z",
+      "modifiedUtc": "2024-07-19T20:31:00Z",
+      "checkState": "checked",
+      "children": [
+        {
+          "id": "/Photos",
+          "name": "Photos",
+          "kind": "folder",
+          "createdUtc": "2023-04-11T08:16:00Z",
+          "modifiedUtc": "2024-06-02T12:04:00Z",
+          "checkState": "checked",
+          "children": [
+            {
+              "id": "/Photos/IMG_2041.jpg",
+              "name": "IMG_2041.jpg",
+              "kind": "file",
+              "createdUtc": "2024-05-18T09:12:00Z",
+              "modifiedUtc": "2024-05-18T09:12:00Z",
+              "sizeBytes": 4412672,
+              "checkState": "checked"
+            },
+            {
+              "id": "/Photos/IMG_2042.jpg",
+              "name": "IMG_2042.jpg",
+              "kind": "file",
+              "createdUtc": "2024-05-18T09:14:00Z",
+              "modifiedUtc": "2024-05-18T09:14:00Z",
+              "sizeBytes": 3985408,
+              "checkState": "checked"
+            },
+            {
+              "id": "/Photos/IMG_2043.HEIC",
+              "name": "IMG_2043.HEIC",
+              "kind": "file",
+              "createdUtc": "2024-06-02T11:58:00Z",
+              "modifiedUtc": "2024-06-02T11:58:00Z",
+              "sizeBytes": 6439731,
+              "checkState": "checked"
+            },
+            {
+              "id": "/Photos/Trip to Kyoto",
+              "name": "Trip to Kyoto",
+              "kind": "folder",
+              "createdUtc": "2024-04-03T07:21:00Z",
+              "modifiedUtc": "2024-05-30T18:45:00Z",
+              "checkState": "checked",
+              "children": [
+                {
+                  "id": "/Photos/Trip to Kyoto/DSC_0101.jpg",
+                  "name": "DSC_0101.jpg",
+                  "kind": "file",
+                  "createdUtc": "2024-04-04T06:32:00Z",
+                  "modifiedUtc": "2024-04-04T06:32:00Z",
+                  "sizeBytes": 8123456,
+                  "checkState": "checked"
+                },
+                {
+                  "id": "/Photos/Trip to Kyoto/DSC_0102.jpg",
+                  "name": "DSC_0102.jpg",
+                  "kind": "file",
+                  "createdUtc": "2024-04-04T06:35:00Z",
+                  "modifiedUtc": "2024-04-04T06:35:00Z",
+                  "sizeBytes": 7987200,
+                  "checkState": "checked"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "/Videos",
+          "name": "Videos",
+          "kind": "folder",
+          "createdUtc": "2023-04-11T08:20:00Z",
+          "modifiedUtc": "2024-07-19T20:31:00Z",
+          "checkState": "checked",
+          "children": [
+            {
+              "id": "/Videos/birthday-2024.mp4",
+              "name": "birthday-2024.mp4",
+              "kind": "file",
+              "createdUtc": "2024-07-19T20:29:00Z",
+              "modifiedUtc": "2024-07-19T20:31:00Z",
+              "sizeBytes": 1288490188,
+              "checkState": "checked"
+            },
+            {
+              "id": "/Videos/kyoto-walk.mp4",
+              "name": "kyoto-walk.mp4",
+              "kind": "file",
+              "createdUtc": "2024-05-30T18:44:00Z",
+              "modifiedUtc": "2024-05-30T18:45:00Z",
+              "sizeBytes": 882900000,
+              "checkState": "checked"
+            }
+          ]
+        },
+        {
+          "id": "/Documents",
+          "name": "Documents",
+          "kind": "folder",
+          "createdUtc": "2023-04-12T10:02:00Z",
+          "modifiedUtc": "2024-07-19T19:02:00Z",
+          "checkState": "indeterminate",
+          "children": [
+            {
+              "id": "/Documents/family-tree.pdf",
+              "name": "family-tree.pdf",
+              "kind": "file",
+              "createdUtc": "2023-11-02T14:22:00Z",
+              "modifiedUtc": "2024-07-19T19:02:00Z",
+              "sizeBytes": 1468006,
+              "checkState": "checked"
+            },
+            {
+              "id": "/Documents/recipes.docx",
+              "name": "recipes.docx",
+              "kind": "file",
+              "createdUtc": "2023-06-21T16:40:00Z",
+              "modifiedUtc": "2023-06-21T16:40:00Z",
+              "sizeBytes": 90112,
+              "checkState": "unchecked"
+            }
+          ]
+        },
+        {
+          "id": "/archive-index.txt",
+          "name": "archive-index.txt",
+          "kind": "file",
+          "createdUtc": "2023-04-11T08:19:00Z",
+          "modifiedUtc": "2024-05-18T09:20:00Z",
+          "sizeBytes": 12288,
+          "checkState": "checked"
+        }
+      ]
+    }
+  ],
+  "localTree": [
+    {
+      "id": "local-root",
+      "name": "Family archive",
+      "kind": "folder",
+      "createdUtc": "2023-04-12T09:00:00Z",
+      "modifiedUtc": "2024-07-18T21:12:00Z",
+      "children": [
+        {
+          "id": "local-photos",
+          "name": "Photos",
+          "kind": "folder",
+          "createdUtc": "2023-04-12T09:02:00Z",
+          "modifiedUtc": "2024-06-02T12:31:00Z",
+          "children": [
+            {
+              "id": "local-img-2041",
+              "name": "IMG_2041.jpg",
+              "kind": "file",
+              "createdUtc": "2024-05-18T09:20:00Z",
+              "modifiedUtc": "2024-05-18T09:12:00Z",
+              "sizeBytes": 4412672
+            },
+            {
+              "id": "local-img-2042",
+              "name": "IMG_2042.jpg",
+              "kind": "file",
+              "createdUtc": "2024-05-18T09:21:00Z",
+              "modifiedUtc": "2024-05-18T09:14:00Z",
+              "sizeBytes": 3956736
+            },
+            {
+              "id": "local-img-2043",
+              "name": "IMG_2043.HEIC",
+              "kind": "file",
+              "createdUtc": "2024-06-02T12:30:00Z",
+              "modifiedUtc": "2024-06-02T12:31:00Z",
+              "sizeBytes": 2154496
+            },
+            {
+              "id": "local-kyoto",
+              "name": "Trip to Kyoto",
+              "kind": "folder",
+              "createdUtc": "2024-04-04T06:20:00Z",
+              "modifiedUtc": "2024-04-04T06:40:00Z",
+              "children": [
+                {
+                  "id": "local-dsc-0101",
+                  "name": "DSC_0101.jpg",
+                  "kind": "file",
+                  "createdUtc": "2024-04-04T06:33:00Z",
+                  "modifiedUtc": "2024-04-04T06:32:00Z",
+                  "sizeBytes": 8123456
+                },
+                {
+                  "id": "local-dsc-0102",
+                  "name": "DSC_0102.jpg",
+                  "kind": "file",
+                  "createdUtc": "2024-04-04T06:36:00Z",
+                  "modifiedUtc": "2024-04-04T06:35:00Z",
+                  "sizeBytes": 7987200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "local-videos",
+          "name": "Videos",
+          "kind": "folder",
+          "createdUtc": "2023-04-12T09:03:00Z",
+          "modifiedUtc": "2024-05-30T19:02:00Z",
+          "children": [
+            {
+              "id": "local-kyoto-walk",
+              "name": "kyoto-walk.part",
+              "kind": "file",
+              "createdUtc": "2024-07-18T21:10:00Z",
+              "modifiedUtc": "2024-07-18T21:12:00Z",
+              "sizeBytes": 73400320
+            }
+          ]
+        },
+        {
+          "id": "local-documents",
+          "name": "Documents",
+          "kind": "folder",
+          "createdUtc": "2023-04-12T09:04:00Z",
+          "modifiedUtc": "2023-11-02T15:00:00Z",
+          "children": [
+            {
+              "id": "local-family-tree",
+              "name": "family-tree.pdf",
+              "kind": "file",
+              "createdUtc": "2023-11-02T15:00:00Z",
+              "modifiedUtc": "2023-11-02T15:00:00Z",
+              "sizeBytes": 1204224
+            },
+            {
+              "id": "local-recipes",
+              "name": "recipes.docx",
+              "kind": "file",
+              "createdUtc": "2023-06-21T16:44:00Z",
+              "modifiedUtc": "2023-06-21T16:40:00Z",
+              "sizeBytes": 90112
+            }
+          ]
+        },
+        {
+          "id": "local-index",
+          "name": "archive-index.txt",
+          "kind": "file",
+          "createdUtc": "2024-05-18T09:23:00Z",
+          "modifiedUtc": "2024-05-18T09:20:00Z",
+          "sizeBytes": 12288
+        }
+      ]
+    }
+  ],
+  "comparison": [
+    {
+      "id": "plan-kyoto-walk",
+      "fileName": "kyoto-walk.mp4",
+      "cloudPath": "/Videos/kyoto-walk.mp4",
+      "targetName": "kyoto-walk.mp4",
+      "action": "Download",
+      "difference": "Missing",
+      "reason": "Not present locally; a 70.00 MB .part file from an older attempt will be resumed",
+      "sizeBytes": 882900000,
+      "createdUtc": "2024-05-30T18:44:00Z",
+      "modifiedUtc": "2024-05-30T18:45:00Z"
+    },
+    {
+      "id": "plan-img-2043",
+      "fileName": "IMG_2043.HEIC",
+      "cloudPath": "/Photos/IMG_2043.HEIC",
+      "targetName": "IMG_2043.HEIC",
+      "action": "Overwrite",
+      "difference": "SizeMismatch",
+      "reason": "Cloud 6.14 MB, local 2.05 MB (incomplete copy)",
+      "sizeBytes": 6439731,
+      "createdUtc": "2024-06-02T11:58:00Z",
+      "modifiedUtc": "2024-06-02T11:58:00Z"
+    },
+    {
+      "id": "plan-birthday",
+      "fileName": "birthday-2024.mp4",
+      "cloudPath": "/Videos/birthday-2024.mp4",
+      "targetName": "birthday-2024.mp4",
+      "action": "Download",
+      "difference": "Missing",
+      "reason": "Not present locally",
+      "sizeBytes": 1288490188,
+      "createdUtc": "2024-07-19T20:29:00Z",
+      "modifiedUtc": "2024-07-19T20:31:00Z"
+    },
+    {
+      "id": "plan-family-tree",
+      "fileName": "family-tree.pdf",
+      "cloudPath": "/Documents/family-tree.pdf",
+      "targetName": "family-tree.pdf",
+      "action": "Overwrite",
+      "difference": "ModifiedMismatch",
+      "reason": "Cloud modified 2024-07-19, local 2023-11-02",
+      "sizeBytes": 1468006,
+      "createdUtc": "2023-11-02T14:22:00Z",
+      "modifiedUtc": "2024-07-19T19:02:00Z"
+    },
+    {
+      "id": "plan-recipes",
+      "fileName": "recipes.docx",
+      "cloudPath": "/Documents/recipes.docx",
+      "targetName": "recipes.docx",
+      "action": "Skip",
+      "difference": "UpToDate",
+      "reason": "Same size and modification time",
+      "sizeBytes": 90112,
+      "createdUtc": "2023-06-21T16:40:00Z",
+      "modifiedUtc": "2023-06-21T16:40:00Z"
+    },
+    {
+      "id": "plan-dsc-0101",
+      "fileName": "DSC_0101.jpg",
+      "cloudPath": "/Photos/Trip to Kyoto/DSC_0101.jpg",
+      "targetName": "DSC_0101 (cloud).jpg",
+      "action": "Rename",
+      "difference": "ChecksumMismatch",
+      "reason": "SHA-256 differs but the size matches; keep both copies",
+      "sizeBytes": 8123456,
+      "createdUtc": "2024-04-04T06:32:00Z",
+      "modifiedUtc": "2024-04-04T06:32:00Z"
+    },
+    {
+      "id": "plan-dsc-0102",
+      "fileName": "DSC_0102.jpg",
+      "cloudPath": "/Photos/Trip to Kyoto/DSC_0102.jpg",
+      "targetName": "DSC_0102.jpg",
+      "action": "Skip",
+      "difference": "UpToDate",
+      "reason": "Manifest checksum matches the local file",
+      "sizeBytes": 7987200,
+      "createdUtc": "2024-04-04T06:35:00Z",
+      "modifiedUtc": "2024-04-04T06:35:00Z"
+    },
+    {
+      "id": "plan-index",
+      "fileName": "archive-index.txt",
+      "cloudPath": "/archive-index.txt",
+      "targetName": "archive-index.txt",
+      "action": "Download",
+      "difference": "Unverified",
+      "reason": "Share does not publish a checksum; size is verified after transfer",
+      "sizeBytes": 12288,
+      "createdUtc": "2023-04-11T08:19:00Z",
+      "modifiedUtc": "2024-05-18T09:20:00Z"
+    },
+    {
+      "id": "plan-img-2041",
+      "fileName": "IMG_2041.jpg",
+      "cloudPath": "/Photos/IMG_2041.jpg",
+      "targetName": "IMG_2041.jpg",
+      "action": "Skip",
+      "difference": "UpToDate",
+      "reason": "Same size and modification time",
+      "sizeBytes": 4412672,
+      "createdUtc": "2024-05-18T09:12:00Z",
+      "modifiedUtc": "2024-05-18T09:12:00Z"
+    },
+    {
+      "id": "plan-img-2042",
+      "fileName": "IMG_2042.jpg",
+      "cloudPath": "/Photos/IMG_2042.jpg",
+      "targetName": "IMG_2042 (restored).jpg",
+      "action": "Rename",
+      "difference": "SizeMismatch",
+      "reason": "Cloud 3.80 MB, local 3.77 MB; keep the local copy untouched",
+      "sizeBytes": 3985408,
+      "createdUtc": "2024-05-18T09:14:00Z",
+      "modifiedUtc": "2024-05-18T09:14:00Z"
+    }
+  ],
+  "queue": [
+    {
+      "id": "job-kyoto-walk",
+      "fileName": "kyoto-walk.mp4",
+      "cloudPath": "/Videos/kyoto-walk.mp4",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Videos\\kyoto-walk.mp4",
+      "status": "Downloading",
+      "bytesDownloaded": 218431488,
+      "totalBytes": 882900000,
+      "bytesPerSecond": 5872025,
+      "etaSeconds": 113,
+      "routeId": "mega-native",
+      "routeName": "MEGA (native)",
+      "segments": 4,
+      "error": ""
+    },
+    {
+      "id": "job-img-2043",
+      "fileName": "IMG_2043.HEIC",
+      "cloudPath": "/Photos/IMG_2043.HEIC",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Photos\\IMG_2043.HEIC",
+      "status": "Downloading",
+      "bytesDownloaded": 2154496,
+      "totalBytes": 6439731,
+      "bytesPerSecond": 1468006,
+      "etaSeconds": 3,
+      "routeId": "auto",
+      "routeName": "Automatic",
+      "segments": 2,
+      "error": ""
+    },
+    {
+      "id": "job-birthday",
+      "fileName": "birthday-2024.mp4",
+      "cloudPath": "/Videos/birthday-2024.mp4",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Videos\\birthday-2024.mp4",
+      "status": "Queued",
+      "bytesDownloaded": 0,
+      "totalBytes": 1288490188,
+      "bytesPerSecond": 0,
+      "etaSeconds": 0,
+      "routeId": "debrid-account-real",
+      "routeName": "Real-Debrid / Personal",
+      "segments": 1,
+      "error": ""
+    },
+    {
+      "id": "job-family-tree",
+      "fileName": "family-tree.pdf",
+      "cloudPath": "/Documents/family-tree.pdf",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Documents\\family-tree.pdf",
+      "status": "Paused",
+      "bytesDownloaded": 734003,
+      "totalBytes": 1468006,
+      "bytesPerSecond": 0,
+      "etaSeconds": 0,
+      "routeId": "direct",
+      "routeName": "Direct HTTP",
+      "segments": 1,
+      "error": ""
+    }
+  ],
+  "history": [
+    {
+      "id": "hist-1",
+      "status": "Downloading",
+      "provider": "Mega",
+      "routeName": "MEGA (native)",
+      "fileName": "kyoto-walk.mp4",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Videos\\kyoto-walk.mp4",
+      "bytesOnDisk": 218431488,
+      "updatedUtc": "2024-07-19T21:44:00Z",
+      "error": ""
+    },
+    {
+      "id": "hist-2",
+      "status": "Paused",
+      "provider": "Mega",
+      "routeName": "Direct HTTP",
+      "fileName": "family-tree.pdf",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Documents\\family-tree.pdf",
+      "bytesOnDisk": 734003,
+      "updatedUtc": "2024-07-19T21:12:00Z",
+      "error": ""
+    },
+    {
+      "id": "hist-3",
+      "status": "Failed",
+      "provider": "Yandex Disk",
+      "routeName": "Automatic",
+      "fileName": "yadisk-photos.zip",
+      "savePath": "C:\\Users\\Albert\\Downloads\\yadisk-photos.zip",
+      "bytesOnDisk": 10485760,
+      "updatedUtc": "2024-07-18T19:03:00Z",
+      "error": "The response ended prematurely (12 of 84 MB)"
+    },
+    {
+      "id": "hist-4",
+      "status": "Completed",
+      "provider": "Mega",
+      "routeName": "MEGA (native)",
+      "fileName": "IMG_2041.jpg",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Photos\\IMG_2041.jpg",
+      "bytesOnDisk": 4412672,
+      "updatedUtc": "2024-07-18T18:22:00Z",
+      "error": ""
+    },
+    {
+      "id": "hist-5",
+      "status": "Completed",
+      "provider": "Real-Debrid",
+      "routeName": "Real-Debrid / Personal",
+      "fileName": "documentary-2160p.mkv",
+      "savePath": "D:\\Media\\documentary-2160p.mkv",
+      "bytesOnDisk": 8489271296,
+      "updatedUtc": "2024-07-17T22:47:00Z",
+      "error": ""
+    },
+    {
+      "id": "hist-6",
+      "status": "Skipped",
+      "provider": "WebDAV",
+      "routeName": "Direct HTTP",
+      "fileName": "recipes.docx",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Documents\\recipes.docx",
+      "bytesOnDisk": 0,
+      "updatedUtc": "2024-07-17T09:15:00Z",
+      "error": "Existing file kept (overwrite mode: None)"
+    },
+    {
+      "id": "hist-7",
+      "status": "Queued",
+      "provider": "Mega",
+      "routeName": "Real-Debrid / Personal",
+      "fileName": "birthday-2024.mp4",
+      "savePath": "C:\\Users\\Albert\\Downloads\\Family archive\\Videos\\birthday-2024.mp4",
+      "bytesOnDisk": 0,
+      "updatedUtc": "2024-07-19T21:43:00Z",
+      "error": ""
+    },
+    {
+      "id": "hist-8",
+      "status": "Failed",
+      "provider": "WebDAV",
+      "routeName": "Automatic",
+      "fileName": "scan-batch-07.pdf",
+      "savePath": "C:\\Users\\Albert\\Downloads\\scan-batch-07.pdf",
+      "bytesOnDisk": 0,
+      "updatedUtc": "2024-07-16T13:05:00Z",
+      "error": "The remote server returned an error: (403) Forbidden."
+    }
+  ],
+  "accounts": [
+    {
+      "id": "acct-mega-personal",
+      "provider": "Mega",
+      "providerName": "MEGA",
+      "displayName": "Personal",
+      "userName": "albert@example.com",
+      "serverUrl": "",
+      "isActive": true
+    },
+    {
+      "id": "acct-mega-shared",
+      "provider": "Mega",
+      "providerName": "MEGA",
+      "displayName": "Shared vault",
+      "userName": "vault@example.com",
+      "serverUrl": "",
+      "isActive": false
+    },
+    {
+      "id": "acct-yandex",
+      "provider": "YandexDisk",
+      "providerName": "Yandex Disk",
+      "displayName": "Yandex photos",
+      "userName": "albert",
+      "serverUrl": "",
+      "isActive": true
+    },
+    {
+      "id": "acct-webdav-nextcloud",
+      "provider": "WebDav",
+      "providerName": "WebDAV / Nextcloud / ownCloud",
+      "displayName": "Home Nextcloud",
+      "userName": "albert",
+      "serverUrl": "https://cloud.example.net/remote.php/dav/files/albert",
+      "isActive": false
+    },
+    {
+      "id": "acct-debrid-real",
+      "provider": "RealDebrid",
+      "providerName": "Real-Debrid",
+      "displayName": "Debrid personal",
+      "userName": "albert",
+      "serverUrl": "",
+      "isActive": true
+    },
+    {
+      "id": "acct-debrid-torbox",
+      "provider": "TorBox",
+      "providerName": "TorBox",
+      "displayName": "TorBox backup",
+      "userName": "albert",
+      "serverUrl": "",
+      "isActive": false
+    }
+  ],
+  "routes": [
+    {
+      "id": "auto",
+      "name": "Automatic",
+      "kind": "automatic"
+    },
+    {
+      "id": "direct",
+      "name": "Direct HTTP",
+      "kind": "direct"
+    },
+    {
+      "id": "mega-native",
+      "name": "MEGA (native)",
+      "kind": "native"
+    },
+    {
+      "id": "debrid-account-real",
+      "name": "Real-Debrid / Personal",
+      "kind": "debrid"
+    }
+  ],
+  "settings": {
+    "themeMode": "System",
+    "maximumDownloads": 4,
+    "maximumSegmentsPerFile": 4,
+    "segmentedDownloadsEnabled": true,
+    "maximumDownloadsPerHost": 2,
+    "overwriteMode": 0,
+    "folderNewFiles": false,
+    "bandwidthLimitKibPerSecond": 0,
+    "retryMax": 5,
+    "retryDelay": 2000,
+    "checkDownloadedFileSize": true,
+    "remoteChecksumValidationEnabled": false,
+    "verifySha256": true,
+    "checkFileSizeError": 0.01,
+    "archivePostProcessingEnabled": false,
+    "par2RepairEnabled": false,
+    "archiveToolPath": "C:\\Program Files\\7-Zip\\7z.exe",
+    "par2ToolPath": "",
+    "preferIpv6": false,
+    "dnsProvider": 0,
+    "dnsTransport": 1,
+    "customDnsServer": "1.1.1.1",
+    "dnsFallbackToSystem": true,
+    "proxyMode": 1,
+    "proxyUrl": "",
+    "proxyUsername": "",
+    "proxyBypassLocal": true,
+    "connectTimeoutSeconds": 20,
+    "flareSolverrEnabled": false,
+    "flareSolverrUrl": "http://127.0.0.1:8191",
+    "flareSolverrTimeoutSeconds": 60,
+    "preferredDebridRouteId": "auto",
+    "useProgressBar": true,
+    "fogLinkAddress": ""
+  },
+  "networkTest": {
+    "ok": true,
+    "message": "DNS and HTTPS reachable via DNS-over-HTTPS (1.1.1.1)",
+    "resolvedAddresses": [
+      "188.114.96.5",
+      "2a06:98c1:3121::5"
+    ],
+    "latencyMs": 38
+  }
+}

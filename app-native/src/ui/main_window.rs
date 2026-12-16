@@ -1,0 +1,215 @@
+//! Main window: the WinForms `MainForm` layout, top to bottom.
+
+use eframe::egui;
+
+use crate::{
+    app::App,
+    model::Snapshot,
+    ui::{compare_bar, file_panes, filter_bar, header, place, source_bar},
+};
+
+/// View-model of the main window controls (mirrors `MainFormModel`).
+pub struct MainWindowState {
+    pub filter: String,
+    pub from_date: String,
+    pub to_date: String,
+    pub flat: bool,
+    pub only_changed: bool,
+    pub progress_overlay: bool,
+    pub selected_share_id: String,
+    pub share_key: String,
+    pub local_path: String,
+    pub selected_bytes: u64,
+    pub selected_files: usize,
+    pub status: String,
+    pub status_percent: Option<f32>,
+}
+
+impl MainWindowState {
+    pub fn new(snapshot: Option<&Snapshot>) -> Self {
+        let mut state = Self {
+            filter: String::new(),
+            from_date: "2012-01-01".into(),
+            to_date: chrono::Local::now().format("%Y-%m-%d").to_string(),
+            flat: false,
+            only_changed: true,
+            progress_overlay: false,
+            selected_share_id: String::new(),
+            share_key: String::new(),
+            local_path: String::new(),
+            selected_bytes: 0,
+            selected_files: 0,
+            status: "Choose a cloud share and local folder".into(),
+            status_percent: Some(0.0),
+        };
+        if let Some(snapshot) = snapshot {
+            state.sync_from(snapshot);
+        }
+        state
+    }
+
+    pub fn sync_from(&mut self, snapshot: &Snapshot) {
+        self.selected_share_id = if snapshot
+            .shares
+            .iter()
+            .any(|share| share.id == snapshot.active_share_id)
+        {
+            snapshot.active_share_id.clone()
+        } else {
+            snapshot
+                .shares
+                .first()
+                .map(|share| share.id.clone())
+                .unwrap_or_default()
+        };
+        self.share_key = snapshot
+            .shares
+            .iter()
+            .find(|share| share.id == self.selected_share_id)
+            .map(|share| share.key.clone())
+            .unwrap_or_default();
+        self.local_path.clone_from(&snapshot.local_folder_path);
+        self.progress_overlay = snapshot.settings.use_progress_bar;
+    }
+
+    pub fn selected_label(&self) -> String {
+        crate::format::format_selected(self.selected_bytes, self.selected_files)
+    }
+
+    pub fn set_status(&mut self, text: impl Into<String>, percent: Option<f32>) {
+        self.status = text.into();
+        self.status_percent = percent;
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    bar(ui, 60.0, p.surface, egui::vec2(20.0, 10.0), |ui| {
+        header::show(app, ui);
+    });
+    bar(ui, 144.0, p.window, egui::vec2(20.0, 9.0), |ui| {
+        source_bar::show(app, ui);
+    });
+    bar(ui, 48.0, p.surface, egui::vec2(20.0, 8.0), |ui| {
+        filter_bar::show(app, ui);
+    });
+    let workspace_height = (ui.available_height() - 70.0).max(0.0);
+    bar(
+        ui,
+        workspace_height,
+        p.window,
+        egui::vec2(20.0, 0.0),
+        |ui| file_panes::show(app, ui),
+    );
+    bar(ui, 70.0, p.surface, egui::vec2(20.0, 10.0), |ui| {
+        compare_bar::show(app, ui);
+    });
+}
+
+/// One fixed-height band of the WinForms grid, with its own background and
+/// padding. Children are laid out inside the padded rectangle.
+pub fn bar(
+    ui: &mut egui::Ui,
+    height: f32,
+    fill: egui::Color32,
+    padding: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, fill);
+    let inner = egui::Rect::from_min_max(
+        rect.min + padding,
+        egui::pos2(rect.max.x - padding.x, rect.max.y - padding.y),
+    );
+    place(ui, inner, add);
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use crate::{app::App, events::EventSink, model::Snapshot};
+
+    fn test_app(ctx: &egui::Context) -> Result<App, Box<dyn std::error::Error>> {
+        let (_sink, rx) = EventSink::new(ctx.clone());
+        let snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
+        Ok(App::from_parts(
+            Err("test service".into()),
+            Some(snapshot),
+            rx,
+        ))
+    }
+
+    fn harness(app: App) -> Harness<'static, App> {
+        Harness::builder()
+            .with_size(egui::vec2(1180.0, 780.0))
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    super::show(app, ui);
+                },
+                app,
+            )
+    }
+
+    #[test]
+    fn main_window_renders_the_winforms_chrome() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        for label in [
+            "Cloud Folder Browser",
+            "Open list",
+            "Save list",
+            "FogLink",
+            "Settings",
+            "Accounts",
+            "Cloud share",
+            "Local folder",
+            "From",
+            "To",
+            "Flat list",
+            "Cloud files",
+            "Local files",
+            "Progress overlay",
+            "Only changed files",
+            "Download history",
+            "Open results",
+            "Compare folders",
+        ] {
+            harness.get_by_label(label);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flat_list_toggles_the_view_model() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        assert!(!harness.state().main.flat);
+        let flat = harness.get_by_label("Flat list");
+        eprintln!("FLAT RECT {:?}", flat.rect());
+        flat.click();
+        harness.run();
+        eprintln!("FLAT AFTER {:?}", harness.state().main.flat);
+        assert!(harness.state().main.flat);
+        Ok(())
+    }
+
+    #[test]
+    fn compare_without_selection_reports_no_files_selected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        harness.get_by_label("Compare folders").click();
+        harness.run();
+        assert_eq!(harness.state().main.status, "No files selected");
+        assert_eq!(harness.state().main.status_percent, Some(100.0));
+        Ok(())
+    }
+}

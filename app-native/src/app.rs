@@ -4,37 +4,79 @@ use eframe::egui;
 
 use crate::{
     events::{AppEvent, EventSink},
-    model::ThemeMode,
+    model::{Snapshot, ThemeMode},
     service::AppService,
+    theme::{self, DARK, LIGHT, Palette},
+    ui::{self, main_window::MainWindowState},
 };
 
 pub struct App {
-    theme_mode: ThemeMode,
-    events_rx: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
-    last_event: Option<AppEvent>,
-    service: Result<AppService, String>,
+    pub(crate) theme_mode: ThemeMode,
+    pub(crate) system_dark: bool,
+    pub(crate) events_rx: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    pub(crate) last_event: Option<AppEvent>,
+    pub(crate) service: Result<AppService, String>,
+    pub(crate) snapshot: Option<Snapshot>,
+    pub(crate) main: MainWindowState,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        crate::theme::fonts::install_fonts(&cc.egui_ctx);
-        crate::theme::apply(&cc.egui_ctx, ThemeMode::System);
+        theme::fonts::install_fonts(&cc.egui_ctx);
         let (events, events_rx) = EventSink::new(cc.egui_ctx.clone());
+        let service = AppService::new(events).map_err(|error| error.to_string());
+        let snapshot = service
+            .as_ref()
+            .ok()
+            .and_then(|service| service.get_snapshot().ok());
+        let app = Self::from_parts(service, snapshot, events_rx);
+        theme::apply(&cc.egui_ctx, app.theme_mode);
+        app
+    }
+
+    /// Builds the shell from already-created parts (also used by UI tests).
+    pub fn from_parts(
+        service: Result<AppService, String>,
+        snapshot: Option<Snapshot>,
+        events_rx: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    ) -> Self {
+        let theme_mode = snapshot
+            .as_ref()
+            .map_or(ThemeMode::System, |s| s.theme_mode);
+        let main = MainWindowState::new(snapshot.as_ref());
         Self {
-            theme_mode: ThemeMode::System,
+            theme_mode,
+            system_dark: false,
             events_rx,
             last_event: None,
-            service: AppService::new(events).map_err(|error| error.to_string()),
+            service,
+            snapshot,
+            main,
         }
     }
 
-    pub fn theme_mode(&self) -> ThemeMode {
-        self.theme_mode
+    pub fn palette(&self) -> Palette {
+        let dark = self.theme_mode == ThemeMode::Dark
+            || (self.theme_mode == ThemeMode::System && self.system_dark);
+        if dark { DARK } else { LIGHT }
     }
 
     pub fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.theme_mode = mode;
-        crate::theme::apply(ctx, mode);
+        theme::apply(ctx, mode);
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.theme_mode = mode;
+            snapshot.settings.theme_mode = mode;
+        }
+        if let Ok(service) = &self.service {
+            let _ = service.set_theme_mode(mode);
+        }
+    }
+
+    /// Replaces the snapshot and refreshes every view model that mirrors it.
+    pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        self.main.sync_from(&snapshot);
+        self.snapshot = Some(snapshot);
     }
 
     fn drain_events(&mut self) {
@@ -46,33 +88,12 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.system_dark = ctx.style().visuals.dark_mode;
         self.drain_events();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(12.0);
-            ui.heading("Cloud Folder Browser");
-            match &self.service {
-                Ok(_) => ui.label("Native egui shell — backend ready"),
-                Err(error) => ui.colored_label(
-                    crate::theme::LIGHT.danger,
-                    format!("Backend could not start: {error}"),
-                ),
-            };
-            ui.add_space(8.0);
-            let mut mode = self.theme_mode;
-            egui::ComboBox::from_label("Theme")
-                .selected_text(match mode {
-                    ThemeMode::System => "System",
-                    ThemeMode::Light => "Light",
-                    ThemeMode::Dark => "Dark",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mode, ThemeMode::System, "System");
-                    ui.selectable_value(&mut mode, ThemeMode::Light, "Light");
-                    ui.selectable_value(&mut mode, ThemeMode::Dark, "Dark");
-                });
-            if mode != self.theme_mode {
-                self.set_theme_mode(ctx, mode);
-            }
+        let palette = self.palette();
+        let frame = egui::Frame::new().fill(palette.window);
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            ui::main_window::show(self, ui);
         });
     }
 }

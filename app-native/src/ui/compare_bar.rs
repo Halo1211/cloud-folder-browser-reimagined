@@ -1,0 +1,75 @@
+//! Compare / status bar (`MainForm.BuildCompareBar`).
+
+use eframe::egui::{self, RichText};
+
+use crate::{
+    app::App,
+    ui::{place_widget, primary_button, row_cells, subtle_button, text_width},
+};
+
+pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette();
+    let overlay_width = text_width(ui, "Progress overlay", 13.5) + 24.0;
+    let changed_width = text_width(ui, "Only changed files", 13.5) + 24.0;
+    let cells = row_cells(
+        ui,
+        32.0,
+        &[overlay_width, changed_width, 220.0, 144.0, 174.0],
+        8.0,
+    );
+    let _ = place_widget(
+        ui,
+        cells[0],
+        egui::Label::new(RichText::new(&app.main.status).color(p.muted)),
+    );
+    let overlay = place_widget(
+        ui,
+        cells[1],
+        egui::Checkbox::new(&mut app.main.progress_overlay, "Progress overlay"),
+    );
+    let _ = place_widget(
+        ui,
+        cells[2],
+        egui::Checkbox::new(&mut app.main.only_changed, "Only changed files"),
+    );
+    let _ = place_widget(ui, cells[3], primary_button("Download history", &p));
+    let _ = place_widget(ui, cells[4], subtle_button("Open results", &p));
+    if place_widget(ui, cells[5], primary_button("Compare folders", &p)).clicked() {
+        compare_folders(app);
+    }
+    if overlay.changed() {
+        save_progress_overlay(app);
+    }
+
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, p.surface_raised);
+    if let Some(percent) = app.main.status_percent {
+        let mut fill = rect;
+        fill.set_width(rect.width() * (percent.clamp(0.0, 100.0) / 100.0));
+        ui.painter().rect_filled(fill, 2.0, p.accent);
+    }
+}
+
+fn compare_folders(app: &mut App) {
+    // Filled in once the file tree provides checked paths.
+    app.main.set_status("No files selected", Some(100.0));
+}
+
+fn save_progress_overlay(app: &mut App) {
+    let Some(snapshot) = &mut app.snapshot else {
+        return;
+    };
+    let mut settings = snapshot.settings.clone();
+    settings.use_progress_bar = app.main.progress_overlay;
+    let result = match &app.service {
+        Ok(service) => service.save_settings(settings),
+        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
+    };
+    match result {
+        Ok(settings) => snapshot.settings = settings,
+        Err(error) => app
+            .main
+            .set_status(format!("Could not save the setting: {error}"), Some(0.0)),
+    }
+}

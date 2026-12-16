@@ -1,0 +1,167 @@
+//! Cloud share and local folder source cards (`MainForm.BuildSourceBar`).
+
+use eframe::egui::{self, RichText, TextEdit};
+
+use crate::{
+    app::App,
+    ui::{place, place_widget, primary_button, row_cells, section_box, subtle_button},
+};
+
+const ROW_HEIGHT: f32 = 28.0;
+const GAP: f32 = 8.0;
+
+pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette();
+    let height = ui.available_height();
+    let width = (ui.available_width() - 16.0) / 2.0;
+    ui.horizontal(|ui| {
+        section_box(
+            ui,
+            egui::vec2(width, height),
+            &p,
+            egui::vec2(12.0, 8.0),
+            |ui| cloud_section(app, ui),
+        );
+        ui.add_space(16.0);
+        section_box(
+            ui,
+            egui::vec2(width, height),
+            &p,
+            egui::vec2(12.0, 8.0),
+            |ui| local_section(app, ui),
+        );
+    });
+}
+
+fn section_title(ui: &mut egui::Ui, p: &crate::theme::Palette, title: &str) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    place_widget(
+        ui,
+        rect,
+        egui::Label::new(RichText::new(title).size(14.0).strong().color(p.text)),
+    );
+}
+
+fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette();
+    section_title(ui, &p, "Cloud share");
+    ui.add_space(8.0);
+
+    let shares = app
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.shares.clone())
+        .unwrap_or_default();
+    let selected_name = shares
+        .iter()
+        .find(|share| share.id == app.main.selected_share_id)
+        .map(|share| share.name.clone())
+        .unwrap_or_default();
+
+    let cells = row_cells(ui, ROW_HEIGHT, &[72.0, 72.0, 92.0], GAP);
+    place(ui, cells[0], |ui| {
+        egui::ComboBox::from_id_salt("share-select")
+            .width(cells[0].width() - 4.0)
+            .selected_text(RichText::new(selected_name).color(p.text))
+            .show_ui(ui, |ui| {
+                for share in &shares {
+                    if ui
+                        .selectable_label(share.id == app.main.selected_share_id, &share.name)
+                        .clicked()
+                    {
+                        app.main.selected_share_id.clone_from(&share.id);
+                        app.main.share_key.clone_from(&share.key);
+                    }
+                }
+            });
+    });
+    let _ = place_widget(ui, cells[1], subtle_button("Add", &p));
+    let _ = place_widget(ui, cells[2], subtle_button("Edit", &p));
+    place(ui, cells[3], |ui| {
+        ui.add_enabled(shares.len() > 1, subtle_button("Delete", &p));
+    });
+
+    ui.add_space(8.0);
+
+    let cells = row_cells(ui, ROW_HEIGHT, &[104.0], GAP);
+    let mut key = app.main.share_key.clone();
+    let _ = place_widget(
+        ui,
+        cells[0],
+        TextEdit::singleline(&mut key).interactive(false),
+    );
+    if place_widget(ui, cells[1], primary_button("Connect", &p)).clicked() {
+        connect_share(app);
+    }
+}
+
+fn connect_share(app: &mut App) {
+    let id = app.main.selected_share_id.clone();
+    if id.is_empty() {
+        app.main.set_status("Choose a cloud share first", Some(0.0));
+        return;
+    }
+    let result = match &app.service {
+        Ok(service) => service.select_share(&id).map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(snapshot) => {
+            let name = snapshot
+                .shares
+                .iter()
+                .find(|share| share.id == snapshot.active_share_id)
+                .map(|share| share.name.clone())
+                .unwrap_or_default();
+            app.set_snapshot(snapshot);
+            app.main
+                .set_status(format!("Connected to {name}"), Some(100.0));
+        }
+        Err(error) => app
+            .main
+            .set_status(format!("Could not open the share: {error}"), Some(0.0)),
+    }
+}
+
+fn local_section(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette();
+    section_title(ui, &p, "Local folder");
+    ui.add_space(8.0);
+    let cells = row_cells(ui, ROW_HEIGHT, &[112.0], GAP);
+    let mut path = app.main.local_path.clone();
+    let _ = place_widget(
+        ui,
+        cells[0],
+        TextEdit::singleline(&mut path).interactive(false),
+    );
+    if place_widget(ui, cells[1], primary_button("Browse", &p)).clicked() {
+        browse_local_folder(app);
+    }
+}
+
+fn browse_local_folder(app: &mut App) {
+    let mut dialog = rfd::FileDialog::new();
+    if !app.main.local_path.is_empty() {
+        dialog = dialog.set_directory(&app.main.local_path);
+    }
+    let Some(folder) = dialog.pick_folder() else {
+        return;
+    };
+    let path = folder.to_string_lossy().to_string();
+    let result = match &app.service {
+        Ok(service) => service
+            .select_local_folder(&path)
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(snapshot) => {
+            app.set_snapshot(snapshot);
+            app.main.set_status(format!("Local folder: {path}"), None);
+        }
+        Err(error) => app
+            .main
+            .set_status(format!("Could not open the folder: {error}"), Some(0.0)),
+    }
+}
