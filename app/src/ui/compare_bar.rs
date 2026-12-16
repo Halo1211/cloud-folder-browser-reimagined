@@ -4,7 +4,7 @@ use eframe::egui::{self, RichText};
 
 use crate::{
     app::App,
-    ui::{place_widget, primary_button, row_cells, subtle_button, text_width},
+    ui::{place, place_widget, primary_button, row_cells, subtle_button, text_width},
 };
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -44,9 +44,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
         app.dialogs.push(dialog);
     }
-    if place_widget(ui, cells[5], primary_button("Compare folders", &p)).clicked() {
-        compare_folders(app);
-    }
+    let comparing = app.main.comparing;
+    place(ui, cells[5], |ui| {
+        if ui
+            .add_enabled(!comparing, primary_button("Compare folders", &p))
+            .clicked()
+        {
+            compare_folders(app);
+        }
+    });
     if overlay.changed() {
         save_progress_overlay(app);
     }
@@ -73,6 +79,7 @@ fn compare_folders(app: &mut App) {
     let error = match &app.service {
         Ok(service) => {
             service.spawn_compare_folders(paths);
+            app.main.comparing = true;
             None
         }
         Err(error) => Some(error.clone()),

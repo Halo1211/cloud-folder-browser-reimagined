@@ -26,6 +26,7 @@ pub struct MainWindowState {
     pub selected_bytes: u64,
     pub selected_files: usize,
     pub share_loading: bool,
+    pub comparing: bool,
     pub status: String,
     pub status_percent: Option<f32>,
     pub cloud_tree: FileTree,
@@ -49,6 +50,7 @@ impl MainWindowState {
             selected_bytes: 0,
             selected_files: 0,
             share_loading: false,
+            comparing: false,
             status: "Choose a cloud share and local folder".into(),
             status_percent: Some(0.0),
             cloud_tree: FileTree::new(true),
@@ -369,16 +371,14 @@ mod tests {
         for size in [egui::vec2(1000.0, 625.0), egui::vec2(900.0, 560.0)] {
             let ctx = egui::Context::default();
             let app = test_app(&ctx)?;
-            let mut harness = Harness::builder()
-                .with_size(size)
-                .build_ui_state(
-                    |ui, app: &mut App| {
-                        app.drain_events();
-                        super::show(app, ui);
-                        crate::ui::dialogs::show(app, ui.ctx());
-                    },
-                    app,
-                );
+            let mut harness = Harness::builder().with_size(size).build_ui_state(
+                |ui, app: &mut App| {
+                    app.drain_events();
+                    super::show(app, ui);
+                    crate::ui::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
             harness.run_steps(4);
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             for label in [

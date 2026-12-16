@@ -239,6 +239,7 @@ impl App {
                 }
                 AppEvent::ComparisonReady(result) => {
                     self.busy = None;
+                    self.main.comparing = false;
                     match result {
                         Ok(rows) => {
                             if let Some(snapshot) = &mut self.snapshot {
