@@ -4,6 +4,7 @@ use egui::Context;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::backend::DownloadProgressEvent;
+use crate::model::{ComparisonRow, Snapshot};
 
 /// The kind of secret a provider is asking for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +26,13 @@ pub struct CredentialRequest {
 pub enum AppEvent {
     DownloadProgress(DownloadProgressEvent),
     CredentialRequest(CredentialRequest),
-    CredentialRequestCancelled { id: String },
+    CredentialRequestCancelled {
+        id: String,
+    },
+    /// Result of an async share load.
+    ShareConnected(Result<Box<Snapshot>, String>),
+    /// Result of an async folder comparison.
+    ComparisonReady(Result<Vec<ComparisonRow>, String>),
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

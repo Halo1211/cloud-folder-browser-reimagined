@@ -254,13 +254,37 @@ mod tests {
     fn compare_without_selection_reports_no_files_selected()
     -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
-        let mut harness = harness(test_app(&ctx)?);
+        let snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
+        let mut snapshot = snapshot;
+        clear_checks(&mut snapshot.cloud_tree);
+        let (_sink, rx) = EventSink::new(ctx.clone());
+        let app = App::from_parts(Err("test service".into()), Some(snapshot), rx);
+        let mut harness = harness(app);
         harness.run();
         harness.get_by_label("Compare folders").click();
         harness.run();
         assert_eq!(harness.state().main.status, "No files selected");
         assert_eq!(harness.state().main.status_percent, Some(100.0));
         Ok(())
+    }
+
+    #[test]
+    fn compare_reports_the_backend_error() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        harness.get_by_label("Compare folders").click();
+        harness.run();
+        assert_eq!(harness.state().main.status, "test service");
+        Ok(())
+    }
+
+    fn clear_checks(nodes: &mut [crate::model::FileNode]) {
+        for node in nodes {
+            node.check_state = Some(crate::model::CheckState::Unchecked);
+            clear_checks(&mut node.children);
+        }
     }
 
     #[test]

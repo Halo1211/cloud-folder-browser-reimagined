@@ -65,8 +65,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn compare_folders(app: &mut App) {
-    // Filled in once the file tree provides checked paths.
-    app.main.set_status("No files selected", Some(100.0));
+    let paths = app.main.cloud_tree.checked_file_paths();
+    if paths.is_empty() {
+        app.main.set_status("No files selected", Some(100.0));
+        return;
+    }
+    let error = match &app.service {
+        Ok(service) => {
+            service.spawn_compare_folders(paths);
+            None
+        }
+        Err(error) => Some(error.clone()),
+    };
+    match error {
+        Some(error) => app.main.set_status(error, Some(0.0)),
+        None => {
+            app.set_busy(Some("Preparing comparison…".into()));
+            app.main.set_status("Preparing comparison.", Some(0.0));
+        }
+    }
 }
 
 fn save_progress_overlay(app: &mut App) {

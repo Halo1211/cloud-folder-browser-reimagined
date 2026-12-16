@@ -65,6 +65,36 @@ impl AppService {
         self.runtime.block_on(future)
     }
 
+    /// Loads a share in the background; the result arrives as
+    /// [`AppEvent::ShareConnected`].
+    pub fn spawn_connect_share(&self, id: String) {
+        let state = Arc::clone(&self.state);
+        let broker = Arc::clone(&self.broker);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .select_share(&id, broker)
+                .await
+                .map(Box::new)
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::ShareConnected(result));
+        });
+    }
+
+    /// Compares the selected cloud paths in the background; the result
+    /// arrives as [`AppEvent::ComparisonReady`].
+    pub fn spawn_compare_folders(&self, paths: Vec<String>) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .compare_folders(&paths)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::ComparisonReady(result));
+        });
+    }
+
     // ---- Snapshot and theme ----
 
     pub fn get_snapshot(&self) -> Result<Snapshot, AppError> {

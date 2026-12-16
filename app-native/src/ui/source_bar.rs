@@ -124,25 +124,19 @@ fn connect_share(app: &mut App) {
         app.main.set_status("Choose a cloud share first", Some(0.0));
         return;
     }
-    let result = match &app.service {
-        Ok(service) => service.select_share(&id).map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    match result {
-        Ok(snapshot) => {
-            let name = snapshot
-                .shares
-                .iter()
-                .find(|share| share.id == snapshot.active_share_id)
-                .map(|share| share.name.clone())
-                .unwrap_or_default();
-            app.set_snapshot(snapshot);
-            app.main
-                .set_status(format!("Connected to {name}"), Some(100.0));
+    let error = match &app.service {
+        Ok(service) => {
+            service.spawn_connect_share(id);
+            None
         }
-        Err(error) => app
-            .main
-            .set_status(format!("Could not open the share: {error}"), Some(0.0)),
+        Err(error) => Some(error.clone()),
+    };
+    match error {
+        Some(error) => app.main.set_status(error, Some(0.0)),
+        None => {
+            app.set_busy(Some("Loading cloud folder…".into()));
+            app.main.set_status("Loading cloud folder…", None);
+        }
     }
 }
 

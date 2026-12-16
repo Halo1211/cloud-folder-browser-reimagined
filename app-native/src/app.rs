@@ -22,6 +22,7 @@ pub struct App {
     pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
     pub(crate) credential: Option<ui::dialogs::credential::CredentialState>,
     pub(crate) toasts: Vec<Toast>,
+    pub(crate) busy: Option<String>,
 }
 
 impl App {
@@ -59,12 +60,42 @@ impl App {
             dialogs: Vec::new(),
             credential: None,
             toasts: Vec::new(),
+            busy: None,
         }
     }
 
     /// Queues a transient message in the bottom-right corner.
     pub fn toast(&mut self, message: impl Into<String>, error: bool) {
         self.toasts.push(Toast::new(message, error));
+    }
+
+    /// Shows the blocking indicator with `message`.
+    pub fn set_busy(&mut self, message: Option<String>) {
+        self.busy = message;
+    }
+
+    fn show_busy(&self, ctx: &egui::Context) {
+        let Some(message) = &self.busy else {
+            return;
+        };
+        let p = self.palette();
+        egui::Area::new(egui::Id::new("busy-overlay"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0_f32, p.frame_border))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new(message).color(p.text));
+                        });
+                    });
+            });
     }
 
     pub fn palette(&self) -> Palette {
@@ -109,17 +140,18 @@ impl App {
 
     pub(crate) fn drain_events(&mut self) {
         while let Ok(event) = self.events_rx.try_recv() {
-            match &event {
+            self.last_event = Some(event.clone());
+            match event {
                 AppEvent::CredentialRequest(request) => {
                     self.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
-                        request.clone(),
+                        request,
                     ));
                 }
                 AppEvent::CredentialRequestCancelled { id } => {
                     if self
                         .credential
                         .as_ref()
-                        .is_some_and(|state| &state.request.id == id)
+                        .is_some_and(|state| state.request.id == id)
                     {
                         self.credential = None;
                     }
@@ -127,12 +159,50 @@ impl App {
                 AppEvent::DownloadProgress(progress) => {
                     for dialog in &mut self.dialogs {
                         if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
-                            results.apply_progress(progress);
+                            results.apply_progress(&progress);
                         }
                     }
                 }
+                AppEvent::ShareConnected(result) => {
+                    self.busy = None;
+                    match result {
+                        Ok(snapshot) => {
+                            let snapshot = *snapshot;
+                            let name = snapshot
+                                .shares
+                                .iter()
+                                .find(|share| share.id == snapshot.active_share_id)
+                                .map(|share| share.name.clone())
+                                .unwrap_or_default();
+                            self.set_snapshot(snapshot);
+                            self.main
+                                .set_status(format!("Connected to {name}"), Some(100.0));
+                        }
+                        Err(error) => self.main.set_status(error, Some(0.0)),
+                    }
+                }
+                AppEvent::ComparisonReady(result) => {
+                    self.busy = None;
+                    match result {
+                        Ok(rows) => {
+                            if let Some(snapshot) = &mut self.snapshot {
+                                snapshot.comparison.clone_from(&rows);
+                            }
+                            self.refresh_trees();
+                            if rows.is_empty() {
+                                self.main
+                                    .set_status("Everything is up to date", Some(100.0));
+                            } else {
+                                self.main.set_status("Comparison ready", Some(100.0));
+                                self.dialogs.push(crate::ui::dialogs::Dialog::SyncPreview(
+                                    crate::ui::dialogs::sync_preview::SyncPreviewState::new(&rows),
+                                ));
+                            }
+                        }
+                        Err(error) => self.main.set_status(error, Some(0.0)),
+                    }
+                }
             }
-            self.last_event = Some(event);
         }
     }
 }
@@ -151,5 +221,6 @@ impl eframe::App for App {
         });
         let palette = self.palette();
         crate::widgets::toast::show(ctx, &mut self.toasts, &palette);
+        self.show_busy(ctx);
     }
 }

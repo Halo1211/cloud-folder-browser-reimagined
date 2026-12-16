@@ -333,6 +333,7 @@ fn continue_clicked(app: &mut App, state: &mut SyncPreviewState, opened: &mut Ve
             if let Some(snapshot) = &mut app.snapshot {
                 snapshot.comparison = saved;
             }
+            app.refresh_trees();
             opened.push(Dialog::SyncResults(
                 crate::ui::dialogs::sync_results::SyncResultsState::new(app),
             ));
