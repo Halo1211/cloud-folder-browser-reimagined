@@ -1,4 +1,4 @@
-//! Serialisable view models for the Tauri shell.
+//! View models for the native shell.
 //!
 //! These types mirror the WinForms controls that the frontend replicates:
 //! `TreeViewAdv` columns (`Name`/`Created`/`Modified`/`Size`), the sync plan

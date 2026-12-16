@@ -4,6 +4,14 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop UI is now a native Rust egui application instead of Tauri/WebView2:
+  the Tauri shell, HTML/CSS/TypeScript frontend and the Node.js build step are
+  gone. All main-window, settings, accounts, download history, sync
+  preview/results, share and FogLink workflows are available in the native
+  window. Releases keep the MSI, NSIS installer and portable ZIP.
+
 ## [1.0.8] - 2026-12-15
 
 ### Changed

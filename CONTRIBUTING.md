@@ -4,20 +4,18 @@ Thank you for improving Cloud Folder Browser Reimagined. Bug fixes, provider com
 
 ## Development setup
 
-Install stable Rust, Node.js 22 with npm, and the Windows prerequisites in
-[README.md](README.md), then run:
+Install stable Rust and the Windows prerequisites in [README.md](README.md),
+then run:
 
 ```powershell
 cargo test --locked --workspace
-Push-Location app
-npm ci
-npm run tauri -- dev
-Pop-Location
+cargo run -p cfb-app
 ```
 
-The main Cargo workspace is at the repository root. The Tauri backend lives
-in `app/src-tauri/` and the frontend in `app/src/`. See the
-[test guide](docs/testing.md) for the full Windows checks and the legacy suite.
+The main Cargo workspace is at the repository root. The native desktop app
+lives in `app/` (egui UI in `app/src/ui/`, backend adapter in
+`app/src/backend.rs`). See the [test guide](docs/testing.md) for the full
+Windows checks and the legacy suite.
 
 ## Pull requests
 
@@ -34,5 +32,6 @@ the default registry. Keep provider logic independent of the UI.
 
 ## Branding assets
 
-Tauri icons live in `app/src-tauri/icons/`. The WinForms asset generator
-lives in `old/tools/GenerateBrandAssets.ps1` and uses `ffmpeg` for GIF generation.
+App icons live in `app/assets/` and `tools/installer/app.ico`. The WinForms
+asset generator lives in `old/tools/GenerateBrandAssets.ps1` and uses `ffmpeg`
+for GIF generation.

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "app-native"]
-exclude = ["app"]
+members = ["crates/*", "app"]
 
 [workspace.package]
 edition = "2024"

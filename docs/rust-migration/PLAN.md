@@ -1,4 +1,4 @@
-# Rencana Migrasi C# → Rust + Tauri
+# Rencana Migrasi C# → Rust + GUI Native egui
 
 Struktur target:
 ```
@@ -7,7 +7,7 @@ Struktur target:
   crates/mega-client    crates/webdav-client    crates/yandex-disk
   crates/cfb-*          (providers, net, download, model, accounts, export)
   old/                  (solusi WinForms dan test acuan)
-  app/                  (Tauri v2: src-tauri + frontend)
+  app/                  (eframe/egui native app)
 ```
 
 ## Fase 0 — Persiapan

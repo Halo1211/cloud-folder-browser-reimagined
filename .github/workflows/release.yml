@@ -14,15 +14,17 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install packaging tools
+        shell: pwsh
+        run: |
+          choco install wixtoolset nsis --no-progress -y
       - name: Build release package
         id: package
         shell: pwsh
+        env:
+          CFB_WIX_DIR: C:\Program Files (x86)\WiX Toolset v3.14\bin
+          CFB_MAKENSIS: C:\Program Files (x86)\NSIS\makensis.exe
         run: ./tools/Build-Release.ps1 -ExpectedVersion ($env:GITHUB_REF_NAME -replace '^v', '')
       - name: Publish GitHub release assets
         shell: pwsh

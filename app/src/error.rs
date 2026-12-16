@@ -1,6 +1,7 @@
-//! Error type shared by the Tauri command adapters.
+//! Error type shared by the UI and the backend adapter.
 //!
-//! Tauri commands must return a `Serialize` error value; the shell renders the
+//! Errors must be displayable and renderable by the shell, which shows them in
+//! toasts and inline dialog messages.
 //! message directly, so the error serialises to its display string.
 
 use serde::ser::{Serialize, Serializer};

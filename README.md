@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="app/src-tauri/icons/128x128.png" width="128" alt="Cloud Folder Browser Reimagined logo">
+  <img src="app/assets/icon-128.png" width="128" alt="Cloud Folder Browser Reimagined logo">
   <h1>Cloud Folder Browser Reimagined</h1>
   <p>Browse public cloud shares, compare them with a local folder, and download the files you need.</p>
   <p>
@@ -10,13 +10,13 @@
   </p>
 </div>
 
-Rust and Tauri v2 are the primary application. The original C# WinForms solution is preserved under [old/](old/README.md) as a feature and test reference.
+Rust with a native egui desktop GUI is the primary application. The original C# WinForms solution is preserved under [old/](old/README.md) as a feature and test reference.
 
 ## Download
 
 Use the MSI, NSIS installer, or portable ZIP when available on the
 [releases page](https://github.com/Halo1211/cloud-folder-browser-reimagined/releases).
-Older releases may contain the WinForms edition. To run the portable Tauri
+Older releases may contain the WinForms edition. To run the portable
 edition, extract the ZIP to a writable folder and keep the `portable` marker
 beside the executable.
 
@@ -63,8 +63,8 @@ Access depends on the provider, account plan, and supported host list.
 
 ## Requirements
 
-- Windows 10 or Windows 11, x64, with Microsoft Edge WebView2 Runtime.
-- For source builds: stable Rust, Node.js 22 with npm, and the Visual Studio C++ build tools with a Windows SDK.
+- Windows 10 or Windows 11, x64.
+- For source builds: stable Rust and the Visual Studio C++ build tools with a Windows SDK.
 
 Optional tools:
 
@@ -79,10 +79,7 @@ Optional tools:
 git clone https://github.com/Halo1211/cloud-folder-browser-reimagined.git
 cd cloud-folder-browser-reimagined
 cargo test --locked --workspace
-Push-Location app
-npm ci
-npm run tauri -- dev
-Pop-Location
+cargo run -p cfb-app
 ```
 
 Create the Windows x64 release package:
@@ -111,7 +108,7 @@ See [SECURITY.md](SECURITY.md) before sharing logs or reporting a vulnerability.
 
 ## Provider extensions
 
-The Tauri app registers providers through [cfb-providers](crates/cfb-providers).
+The native app registers providers through [cfb-providers](crates/cfb-providers).
 The WinForms DLL plug-in interface belongs to the legacy edition.
 
 ## Credits and license

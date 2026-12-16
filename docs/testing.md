@@ -8,28 +8,18 @@ Run on Windows from the repository root:
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-Push-Location app
-npm ci
-npm test
-npm run build
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-Pop-Location
 ```
 
 The [Rust workflow](../.github/workflows/rust.yml) runs those checks on
-Windows. To exercise the UI with local fixture data, run `npm run dev` in
-`app/` and open the URL printed by Vite. For desktop smoke testing, run
-`npm run tauri -- dev` from the same directory or extract the portable ZIP
-into a fresh writable folder. Check the main panes, compare action, and
-dialogs at the default and minimum window sizes.
+Windows. For a desktop smoke test run `cargo run -p cfb-app` or extract the
+portable ZIP into a fresh writable folder. Check the main panes, compare
+action, and dialogs at the default and minimum window sizes.
 
 ## Realistic regression scenarios
 
-Use the local browser preview for the first three scenarios. It uses mock
-shares and accounts, so it never needs live credentials. Run the remaining
-scenarios with the Tauri and Rust suites, using local HTTP fixtures or
+Use the UI tests in `app/src/ui/` for the first three scenarios: they drive
+the dialogs with fixture snapshots and never need live credentials. Run the
+remaining scenarios with the Rust suites, using local HTTP fixtures or
 temporary files.
 
 | Scenario | Steps | Expected result |

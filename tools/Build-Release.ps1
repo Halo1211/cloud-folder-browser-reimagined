@@ -3,13 +3,8 @@ param([string]$ExpectedVersion = '')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-# During the egui migration the native app lives in app-native/; after the
-# Tauri app is removed it is app/. Pick whichever has a Cargo manifest.
-$app = if (Test-Path -LiteralPath (Join-Path $root 'app/Cargo.toml')) {
-    Join-Path $root 'app'
-} else {
-    Join-Path $root 'app-native'
-}
+# The native app lives in app/.
+$app = Join-Path $root 'app'
 $manifest = Join-Path $app 'Cargo.toml'
 $versionMatch = Select-String -LiteralPath $manifest -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
 if (-not $versionMatch) {
