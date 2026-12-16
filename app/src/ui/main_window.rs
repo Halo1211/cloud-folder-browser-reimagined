@@ -497,17 +497,24 @@ mod tests {
                 "settings",
                 "settings-dns",
                 "settings-advanced",
+                "settings-proxy-rules",
+                "settings-provider-health",
+                "settings-export-backup",
                 "accounts",
-                "accounts-editor",
+                "accounts-editor-add",
+                "accounts-editor-edit",
+                "accounts-remove-confirm",
                 "foglink",
                 "download-history",
                 "sync-results",
-                "share-editor",
+                "sync-results-import-confirm",
+                "share-editor-add",
+                "share-editor-edit",
                 "delete-share",
                 "sync-preview",
                 "downloads-finished",
-                "credential",
-                "settings-export-backup",
+                "credential-password",
+                "credential-login",
             ] {
                 if only.as_deref().is_some_and(|only| only != case) {
                     continue;
@@ -553,14 +560,41 @@ mod tests {
                 clicks.push("Advanced");
                 Some(Dialog::Settings(settings::SettingsState::new(&app)))
             }
+            "settings-proxy-rules" => Some(Dialog::Settings(
+                settings::SettingsState::audit_view(&mut app, "proxy-rules")
+                    .ok_or("proxy rules view")?,
+            )),
+            "settings-provider-health" => Some(Dialog::Settings(
+                settings::SettingsState::audit_view(&mut app, "provider-health")
+                    .ok_or("provider health view")?,
+            )),
             "settings-export-backup" => {
                 clicks.push("Export backup");
                 Some(Dialog::Settings(settings::SettingsState::new(&app)))
             }
             "accounts" => Some(Dialog::Accounts(accounts::AccountsState::new(&app))),
-            "accounts-editor" => {
+            "accounts-editor-add" => {
                 let mut state = accounts::AccountsState::new(&app);
                 state.editor = Some(accounts::AccountEditorState::new(None));
+                Some(Dialog::Accounts(state))
+            }
+            "accounts-editor-edit" => {
+                let account = app
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.accounts.first().cloned());
+                let mut state = accounts::AccountsState::new(&app);
+                state.editor = Some(accounts::AccountEditorState::new(account.as_ref()));
+                Some(Dialog::Accounts(state))
+            }
+            "accounts-remove-confirm" => {
+                let account = app
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.accounts.first().cloned());
+                let mut state = accounts::AccountsState::new(&app);
+                state.confirm_remove = account;
+                state.confirm_just_opened = true;
                 Some(Dialog::Accounts(state))
             }
             "foglink" => Some(Dialog::FogLink(fog_link::FogLinkState::new(&app))),
@@ -570,9 +604,32 @@ mod tests {
             "sync-results" => Some(Dialog::SyncResults(sync_results::SyncResultsState::new(
                 &app,
             ))),
-            "share-editor" => Some(Dialog::ShareEditor(share_editor::ShareEditorState::new(
+            "sync-results-import-confirm" => {
+                let mut state = sync_results::SyncResultsState::new(&app);
+                state.import_confirm = Some((
+                    vec!["/Photos/IMG_2042.jpg".into()],
+                    crate::model::CloudImportPreview {
+                        provider: "Mega".into(),
+                        provider_name: "MEGA".into(),
+                        needs_account: false,
+                        file_count: 1,
+                        total_bytes: 1_500_000,
+                    },
+                ));
+                Some(Dialog::SyncResults(state))
+            }
+            "share-editor-add" => Some(Dialog::ShareEditor(share_editor::ShareEditorState::new(
                 None,
             ))),
+            "share-editor-edit" => {
+                let share = app
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.shares.first().cloned());
+                Some(Dialog::ShareEditor(share_editor::ShareEditorState::new(
+                    share,
+                )))
+            }
             "delete-share" => {
                 let share = app
                     .snapshot
@@ -597,13 +654,24 @@ mod tests {
                 },
             )),
             "main-window" => None,
-            "credential" => {
+            "credential-password" => {
                 app.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
                     crate::events::CredentialRequest {
                         id: "request-audit".into(),
                         provider: "Allsync".into(),
                         share: "audit share".into(),
                         kind: crate::events::CredentialKindView::Password,
+                    },
+                ));
+                None
+            }
+            "credential-login" => {
+                app.credential = Some(crate::ui::dialogs::credential::CredentialState::new(
+                    crate::events::CredentialRequest {
+                        id: "request-audit-login".into(),
+                        provider: "MEGA".into(),
+                        share: "audit share".into(),
+                        kind: crate::events::CredentialKindView::Login,
                     },
                 ));
                 None

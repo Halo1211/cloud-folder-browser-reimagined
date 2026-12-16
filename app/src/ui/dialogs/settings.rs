@@ -357,6 +357,22 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    /// Test-only helper so the layout audit can open sub-views that would
+    /// otherwise need network results or a real backend.
+    #[cfg(test)]
+    pub(crate) fn audit_view(app: &mut App, view: &str) -> Option<Self> {
+        let mut state = Self::new(app);
+        match view {
+            "proxy-rules" => open_proxy_rules(app, &mut state),
+            "provider-health" => {
+                state.health = Some(Box::new(HealthState::default()));
+                state.view = SettingsView::ProviderHealth;
+            }
+            _ => return None,
+        }
+        Some(state)
+    }
+
     pub fn new(app: &App) -> Self {
         let draft = app
             .snapshot
