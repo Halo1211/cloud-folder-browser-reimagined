@@ -122,9 +122,33 @@ pub fn dialog_header(
 
 /// Bare close (X) button for dialogs without a title row.
 pub fn close_button(ui: &mut egui::Ui, p: &crate::theme::Palette) -> bool {
-    ui.add(crate::ui::subtle_button("✕", p))
-        .on_hover_text("Close")
-        .clicked()
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    let fill = if response.hovered() {
+        p.selection
+    } else {
+        p.surface_raised
+    };
+    let border = if response.hovered() {
+        p.accent
+    } else {
+        p.border
+    };
+    ui.painter().rect_filled(rect, 2.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    // Painted cross: the ✕ glyph is missing from some system fonts.
+    let cross = rect.shrink(6.0);
+    let stroke = egui::Stroke::new(1.4_f32, p.text);
+    ui.painter()
+        .line_segment([cross.left_top(), cross.right_bottom()], stroke);
+    ui.painter()
+        .line_segment([cross.right_top(), cross.left_bottom()], stroke);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close"));
+    response.on_hover_text("Close").clicked()
 }
 
 /// A fixed-height right-aligned row for the close button.

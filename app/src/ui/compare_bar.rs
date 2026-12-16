@@ -12,26 +12,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let row_height = (ui.available_height() - 8.0).clamp(24.0, 42.0);
     let overlay_width = text_width(ui, "Progress overlay", 13.5) + 24.0;
     let changed_width = text_width(ui, "Only changed files", 13.5) + 24.0;
-    // Keep a readable status line: shrink the three buttons proportionally
-    // instead of letting the status label collapse to a few characters.
+    // Equal-width buttons keep the bar symmetric; shrink them together to
+    // keep a readable status line.
     let inner = ui.available_width();
     let gap_total = 8.0 * 5.0;
     let status_min = 180.0_f32.min(inner * 0.3);
-    let design = [220.0_f32, 144.0, 174.0];
-    let design_total: f32 = design.iter().sum();
     let button_space = (inner - overlay_width - changed_width - gap_total - status_min).max(0.0);
-    let scale = (button_space / design_total).min(1.0);
-    let buttons = design.map(|width| width * scale);
+    let each = (button_space / 3.0).min(200.0);
     let cells = row_cells(
         ui,
         row_height,
-        &[
-            overlay_width,
-            changed_width,
-            buttons[0],
-            buttons[1],
-            buttons[2],
-        ],
+        &[overlay_width, changed_width, each, each, each],
         8.0,
     );
     let _ = place_widget(

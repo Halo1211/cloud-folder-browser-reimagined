@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-const SEPARATOR_WIDTH: f32 = 16.0;
+const SEPARATOR_WIDTH: f32 = 17.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();

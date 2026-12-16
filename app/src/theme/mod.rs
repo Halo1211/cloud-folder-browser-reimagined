@@ -140,7 +140,9 @@ fn visuals(p: Palette, dark: bool) -> Visuals {
     v.widgets.inactive.bg_fill = p.surface_raised;
     v.widgets.inactive.weak_bg_fill = p.surface_raised;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    // Form controls (text edit, combo, drag value) draw their frame with
+    // this stroke; the WinForms FixedSingle border is `--frame-border`.
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.frame_border);
     v.widgets.hovered.bg_fill = p.selection;
     v.widgets.hovered.weak_bg_fill = p.selection;
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.accent_hover);

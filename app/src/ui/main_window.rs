@@ -177,7 +177,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (header_height, source_height, filter_height, compare_height, horizontal) = if compact {
         (49.0, 116.0, 42.0, 58.0, 16.0)
     } else {
-        (60.0, 144.0, 48.0, 70.0, 20.0)
+        // Measured from docs/screenshots/main-window.png (1462x956).
+        (73.0, 154.0, 52.0, 78.0, 20.0)
     };
     bar(
         ui,
@@ -764,6 +765,11 @@ mod tests {
                 }
             }
             if !check_text || label.is_empty() {
+                continue;
+            }
+            // The close button paints an X; "Close" is only its accessible
+            // name, not drawn text.
+            if label == "Close" && rect.width() <= 24.0 {
                 continue;
             }
             let text = harness.ctx.fonts_mut(|fonts| {

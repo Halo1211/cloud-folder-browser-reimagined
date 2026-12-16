@@ -23,6 +23,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .map(|snapshot| snapshot.repository_url.clone())
         .unwrap_or_default();
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        if app.icon.is_none()
+            && let Some(icon) = App::icon_data()
+        {
+            app.icon = Some(ui.ctx().load_texture(
+                "app-icon",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        if let Some(texture) = &app.icon {
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                texture.id(),
+                egui::vec2(20.0, 20.0),
+            )));
+            ui.add_space(2.0);
+        }
         ui.label(
             RichText::new("Cloud Folder Browser")
                 .size(17.0)

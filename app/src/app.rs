@@ -22,6 +22,7 @@ pub struct App {
     pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
     pub(crate) credential: Option<ui::dialogs::credential::CredentialState>,
     pub(crate) toasts: Vec<Toast>,
+    pub(crate) icon: Option<egui::TextureHandle>,
     pub(crate) share_request: u64,
     pub(crate) comparison_request: u64,
     pub(crate) local_folder_request: u64,
@@ -31,6 +32,17 @@ pub struct App {
 }
 
 impl App {
+    /// Window/header icon from the same 32x32 asset the WinForms app used.
+    pub fn icon_data() -> Option<egui::IconData> {
+        let image = image::load_from_memory(include_bytes!("../assets/icon-32.png")).ok()?;
+        let image = image.into_rgba8();
+        Some(egui::IconData {
+            rgba: image.as_raw().clone(),
+            width: image.width(),
+            height: image.height(),
+        })
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::fonts::install_fonts(&cc.egui_ctx);
         let (events, events_rx) = EventSink::new(cc.egui_ctx.clone());
@@ -65,6 +77,7 @@ impl App {
             dialogs: Vec::new(),
             credential: None,
             toasts: Vec::new(),
+            icon: None,
             share_request: 0,
             comparison_request: 0,
             local_folder_request: 0,
@@ -474,7 +487,9 @@ impl eframe::App for App {
         // Dialogs are shown before the main window so a click that opens one
         // cannot also be seen as a backdrop click by the new modal.
         ui::dialogs::show(self, ctx);
-        let frame = egui::Frame::new().fill(palette.window);
+        let frame = egui::Frame::new()
+            .fill(palette.window)
+            .inner_margin(egui::Margin::ZERO);
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             ui::main_window::show(self, ui);
         });
