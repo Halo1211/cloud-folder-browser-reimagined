@@ -342,6 +342,9 @@ pub struct SettingsState {
     tab: SettingsTab,
     view: SettingsView,
     busy: bool,
+    network_request: u64,
+    health_request: u64,
+    flare_request: u64,
     network_status: StatusLine,
     flare_status: StatusLine,
     diagnostics: Option<Box<NetworkDiagnosticsView>>,
@@ -370,6 +373,9 @@ impl SettingsState {
             tab: SettingsTab::Downloads,
             view: SettingsView::Main,
             busy: false,
+            network_request: 0,
+            health_request: 0,
+            flare_request: 0,
             network_status: StatusLine::muted("Test DNS and HTTPS with these settings."),
             flare_status: StatusLine::muted("Direct mode is active"),
             diagnostics: None,
@@ -547,10 +553,18 @@ fn settings_footer(
             start_import(app, state);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(crate::ui::primary_button("Done", p)).clicked() && save_settings(app, state) {
+            let busy = state.busy;
+            if ui
+                .add_enabled(!busy, crate::ui::primary_button("Done", p))
+                .clicked()
+                && save_settings(app, state)
+            {
                 *keep = false;
             }
-            if ui.add(crate::ui::subtle_button("Cancel", p)).clicked() {
+            if ui
+                .add_enabled(!busy, crate::ui::subtle_button("Cancel", p))
+                .clicked()
+            {
                 *keep = false;
             }
         });
@@ -814,10 +828,17 @@ fn diagnostics_bar(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mut Se
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(crate::ui::primary_button("Run test", p)).clicked() {
+                    let busy = state.busy;
+                    if ui
+                        .add_enabled(!busy, crate::ui::primary_button("Run test", p))
+                        .clicked()
+                    {
                         run_diagnostics(app, state);
                     }
-                    if ui.add(crate::ui::subtle_button("Providers", p)).clicked() {
+                    if ui
+                        .add_enabled(!busy, crate::ui::subtle_button("Providers", p))
+                        .clicked()
+                    {
                         open_provider_health(app, state);
                     }
                     if ui.add(crate::ui::subtle_button("Clear cache", p)).clicked() {
@@ -941,11 +962,12 @@ fn save_settings(app: &mut App, state: &mut SettingsState) -> bool {
 fn run_diagnostics(app: &mut App, state: &mut SettingsState) {
     state.network_status = StatusLine::muted("Resolving example.com and testing HTTPS...");
     let settings = state.draft.clone();
-    state.busy = true;
     match &app.service {
-        Ok(service) => service.spawn_network_diagnostics(settings),
+        Ok(service) => {
+            state.network_request = service.spawn_network_diagnostics(settings);
+            state.sync_busy();
+        }
         Err(error) => {
-            state.busy = false;
             state.network_status = StatusLine::danger(format!("Failed: {error}"));
         }
     }
@@ -978,14 +1000,15 @@ fn open_provider_health(app: &mut App, state: &mut SettingsState) {
 }
 
 fn run_health_check(app: &mut App, state: &mut SettingsState) {
-    state.busy = true;
     if let Some(health) = &mut state.health {
         health.status = StatusLine::muted("Checking providers...");
     }
     match &app.service {
-        Ok(service) => service.spawn_provider_health(),
+        Ok(service) => {
+            state.health_request = service.spawn_provider_health();
+            state.sync_busy();
+        }
         Err(error) => {
-            state.busy = false;
             if let Some(health) = &mut state.health {
                 health.status = StatusLine::danger(format!("Failed: {error}"));
             }
@@ -994,17 +1017,29 @@ fn run_health_check(app: &mut App, state: &mut SettingsState) {
 }
 
 impl SettingsState {
+    fn sync_busy(&mut self) {
+        self.busy =
+            self.network_request != 0 || self.health_request != 0 || self.flare_request != 0;
+    }
+
     pub(crate) fn apply_network_diagnostics(
         &mut self,
+        request_id: u64,
         result: Result<NetworkDiagnosticsView, String>,
     ) {
-        self.busy = false;
+        if request_id != self.network_request {
+            return;
+        }
+        self.network_request = 0;
+        self.sync_busy();
         match result {
             Ok(view) => {
                 self.network_status = StatusLine::success(network_ready_text(&view));
                 self.diagnostics = Some(Box::new(view));
                 self.diagnostics_copied = false;
-                self.view = SettingsView::Diagnostics;
+                if self.view == SettingsView::Main {
+                    self.view = SettingsView::Diagnostics;
+                }
             }
             Err(error) => self.network_status = StatusLine::danger(format!("Failed: {error}")),
         }
@@ -1012,9 +1047,14 @@ impl SettingsState {
 
     pub(crate) fn apply_provider_health(
         &mut self,
+        request_id: u64,
         result: Result<Vec<ProviderHealthResultView>, String>,
     ) {
-        self.busy = false;
+        if request_id != self.health_request {
+            return;
+        }
+        self.health_request = 0;
+        self.sync_busy();
         if let Some(health) = &mut self.health {
             match result {
                 Ok(results) => {
@@ -1029,8 +1069,16 @@ impl SettingsState {
         }
     }
 
-    pub(crate) fn apply_flare_result(&mut self, result: Result<FlareSolverrTestResult, String>) {
-        self.busy = false;
+    pub(crate) fn apply_flare_result(
+        &mut self,
+        request_id: u64,
+        result: Result<FlareSolverrTestResult, String>,
+    ) {
+        if request_id != self.flare_request {
+            return;
+        }
+        self.flare_request = 0;
+        self.sync_busy();
         self.flare_status = match result {
             Ok(result) if result.ok => StatusLine::success(result.message),
             Ok(result) => StatusLine::danger(format!("Failed: {}", result.message)),
@@ -1043,11 +1091,12 @@ fn test_flare(app: &mut App, state: &mut SettingsState) {
     state.flare_status = StatusLine::muted("Testing...");
     let url = state.draft.flare_solverr_url.trim().to_owned();
     let timeout = state.draft.flare_solverr_timeout_seconds;
-    state.busy = true;
     match &app.service {
-        Ok(service) => service.spawn_flare_solverr(url, timeout),
+        Ok(service) => {
+            state.flare_request = service.spawn_flare_solverr(url, timeout);
+            state.sync_busy();
+        }
         Err(error) => {
-            state.busy = false;
             state.flare_status = StatusLine::danger(format!("Failed: {error}"));
         }
     }
@@ -1107,7 +1156,11 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(crate::ui::primary_button("Retest", p)).clicked() {
+                let busy = state.busy;
+                if ui
+                    .add_enabled(!busy, crate::ui::primary_button("Retest", p))
+                    .clicked()
+                {
                     retest = true;
                 }
                 if ui.add(crate::ui::subtle_button("Close", p)).clicked() {

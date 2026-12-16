@@ -71,16 +71,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn refresh_local_folder(app: &mut App) {
-    let error = match &app.service {
-        Ok(service) => {
-            service.spawn_refresh_local_folder();
-            None
-        }
-        Err(error) => Some(error.clone()),
+    let request = match &app.service {
+        Ok(service) => Ok(service.spawn_refresh_local_folder()),
+        Err(error) => Err(error.clone()),
     };
-    match error {
-        Some(error) => app.main.set_status(error, Some(0.0)),
-        None => app.main.set_status("Refreshing local folder…", None),
+    match request {
+        Ok(request_id) => {
+            app.local_folder_request = request_id;
+            app.main.set_status("Refreshing local folder…", None);
+        }
+        Err(error) => app.main.set_status(error, Some(0.0)),
     }
 }
 

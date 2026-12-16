@@ -63,24 +63,20 @@ pub fn split_percent_for_keyboard(
     }
 }
 
-/// Reads a stored split, falling back to 50 for missing or corrupt values.
-pub fn load_split_percent(stored: Option<&str>) -> f32 {
-    stored
-        .and_then(|raw| raw.parse::<f32>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0 && *value < 100.0)
-        .unwrap_or(DEFAULT_SPLIT_PERCENT)
-}
-
-/// Serializes a split for storage; `None` when the value is not finite.
-pub fn save_split_percent(percent: f32) -> Option<String> {
-    percent.is_finite().then(|| percent.to_string())
+/// Normalizes a stored split: values outside (0, 100) fall back to 50.
+pub fn normalize_split_percent(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 && value < 100.0 {
+        value
+    } else {
+        DEFAULT_SPLIT_PERCENT
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FILE_PANE_MIN_PX, clamp_split_percent, load_split_percent, save_split_percent,
-        split_percent_for_keyboard, split_range_percent,
+        FILE_PANE_MIN_PX, clamp_split_percent, normalize_split_percent, split_percent_for_keyboard,
+        split_range_percent,
     };
 
     // Available pane width (window width minus workspace padding and the
@@ -182,18 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_the_preferred_split_through_storage() {
-        let stored = save_split_percent(63.5);
-        assert_eq!(stored.as_deref(), Some("63.5"));
-        assert_eq!(load_split_percent(stored.as_deref()), 63.5);
-    }
-
-    #[test]
-    fn falls_back_to_50_for_missing_or_corrupt_stored_values() {
-        assert_eq!(load_split_percent(None), 50.0);
-        assert_eq!(load_split_percent(Some("wide")), 50.0);
-        assert_eq!(load_split_percent(Some("150")), 50.0);
-        assert_eq!(load_split_percent(Some("0")), 50.0);
-        assert_eq!(save_split_percent(f32::NAN), None);
+    fn falls_back_to_50_for_missing_or_corrupt_values() {
+        assert_eq!(normalize_split_percent(63.5), 63.5);
+        assert_eq!(normalize_split_percent(f32::NAN), 50.0);
+        assert_eq!(normalize_split_percent(150.0), 50.0);
+        assert_eq!(normalize_split_percent(0.0), 50.0);
     }
 }

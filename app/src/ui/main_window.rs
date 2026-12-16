@@ -86,11 +86,7 @@ impl MainWindowState {
         self.local_path.clone_from(&snapshot.local_folder_path);
         self.progress_overlay = snapshot.settings.use_progress_bar;
         let split = snapshot.settings.file_split_percent;
-        self.split_percent = if split.is_finite() && split > 0.0 && split < 100.0 {
-            split
-        } else {
-            50.0
-        };
+        self.split_percent = crate::widgets::splitter::normalize_split_percent(split);
         self.reload_trees(snapshot);
     }
 

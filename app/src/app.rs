@@ -24,6 +24,10 @@ pub struct App {
     pub(crate) toasts: Vec<Toast>,
     pub(crate) share_request: u64,
     pub(crate) comparison_request: u64,
+    pub(crate) local_folder_request: u64,
+    /// Status of every job seen in the current transfer run.
+    pub(crate) run_jobs: std::collections::HashMap<String, crate::model::DownloadJobStatus>,
+    pub(crate) run_finished_shown: bool,
 }
 
 impl App {
@@ -63,6 +67,9 @@ impl App {
             toasts: Vec::new(),
             share_request: 0,
             comparison_request: 0,
+            local_folder_request: 0,
+            run_jobs: std::collections::HashMap::new(),
+            run_finished_shown: false,
         }
     }
 
@@ -184,8 +191,17 @@ impl App {
                             results.apply_progress(&progress);
                         }
                     }
-                    if matches!(progress.status.as_str(), "Completed" | "Failed" | "Skipped") {
-                        self.maybe_open_downloads_finished();
+                    if matches!(progress.status.as_str(), "Completed" | "Failed" | "Skipped")
+                        && let Some(status) =
+                            crate::ui::dialogs::sync_results::status_from(&progress.status)
+                        && track_run(
+                            &mut self.run_jobs,
+                            &mut self.run_finished_shown,
+                            &progress.job_id,
+                            status,
+                        )
+                    {
+                        self.open_downloads_finished();
                     }
                 }
                 AppEvent::ShareConnected {
@@ -271,25 +287,28 @@ impl App {
                         Err(error) => self.main.set_status(error, Some(0.0)),
                     }
                 }
-                AppEvent::NetworkDiagnosticsReady(result) => {
+                AppEvent::NetworkDiagnosticsReady { request_id, result } => {
                     if let Some(state) = self.settings_state_mut() {
-                        state.apply_network_diagnostics(result);
+                        state.apply_network_diagnostics(request_id, result);
                     }
                 }
-                AppEvent::ProviderHealthReady(result) => {
+                AppEvent::ProviderHealthReady { request_id, result } => {
                     if let Some(state) = self.settings_state_mut() {
-                        state.apply_provider_health(result);
+                        state.apply_provider_health(request_id, result);
                     }
                 }
-                AppEvent::FlareSolverrReady(result) => {
+                AppEvent::FlareSolverrReady { request_id, result } => {
                     if let Some(state) = self.settings_state_mut() {
-                        state.apply_flare_result(result);
+                        state.apply_flare_result(request_id, result);
                     }
                 }
-                AppEvent::FogLinkEncrypted(result) => {
+                AppEvent::FogLinkEncrypted { request_id, result } => {
                     for dialog in &mut self.dialogs {
-                        if let crate::ui::dialogs::Dialog::FogLink(state) = dialog {
+                        if let crate::ui::dialogs::Dialog::FogLink(state) = dialog
+                            && state.request_id == request_id
+                        {
                             state.busy = false;
+                            state.request_id = 0;
                             state.result = match &result {
                                 Ok(url) => format!("Encrypted FogLink URL: {url}"),
                                 Err(error) => error.clone(),
@@ -297,14 +316,19 @@ impl App {
                         }
                     }
                 }
-                AppEvent::LocalFolderChanged(result) => match result {
-                    Ok(snapshot) => {
-                        let path = snapshot.local_folder_path.clone();
-                        self.set_snapshot(*snapshot);
-                        self.main.set_status(format!("Local folder: {path}"), None);
+                AppEvent::LocalFolderChanged { request_id, result } => {
+                    if request_id != self.local_folder_request {
+                        continue;
                     }
-                    Err(error) => self.main.set_status(error, Some(0.0)),
-                },
+                    match result {
+                        Ok(snapshot) => {
+                            let path = snapshot.local_folder_path.clone();
+                            self.set_snapshot(*snapshot);
+                            self.main.set_status(format!("Local folder: {path}"), None);
+                        }
+                        Err(error) => self.main.set_status(error, Some(0.0)),
+                    }
+                }
             }
         }
     }
@@ -316,45 +340,17 @@ impl App {
         })
     }
 
-    /// Opens `DownloadsFinishedForm` once the queue drains, even when the
-    /// results dialog is closed, and reports failed transfers like the C#
-    /// form does.
-    fn maybe_open_downloads_finished(&mut self) {
+    /// Opens `DownloadsFinishedForm` for the run that just drained. Only the
+    /// jobs seen in this run count; older rows kept in the queue are ignored.
+    fn open_downloads_finished(&mut self) {
         use crate::model::DownloadJobStatus;
-        if self
-            .dialogs
-            .iter()
-            .any(|dialog| matches!(dialog, crate::ui::dialogs::Dialog::DownloadsFinished(_)))
-        {
-            return;
-        }
-        let Ok(service) = &self.service else {
-            return;
-        };
-        let Ok(queue) = service.list_queue() else {
-            return;
-        };
-        let finished = |status: DownloadJobStatus| {
-            matches!(
-                status,
-                DownloadJobStatus::Completed
-                    | DownloadJobStatus::Skipped
-                    | DownloadJobStatus::Failed
-            )
-        };
-        if queue.is_empty() || !queue.iter().all(|job| finished(job.status)) {
-            return;
-        }
-        let failed = queue
-            .iter()
-            .filter(|job| job.status == DownloadJobStatus::Failed)
+        let failed = self
+            .run_jobs
+            .values()
+            .filter(|status| **status == DownloadJobStatus::Failed)
             .count();
-        let directory = queue
-            .iter()
-            .find_map(|job| {
-                let parent = crate::format::parent_directory(&job.save_path);
-                (!parent.is_empty()).then_some(parent)
-            })
+        let directory = self
+            .run_queue_directory()
             .or_else(|| {
                 self.snapshot
                     .as_ref()
@@ -374,6 +370,47 @@ impl App {
                 },
             ));
     }
+
+    /// Destination folder of a job from the current run, if the queue still
+    /// knows it.
+    fn run_queue_directory(&self) -> Option<String> {
+        let service = self.service.as_ref().ok()?;
+        let queue = service.list_queue().ok()?;
+        queue
+            .iter()
+            .filter(|job| self.run_jobs.contains_key(&job.id))
+            .find_map(|job| {
+                let parent = crate::format::parent_directory(&job.save_path);
+                (!parent.is_empty()).then_some(parent)
+            })
+    }
+}
+
+/// Tracks one transfer run from progress events. Returns true exactly once,
+/// when the run drains. A new job after a finished run starts a fresh run.
+fn track_run(
+    run_jobs: &mut std::collections::HashMap<String, crate::model::DownloadJobStatus>,
+    shown: &mut bool,
+    job_id: &str,
+    status: crate::model::DownloadJobStatus,
+) -> bool {
+    use crate::model::DownloadJobStatus;
+    let terminal = |status: DownloadJobStatus| {
+        matches!(
+            status,
+            DownloadJobStatus::Completed | DownloadJobStatus::Skipped | DownloadJobStatus::Failed
+        )
+    };
+    if !run_jobs.contains_key(job_id) && run_jobs.values().all(|status| terminal(*status)) {
+        run_jobs.clear();
+        *shown = false;
+    }
+    run_jobs.insert(job_id.to_owned(), status);
+    if !*shown && !run_jobs.is_empty() && run_jobs.values().all(|status| terminal(*status)) {
+        *shown = true;
+        return true;
+    }
+    false
 }
 
 impl eframe::App for App {
@@ -391,5 +428,82 @@ impl eframe::App for App {
         let palette = self.palette();
         crate::widgets::toast::show(ctx, &mut self.toasts, &palette);
         self.show_busy(ctx);
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::track_run;
+    use crate::model::DownloadJobStatus;
+    use std::collections::HashMap;
+
+    #[test]
+    fn opens_once_when_the_run_drains_and_ignores_old_rows() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "old",
+            DownloadJobStatus::Downloading
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "old",
+            DownloadJobStatus::Failed
+        ));
+        assert!(shown);
+        // A new run drops the retained old row and does not inherit its failure.
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "new",
+            DownloadJobStatus::Downloading
+        ));
+        assert_eq!(jobs.len(), 1);
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "new",
+            DownloadJobStatus::Completed
+        ));
+        // ...and a duplicate terminal event does not reopen the dialog.
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "new",
+            DownloadJobStatus::Completed
+        ));
+    }
+
+    #[test]
+    fn a_new_run_after_the_previous_one_resets_the_state() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Downloading
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed
+        ));
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "b",
+            DownloadJobStatus::Downloading
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "b",
+            DownloadJobStatus::Failed
+        ));
     }
 }

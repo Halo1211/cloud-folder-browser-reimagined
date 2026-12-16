@@ -31,6 +31,14 @@ pub struct AppService {
     broker: Arc<EguiCredentialBroker>,
 }
 
+/// Monotonic id shared by every background request so a late result can
+/// never be mistaken for the result of a newer dialog.
+static REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_request_id() -> u64 {
+    REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl AppService {
     /// Opens the application with its normal runtime data directory.
     pub fn new(sink: EventSink) -> anyhow::Result<Self> {
@@ -101,7 +109,8 @@ impl AppService {
         });
     }
 
-    pub fn spawn_network_diagnostics(&self, settings: Settings) {
+    pub fn spawn_network_diagnostics(&self, settings: Settings) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -109,11 +118,13 @@ impl AppService {
                 .run_network_diagnostics(settings)
                 .await
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::NetworkDiagnosticsReady(result));
+            sink.send(crate::events::AppEvent::NetworkDiagnosticsReady { request_id, result });
         });
+        request_id
     }
 
-    pub fn spawn_provider_health(&self) {
+    pub fn spawn_provider_health(&self) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -121,11 +132,13 @@ impl AppService {
                 .check_provider_health()
                 .await
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::ProviderHealthReady(result));
+            sink.send(crate::events::AppEvent::ProviderHealthReady { request_id, result });
         });
+        request_id
     }
 
-    pub fn spawn_flare_solverr(&self, url: String, timeout_seconds: u32) {
+    pub fn spawn_flare_solverr(&self, url: String, timeout_seconds: u32) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -133,11 +146,13 @@ impl AppService {
                 .test_flare_solverr(&url, timeout_seconds)
                 .await
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::FlareSolverrReady(result));
+            sink.send(crate::events::AppEvent::FlareSolverrReady { request_id, result });
         });
+        request_id
     }
 
-    pub fn spawn_fog_link_encrypt(&self, server: String, source: String) {
+    pub fn spawn_fog_link_encrypt(&self, server: String, source: String) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -145,11 +160,13 @@ impl AppService {
                 .export_foglink(&server, &source)
                 .await
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::FogLinkEncrypted(result));
+            sink.send(crate::events::AppEvent::FogLinkEncrypted { request_id, result });
         });
+        request_id
     }
 
-    pub fn spawn_select_local_folder(&self, path: String) {
+    pub fn spawn_select_local_folder(&self, path: String) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -158,11 +175,13 @@ impl AppService {
                 .await
                 .map(Box::new)
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::LocalFolderChanged(result));
+            sink.send(crate::events::AppEvent::LocalFolderChanged { request_id, result });
         });
+        request_id
     }
 
-    pub fn spawn_refresh_local_folder(&self) {
+    pub fn spawn_refresh_local_folder(&self) -> u64 {
+        let request_id = next_request_id();
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
@@ -171,8 +190,9 @@ impl AppService {
                 .await
                 .map(Box::new)
                 .map_err(|error| error.to_string());
-            sink.send(crate::events::AppEvent::LocalFolderChanged(result));
+            sink.send(crate::events::AppEvent::LocalFolderChanged { request_id, result });
         });
+        request_id
     }
 
     // ---- Snapshot and theme ----

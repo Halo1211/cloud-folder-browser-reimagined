@@ -71,6 +71,7 @@ pub struct FileTree {
     sort_key: Option<SortKey>,
     sort_ascending: bool,
     initialized: bool,
+    root_id: Option<String>,
     selected: Option<String>,
     pending_check: Option<(String, CheckState)>,
     pending_expand: Option<String>,
@@ -101,6 +102,7 @@ impl FileTree {
             sort_key: None,
             sort_ascending: true,
             initialized: false,
+            root_id: None,
             selected: None,
             pending_check: None,
             pending_expand: None,
@@ -124,6 +126,15 @@ impl FileTree {
         if !preserve_checks {
             self.remembered_checks.clear();
         }
+        // A new root is a different share (or folder): start fresh so the
+        // first fill of that tree expands every folder.
+        let root_id = nodes.first().map(|node| node.id.clone());
+        if self.root_id != root_id {
+            self.root_id = root_id;
+            self.initialized = false;
+            self.expanded.clear();
+            self.selected = None;
+        }
         let previous_expanded = if preserve_expanded {
             self.expanded.clone()
         } else {
@@ -134,16 +145,21 @@ impl FileTree {
         let expand_all = !preserve_expanded || !self.initialized;
         self.data = nodes.to_vec();
         self.expanded.clear();
+        let mut has_folders = false;
         walk_mut(&mut self.data, &mut |node| {
-            if node.kind == NodeKind::Folder && (expand_all || previous_expanded.contains(&node.id))
-            {
-                self.expanded.insert(node.id.clone());
+            if node.kind == NodeKind::Folder {
+                has_folders = true;
+                if expand_all || previous_expanded.contains(&node.id) {
+                    self.expanded.insert(node.id.clone());
+                }
             }
             if node.check_state.is_none() && self.checkboxes {
                 node.check_state = Some(CheckState::Unchecked);
             }
         });
-        self.initialized = true;
+        if has_folders {
+            self.initialized = true;
+        }
         if preserve_checks {
             let remembered = self.remembered_checks.clone();
             walk_mut(&mut self.data, &mut |node| {
@@ -279,14 +295,15 @@ impl FileTree {
             [rect.left_bottom(), rect.right_bottom()],
             egui::Stroke::new(1.0_f32, p.border),
         );
-        // Reserve the scrollbar width so the header lines up with the rows.
-        let inner = egui::Rect::from_min_size(
-            rect.min,
-            egui::vec2(
-                (rect.width() - ui.spacing().scroll.bar_width).max(80.0),
-                rect.height(),
-            ),
-        );
+        // Reserve the scrollbar width only when the rows actually scroll, so
+        // the header lines up with the rows in both cases.
+        let scrolling = self.rows.len() as f32 * 24.0 > (ui.available_height() - 26.0).max(0.0);
+        let inner_width = if scrolling {
+            (width - ui.spacing().scroll.bar_width).max(80.0)
+        } else {
+            width
+        };
+        let inner = egui::Rect::from_min_size(rect.min, egui::vec2(inner_width, rect.height()));
         let cells = tree_columns(inner);
         let cells = [cells.name, cells.created, cells.modified, cells.size];
         for ((label, key), cell) in columns.iter().zip(cells) {
@@ -620,7 +637,7 @@ struct TreeColumns {
 fn tree_columns(rect: egui::Rect) -> TreeColumns {
     let size_width = 76.0;
     let date_width = 88.0;
-    let name_width = (rect.width() - size_width - date_width * 2.0).max(80.0);
+    let name_width = (rect.width() - size_width - date_width * 2.0).max(40.0);
     let name = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, rect.height()));
     let created = egui::Rect::from_min_size(
         egui::pos2(name.right(), rect.top()),
@@ -964,5 +981,35 @@ mod tests {
         assert_eq!(columns.modified.left(), columns.created.right());
         assert_eq!(columns.size.left(), columns.modified.right());
         assert!(columns.size.right() <= rect.right());
+    }
+
+    #[test]
+    fn first_non_empty_fill_expands_every_folder() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&[], true, true);
+        tree.set_data(&sample(), true, true);
+        assert!(tree.expanded.contains("folder-a"));
+        assert!(
+            tree.visible_rows()
+                .iter()
+                .any(|(name, _)| name == "beach.jpg")
+        );
+    }
+
+    #[test]
+    fn switching_to_another_share_resets_expansion() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.toggle_expanded("folder-a");
+        tree.rebuild_rows();
+        let other = vec![node(
+            "folder-b",
+            "Other share",
+            NodeKind::Folder,
+            vec![node("file-9", "x.jpg", NodeKind::File, vec![])],
+        )];
+        tree.set_data(&other, true, true);
+        assert!(tree.expanded.contains("folder-b"));
+        assert!(tree.visible_rows().iter().any(|(name, _)| name == "x.jpg"));
     }
 }

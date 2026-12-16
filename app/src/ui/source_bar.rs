@@ -188,15 +188,15 @@ fn browse_local_folder(app: &mut App) {
         return;
     };
     let path = folder.to_string_lossy().to_string();
-    let error = match &app.service {
-        Ok(service) => {
-            service.spawn_select_local_folder(path.clone());
-            None
-        }
-        Err(error) => Some(error.clone()),
+    let request = match &app.service {
+        Ok(service) => Ok(service.spawn_select_local_folder(path.clone())),
+        Err(error) => Err(error.clone()),
     };
-    match error {
-        Some(error) => app.main.set_status(error, Some(0.0)),
-        None => app.main.set_status(format!("Scanning {path}…"), None),
+    match request {
+        Ok(request_id) => {
+            app.local_folder_request = request_id;
+            app.main.set_status(format!("Scanning {path}…"), None);
+        }
+        Err(error) => app.main.set_status(error, Some(0.0)),
     }
 }

@@ -44,15 +44,30 @@ pub enum AppEvent {
         result: Result<Vec<ComparisonRow>, String>,
     },
     /// Result of the settings network diagnostics.
-    NetworkDiagnosticsReady(Result<NetworkDiagnosticsView, String>),
+    NetworkDiagnosticsReady {
+        request_id: u64,
+        result: Result<NetworkDiagnosticsView, String>,
+    },
     /// Result of a provider health check.
-    ProviderHealthReady(Result<Vec<ProviderHealthResultView>, String>),
+    ProviderHealthReady {
+        request_id: u64,
+        result: Result<Vec<ProviderHealthResultView>, String>,
+    },
     /// Result of a FlareSolverr probe.
-    FlareSolverrReady(Result<FlareSolverrTestResult, String>),
+    FlareSolverrReady {
+        request_id: u64,
+        result: Result<FlareSolverrTestResult, String>,
+    },
     /// Result of encrypting a FogLink URL.
-    FogLinkEncrypted(Result<String, String>),
+    FogLinkEncrypted {
+        request_id: u64,
+        result: Result<String, String>,
+    },
     /// Result of selecting or rescanning the local folder.
-    LocalFolderChanged(Result<Box<Snapshot>, String>),
+    LocalFolderChanged {
+        request_id: u64,
+        result: Result<Box<Snapshot>, String>,
+    },
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

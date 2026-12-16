@@ -521,4 +521,23 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn rename_target_with_leading_space_is_not_trimmed() {
+        assert_eq!(
+            validate_preview_rows(&[
+                row(|row| {
+                    row.action = SyncPlanAction::Rename;
+                    row.target_name = " report.bin".into();
+                }),
+                row(|row| {
+                    row.id = "/Photos/report.bin".into();
+                    row.file_name = "report.bin".into();
+                    row.cloud_path = "/Photos/report.bin".into();
+                    row.target_name = "report.bin".into();
+                }),
+            ]),
+            None
+        );
+    }
 }

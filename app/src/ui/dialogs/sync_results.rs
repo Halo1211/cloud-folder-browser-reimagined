@@ -145,7 +145,7 @@ fn transfer_tree(rows: &[ComparisonRow]) -> Vec<FileNode> {
     roots
 }
 
-fn status_from(event: &str) -> Option<DownloadJobStatus> {
+pub(crate) fn status_from(event: &str) -> Option<DownloadJobStatus> {
     match event {
         "Queued" => Some(DownloadJobStatus::Queued),
         "Downloading" => Some(DownloadJobStatus::Downloading),
@@ -199,16 +199,6 @@ impl SyncResultsState {
     }
 
     /// True when the queue has rows and every row finished without a failure.
-    pub fn all_finished(&self) -> bool {
-        !self.queue.is_empty()
-            && self.queue.iter().all(|job| {
-                matches!(
-                    job.status,
-                    DownloadJobStatus::Completed | DownloadJobStatus::Skipped
-                )
-            })
-    }
-
     pub fn summary(&self) -> String {
         if self.queue.is_empty() {
             return "No files queued yet. Choose Download selected files to start.".into();

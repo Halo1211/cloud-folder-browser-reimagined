@@ -34,6 +34,8 @@ pub struct FogLinkState {
     pub source: String,
     pub result: String,
     pub busy: bool,
+    /// Id of the encrypt request; 0 when nothing is running.
+    pub request_id: u64,
 }
 
 impl FogLinkState {
@@ -52,6 +54,7 @@ impl FogLinkState {
             source: String::new(),
             result: String::new(),
             busy: false,
+            request_id: 0,
         }
     }
 }
@@ -92,6 +95,14 @@ pub fn show(ctx: &egui::Context, app: &mut App, state: &mut FogLinkState) -> boo
             {
                 encrypt(app, state);
             }
+            if ui
+                .add_enabled(state.busy, crate::ui::subtle_button("Cancel", &p))
+                .clicked()
+            {
+                state.busy = false;
+                state.request_id = 0;
+                state.result = "Cancelled.".into();
+            }
         });
     });
     if modal.should_close() && !state.busy {
@@ -112,7 +123,7 @@ fn encrypt(app: &mut App, state: &mut FogLinkState) {
     state.busy = true;
     state.result = "Encrypting…".into();
     match &app.service {
-        Ok(service) => service.spawn_fog_link_encrypt(server, source_url),
+        Ok(service) => state.request_id = service.spawn_fog_link_encrypt(server, source_url),
         Err(error) => {
             state.busy = false;
             state.result = error.clone();

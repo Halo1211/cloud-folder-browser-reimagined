@@ -153,7 +153,8 @@ pub fn parent_directory(path: &str) -> String {
     }
     let parent = &trimmed[..index];
     if is_path_root(parent) {
-        format!("{parent}\\")
+        let separator = trimmed.as_bytes().get(index).copied().unwrap_or(b'\\') as char;
+        format!("{parent}{separator}")
     } else {
         parent.to_owned()
     }
@@ -237,6 +238,8 @@ mod tests {
         assert_eq!(parent_directory(r"C:\folder\"), r"C:\folder");
         assert_eq!(parent_directory("C:/folder/"), "C:/folder");
         assert_eq!(parent_directory(r"C:\"), "");
+        assert_eq!(parent_directory("C:/file.txt"), "C:/");
+        assert_eq!(parent_directory("/file.txt"), "/");
         assert_eq!(
             parent_directory(r"\\server\share\file.txt"),
             r"\\server\share"

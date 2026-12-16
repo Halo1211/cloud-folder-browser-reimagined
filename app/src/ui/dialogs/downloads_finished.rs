@@ -9,15 +9,6 @@ pub struct DownloadsFinishedState {
     pub message: String,
 }
 
-impl DownloadsFinishedState {
-    pub fn new(app: &App) -> Self {
-        Self {
-            directory: app.main.local_path.clone(),
-            message: "All downloads are finished.".into(),
-        }
-    }
-}
-
 pub fn show(ctx: &egui::Context, app: &mut App, state: &mut DownloadsFinishedState) -> bool {
     let p = app.palette();
     let mut keep = true;
