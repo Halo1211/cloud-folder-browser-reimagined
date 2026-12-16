@@ -11,6 +11,12 @@ use crate::{
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
+    let compact = crate::ui::main_window::compact(ui);
+    let (header_btn, accounts_btn, button_height, theme_width, theme_height) = if compact {
+        (84.0, 118.0, 30.0, 110.0, 26.0)
+    } else {
+        (96.0, 142.0, 38.0, 124.0, 30.0)
+    };
     let repository = app
         .snapshot
         .as_ref()
@@ -24,9 +30,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .color(p.text),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            theme_select(app, ui, &p);
+            theme_select(app, ui, &p, theme_width, theme_height);
             if ui
-                .add_sized([142.0, 38.0], primary_button("Accounts", &p))
+                .add_sized(
+                    [accounts_btn, button_height],
+                    primary_button("Accounts", &p),
+                )
                 .clicked()
             {
                 let dialog = crate::ui::dialogs::Dialog::Accounts(
@@ -35,7 +44,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.dialogs.push(dialog);
             }
             if ui
-                .add_sized([96.0, 38.0], ghost_button("Settings", &p))
+                .add_sized([header_btn, button_height], ghost_button("Settings", &p))
                 .clicked()
             {
                 let dialog = crate::ui::dialogs::Dialog::Settings(
@@ -44,7 +53,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.dialogs.push(dialog);
             }
             if ui
-                .add_sized([96.0, 38.0], ghost_button("FogLink", &p))
+                .add_sized([header_btn, button_height], ghost_button("FogLink", &p))
                 .clicked()
             {
                 let dialog = crate::ui::dialogs::Dialog::FogLink(
@@ -53,13 +62,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.dialogs.push(dialog);
             }
             if ui
-                .add_sized([96.0, 38.0], ghost_button("Save list", &p))
+                .add_sized([header_btn, button_height], ghost_button("Save list", &p))
                 .clicked()
             {
                 save_share_list(app);
             }
             if ui
-                .add_sized([96.0, 38.0], ghost_button("Open list", &p))
+                .add_sized([header_btn, button_height], ghost_button("Open list", &p))
                 .clicked()
             {
                 open_share_list(app);
@@ -77,7 +86,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn theme_select(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+fn theme_select(app: &mut App, ui: &mut egui::Ui, p: &Palette, width: f32, height: f32) {
     let mut mode = app.theme_mode;
     let label = match mode {
         ThemeMode::System => "System",
@@ -85,9 +94,9 @@ fn theme_select(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         ThemeMode::Dark => "Dark",
     };
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 30.0;
+        ui.spacing_mut().interact_size.y = height;
         egui::ComboBox::from_id_salt("theme-select")
-            .width(124.0)
+            .width(width)
             .selected_text(RichText::new(label).color(p.text))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut mode, ThemeMode::System, "System");
