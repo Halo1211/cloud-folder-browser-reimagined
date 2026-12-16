@@ -76,12 +76,34 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
     });
-    let _ = place_widget(ui, cells[1], subtle_button("Add", &p));
-    let _ = place_widget(ui, cells[2], subtle_button("Edit", &p));
+    if place_widget(ui, cells[1], subtle_button("Add", &p)).clicked() {
+        app.dialog = Some(crate::ui::dialogs::Dialog::ShareEditor(
+            crate::ui::dialogs::share_editor::ShareEditorState::new(None),
+        ));
+    }
+    if place_widget(ui, cells[2], subtle_button("Edit", &p)).clicked() {
+        let existing = shares
+            .iter()
+            .find(|share| share.id == app.main.selected_share_id)
+            .cloned();
+        app.dialog = Some(crate::ui::dialogs::Dialog::ShareEditor(
+            crate::ui::dialogs::share_editor::ShareEditorState::new(existing),
+        ));
+    }
     place(ui, cells[3], |ui| {
-        ui.add_enabled(shares.len() > 1, subtle_button("Delete", &p));
+        if ui
+            .add_enabled(shares.len() > 1, subtle_button("Delete", &p))
+            .clicked()
+            && let Some(share) = shares
+                .iter()
+                .find(|share| share.id == app.main.selected_share_id)
+                .cloned()
+        {
+            app.dialog = Some(crate::ui::dialogs::Dialog::DeleteShare(
+                crate::ui::dialogs::share_editor::DeleteShareState { share },
+            ));
+        }
     });
-
     ui.add_space(8.0);
 
     let cells = row_cells(ui, ROW_HEIGHT, &[104.0], GAP);

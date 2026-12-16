@@ -7,7 +7,8 @@ use crate::{
     model::{Snapshot, ThemeMode},
     service::AppService,
     theme::{self, DARK, LIGHT, Palette},
-    ui::{self, main_window::MainWindowState},
+    ui::{self, dialogs::Dialog, main_window::MainWindowState},
+    widgets::toast::Toast,
 };
 
 pub struct App {
@@ -18,6 +19,8 @@ pub struct App {
     pub(crate) service: Result<AppService, String>,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) main: MainWindowState,
+    pub(crate) dialog: Option<Dialog>,
+    pub(crate) toasts: Vec<Toast>,
 }
 
 impl App {
@@ -52,7 +55,14 @@ impl App {
             service,
             snapshot,
             main,
+            dialog: None,
+            toasts: Vec::new(),
         }
+    }
+
+    /// Queues a transient message in the bottom-right corner.
+    pub fn toast(&mut self, message: impl Into<String>, error: bool) {
+        self.toasts.push(Toast::new(message, error));
     }
 
     pub fn palette(&self) -> Palette {
@@ -107,9 +117,14 @@ impl eframe::App for App {
         self.system_dark = ctx.style().visuals.dark_mode;
         self.drain_events();
         let palette = self.palette();
+        // Dialogs are shown before the main window so a click that opens one
+        // cannot also be seen as a backdrop click by the new modal.
+        ui::dialogs::show(self, ctx);
         let frame = egui::Frame::new().fill(palette.window);
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             ui::main_window::show(self, ui);
         });
+        let palette = self.palette();
+        crate::widgets::toast::show(ctx, &mut self.toasts, &palette);
     }
 }

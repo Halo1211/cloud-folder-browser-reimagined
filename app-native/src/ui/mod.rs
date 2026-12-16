@@ -1,6 +1,7 @@
 //! Shared widget helpers and the main window modules.
 
 pub mod compare_bar;
+pub mod dialogs;
 pub mod file_panes;
 pub mod filter_bar;
 pub mod header;
@@ -89,7 +90,17 @@ pub fn row_cells(ui: &mut egui::Ui, height: f32, fixed: &[f32], gap: f32) -> Vec
 
 /// Runs `add` inside an exact rectangle without moving the parent cursor.
 pub fn place(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui)) {
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    place_with_layout(ui, rect, egui::Layout::top_down(egui::Align::Min), add);
+}
+
+/// Like [`place`], with an explicit layout for the child.
+pub fn place_with_layout(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: egui::Layout,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
     add(&mut child);
 }
 

@@ -189,6 +189,7 @@ mod tests {
             .build_ui_state(
                 |ui, app: &mut App| {
                     super::show(app, ui);
+                    crate::ui::dialogs::show(app, ui.ctx());
                 },
                 app,
             )
@@ -249,6 +250,21 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().main.status, "No files selected");
         assert_eq!(harness.state().main.status_percent, Some(100.0));
+        Ok(())
+    }
+
+    #[test]
+    fn add_link_dialog_opens_and_cancels() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut harness = harness(test_app(&ctx)?);
+        harness.run();
+        let add = harness.get_by_label("Add");
+        add.click();
+        harness.run();
+        assert!(harness.state().dialog.is_some());
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().dialog.is_none());
         Ok(())
     }
 }

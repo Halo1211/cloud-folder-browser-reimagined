@@ -1,0 +1,194 @@
+//! `EditLinkForm` / `Add link` and the delete-share confirmation.
+
+use eframe::egui::{self, RichText, TextEdit};
+
+use crate::{
+    app::App,
+    model::Share,
+    ui::dialogs::{DialogOutcome, FooterAction, footer},
+};
+
+pub struct ShareEditorState {
+    pub existing: Option<Share>,
+    pub name: String,
+    pub key: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl ShareEditorState {
+    pub fn new(existing: Option<Share>) -> Self {
+        Self {
+            name: existing
+                .as_ref()
+                .map(|share| share.name.clone())
+                .unwrap_or_default(),
+            key: existing
+                .as_ref()
+                .map(|share| share.key.clone())
+                .unwrap_or_default(),
+            existing,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+pub struct DeleteShareState {
+    pub share: Share,
+}
+
+pub fn show_editor(
+    ctx: &egui::Context,
+    app: &mut App,
+    state: &mut ShareEditorState,
+) -> DialogOutcome {
+    let p = app.palette();
+    let title = if state.existing.is_some() {
+        "Edit link"
+    } else {
+        "Add link"
+    };
+    let mut outcome = DialogOutcome::Keep;
+    let modal = egui::Modal::new(egui::Id::new("share-editor")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+        ui.separator();
+        ui.label(RichText::new("Name").color(p.text));
+        let _ = ui.add_sized(
+            [ui.available_width(), 26.0],
+            TextEdit::singleline(&mut state.name),
+        );
+        ui.add_space(6.0);
+        ui.label(RichText::new("URL").color(p.text));
+        let _ = ui.add_sized(
+            [ui.available_width(), 26.0],
+            TextEdit::singleline(&mut state.key),
+        );
+        if let Some(error) = &state.error {
+            ui.add_space(6.0);
+            ui.colored_label(p.danger, error);
+        }
+        ui.add_space(10.0);
+        match footer(ui, &p, state.busy) {
+            Some(FooterAction::Save) => {
+                if save(app, state) {
+                    outcome = DialogOutcome::Close;
+                }
+            }
+            Some(FooterAction::Cancel) => outcome = DialogOutcome::Close,
+            None => {}
+        }
+    });
+    if modal.should_close() && !state.busy {
+        outcome = DialogOutcome::Close;
+    }
+    outcome
+}
+
+fn save(app: &mut App, state: &mut ShareEditorState) -> bool {
+    if state.name.trim().is_empty() || state.key.trim().is_empty() {
+        state.error = Some("Name and URL are required.".into());
+        return false;
+    }
+    let share = Share {
+        id: state
+            .existing
+            .as_ref()
+            .map(|share| share.id.clone())
+            .unwrap_or_else(|| format!("share-{}", uuid::Uuid::new_v4())),
+        name: state.name.trim().to_owned(),
+        provider: state
+            .existing
+            .as_ref()
+            .map(|share| share.provider.clone())
+            .unwrap_or_default(),
+        key: state.key.trim().to_owned(),
+        created_utc: state
+            .existing
+            .as_ref()
+            .map(|share| share.created_utc.clone())
+            .unwrap_or_else(|| {
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }),
+    };
+    state.busy = true;
+    let result = match &app.service {
+        Ok(service) => service
+            .save_share(share)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    state.busy = false;
+    match result {
+        Ok(()) => {
+            refresh_snapshot(app);
+            true
+        }
+        Err(error) => {
+            state.error = Some(error);
+            false
+        }
+    }
+}
+
+pub fn show_delete(
+    ctx: &egui::Context,
+    app: &mut App,
+    state: &mut DeleteShareState,
+) -> DialogOutcome {
+    let p = app.palette();
+    let mut outcome = DialogOutcome::Keep;
+    let modal = egui::Modal::new(egui::Id::new("delete-share")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(format!(
+                "Delete \"{}\"? The saved public folder key will be removed.",
+                state.share.name
+            ))
+            .color(p.text),
+        );
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(crate::ui::subtle_button("Cancel", &p)).clicked() {
+                outcome = DialogOutcome::Close;
+            }
+            if ui
+                .add(egui::Button::new(RichText::new("Delete").color(p.accent_text)).fill(p.danger))
+                .clicked()
+            {
+                let result = match &app.service {
+                    Ok(service) => service
+                        .delete_share(&state.share.id)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.clone()),
+                };
+                match result {
+                    Ok(()) => {
+                        refresh_snapshot(app);
+                        outcome = DialogOutcome::Close;
+                    }
+                    Err(error) => app.toast(error, true),
+                }
+            }
+        });
+    });
+    if modal.should_close() {
+        outcome = DialogOutcome::Close;
+    }
+    outcome
+}
+
+/// Re-reads the snapshot after a backend mutation.
+pub fn refresh_snapshot(app: &mut App) {
+    let result = match &app.service {
+        Ok(service) => service.get_snapshot().map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(snapshot) => app.set_snapshot(snapshot),
+        Err(error) => app.toast(error, true),
+    }
+}
