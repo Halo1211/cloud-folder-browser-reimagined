@@ -9,20 +9,31 @@ use crate::{
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
-    let row_height = (ui.available_height() - 8.0).clamp(24.0, 42.0);
-    let overlay_width = text_width(ui, "Progress overlay", 13.5) + 24.0;
-    let changed_width = text_width(ui, "Only changed files", 13.5) + 24.0;
-    // Equal-width buttons keep the bar symmetric; shrink them together to
-    // keep a readable status line.
+    let row_height = (ui.available_height() - 4.0).clamp(24.0, 56.0);
+    // Reference columns (measured): checkbox+label 190 and 194, buttons
+    // 212/136/174, so the status keeps the rest of the row.
+    let overlay_width = text_width(ui, "Progress overlay", 13.5).max(166.0) + 24.0;
+    let changed_width = text_width(ui, "Only changed files", 13.5).max(170.0) + 24.0;
+    // Reference widths are 220/144/174; keep the ratio but shrink together
+    // when the bar is narrow so the status line stays readable.
     let inner = ui.available_width();
     let gap_total = 8.0 * 5.0;
     let status_min = 180.0_f32.min(inner * 0.3);
+    let design = [212.0_f32, 136.0, 174.0];
+    let design_total: f32 = design.iter().sum();
     let button_space = (inner - overlay_width - changed_width - gap_total - status_min).max(0.0);
-    let each = (button_space / 3.0).min(200.0);
+    let scale = (button_space / design_total).min(1.0);
+    let buttons = design.map(|width| width * scale);
     let cells = row_cells(
         ui,
         row_height,
-        &[overlay_width, changed_width, each, each, each],
+        &[
+            overlay_width,
+            changed_width,
+            buttons[0],
+            buttons[1],
+            buttons[2],
+        ],
         8.0,
     );
     let _ = place_widget(
@@ -53,9 +64,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.dialogs.push(dialog);
     }
     let comparing = app.main.comparing;
+    // The reference disables Compare folders while nothing is checked.
+    let can_compare = !app.main.cloud_tree.checked_file_paths().is_empty();
     place(ui, cells[5], |ui| {
         if ui
-            .add_enabled(!comparing, primary_button("Compare folders", &p))
+            .add_enabled(
+                !comparing && can_compare,
+                primary_button("Compare folders", &p),
+            )
             .clicked()
         {
             compare_folders(app);

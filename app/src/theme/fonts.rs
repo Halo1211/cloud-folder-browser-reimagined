@@ -7,7 +7,7 @@ use std::sync::Arc;
 /// redistributable, so it is only read from the system at runtime.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    if let Some(bytes) = read_segoe_ui() {
+    if let Some(bytes) = read_font("segoeui.ttf") {
         fonts.font_data.insert(
             "segoe-ui".to_owned(),
             Arc::new(egui::FontData::from_owned(bytes)),
@@ -21,10 +21,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn read_segoe_ui() -> Option<Vec<u8>> {
+fn read_font(name: &str) -> Option<Vec<u8>> {
     let windows = std::env::var_os("WINDIR")?;
-    let path = std::path::Path::new(&windows)
-        .join("Fonts")
-        .join("segoeui.ttf");
+    let path = std::path::Path::new(&windows).join("Fonts").join(name);
     std::fs::read(path).ok()
 }
