@@ -84,13 +84,25 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
             crate::ui::dialogs::share_editor::ShareEditorState::new(None),
         ));
     }
-    if place_widget(ui, cells[2], subtle_button("Edit", &p)).clicked() {
-        let existing = shares
-            .iter()
-            .find(|share| share.id == app.main.selected_share_id)
-            .cloned();
+    let edit_target = app
+        .main
+        .pending_share_edit
+        .as_ref()
+        .and_then(|id| shares.iter().find(|share| &share.id == id))
+        .or_else(|| {
+            shares
+                .iter()
+                .find(|share| share.id == app.main.selected_share_id)
+        })
+        .cloned();
+    let edit_label = if app.main.pending_share_edit.is_some() {
+        "Fix link"
+    } else {
+        "Edit"
+    };
+    if place_widget(ui, cells[2], subtle_button(edit_label, &p)).clicked() {
         app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
-            crate::ui::dialogs::share_editor::ShareEditorState::new(existing),
+            crate::ui::dialogs::share_editor::ShareEditorState::new(edit_target),
         ));
     }
     place(ui, cells[3], |ui| {

@@ -157,6 +157,13 @@ impl App {
                     }
                 }
                 AppEvent::DownloadProgress(progress) => {
+                    if self.main.progress_overlay {
+                        let percent = progress.percent.map_or(0.0, f32::from);
+                        self.main.set_status(
+                            format!("{}: {percent:.0}%", progress.status),
+                            Some(percent),
+                        );
+                    }
                     let mut finished = false;
                     for dialog in &mut self.dialogs {
                         if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
@@ -183,6 +190,7 @@ impl App {
                     match result {
                         Ok(snapshot) => {
                             let snapshot = *snapshot;
+                            self.main.pending_share_edit = None;
                             let name = snapshot
                                 .shares
                                 .iter()
@@ -194,6 +202,7 @@ impl App {
                                 .set_status(format!("Connected to {name}"), Some(100.0));
                         }
                         Err(error) => {
+                            self.main.pending_share_edit = Some(share_id.clone());
                             let attempted = self
                                 .snapshot
                                 .as_ref()

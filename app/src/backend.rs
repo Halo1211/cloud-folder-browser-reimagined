@@ -3668,6 +3668,7 @@ fn ui_settings(settings: &SettingsBackupSnapshot) -> Settings {
         use_progress_bar: settings.use_progress_bar,
         fog_link_address: settings.fog_link_address.clone(),
         last_sync_folder_path: settings.last_sync_folder_path.clone(),
+        file_split_percent: crate::model::default_split_percent(),
     }
 }
 
@@ -3713,6 +3714,7 @@ impl Default for Settings {
             use_progress_bar: true,
             fog_link_address: String::new(),
             last_sync_folder_path: String::new(),
+            file_split_percent: crate::model::default_split_percent(),
         }
     }
 }

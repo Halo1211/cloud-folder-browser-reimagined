@@ -19,10 +19,26 @@ $product = 'Cloud Folder Browser Reimagined'
 $output = Join-Path $root 'release'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
+# Native tools write progress to stderr. With ErrorActionPreference=Stop
+# PowerShell would treat that as a terminating error, so run them with
+# Continue and check the exit code explicitly.
+function Invoke-External {
+    param([string]$What, [scriptblock]$Command)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "$What failed (exit $LASTEXITCODE)."
+    }
+}
+
 Push-Location $root
 try {
-    cargo build --release --locked -p cfb-app
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed.' }
+    Invoke-External 'cargo build' { cargo build --release --locked -p cfb-app }
 } finally {
     Pop-Location
 }
@@ -46,15 +62,18 @@ $msi = Join-Path $output "${product}_${version}_x64_en-US.msi"
 $setup = Join-Path $output "${product}_${version}_x64-setup.exe"
 $zip = Join-Path $output "CloudFolderBrowser-Reimagined-${version}-portable-x64.zip"
 
-& (Join-Path $wix 'candle.exe') -nologo -arch x64 `
-    "-dVersion=$version" "-dExePath=$exe" "-dIconPath=$icon" `
-    -out (Join-Path $work 'app.wixobj') (Join-Path $PSScriptRoot 'installer/app.wxs')
-if ($LASTEXITCODE -ne 0) { throw 'candle failed.' }
-& (Join-Path $wix 'light.exe') -nologo -out $msi (Join-Path $work 'app.wixobj')
-if ($LASTEXITCODE -ne 0) { throw 'light failed.' }
+Invoke-External 'candle' {
+    & (Join-Path $wix 'candle.exe') -nologo -arch x64 `
+        "-dVersion=$version" "-dExePath=$exe" "-dIconPath=$icon" `
+        -out (Join-Path $work 'app.wixobj') (Join-Path $PSScriptRoot 'installer/app.wxs')
+}
+Invoke-External 'light' {
+    & (Join-Path $wix 'light.exe') -nologo -out $msi -pdbout (Join-Path $work 'app.wixpdb') (Join-Path $work 'app.wixobj')
+}
 
-& $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" (Join-Path $PSScriptRoot 'installer/installer.nsi')
-if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
+Invoke-External 'makensis' {
+    & $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" (Join-Path $PSScriptRoot 'installer/installer.nsi')
+}
 
 & (Join-Path $PSScriptRoot 'make-portable.ps1') -Version $version -Exe $exe -Output $zip
 

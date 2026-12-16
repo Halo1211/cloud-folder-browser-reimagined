@@ -305,6 +305,14 @@ pub struct Settings {
     /// so an empty value on save keeps the stored one.
     #[serde(default)]
     pub last_sync_folder_path: String,
+    /// Cloud pane share of the file workspace split, remembered across runs
+    /// like the web view's localStorage entry.
+    #[serde(default = "default_split_percent")]
+    pub file_split_percent: f32,
+}
+
+pub fn default_split_percent() -> f32 {
+    50.0
 }
 
 impl Settings {

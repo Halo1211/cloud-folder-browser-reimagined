@@ -101,12 +101,17 @@ fn handle_separator(
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
+    let mut persist = false;
     if response.dragged() {
         let delta = response.drag_delta().x / available * 100.0;
         app.main.split_percent = clamp_split_percent(app.main.split_percent + delta, available);
     }
+    if response.drag_stopped() {
+        persist = true;
+    }
     if response.double_clicked() {
         app.main.split_percent = 50.0;
+        persist = true;
     }
     if response.has_focus() {
         let mut requested = None;
@@ -138,7 +143,11 @@ fn handle_separator(
         });
         if let Some(next) = requested {
             app.main.split_percent = next;
+            persist = true;
         }
+    }
+    if persist {
+        save_split(app);
     }
     let color = if hovered { p.accent } else { p.border };
     let x = rect.center().x;
@@ -149,6 +158,22 @@ fn handle_separator(
         ],
         egui::Stroke::new(1.0_f32, color),
     );
+}
+
+fn save_split(app: &mut App) {
+    let Some(snapshot) = &mut app.snapshot else {
+        return;
+    };
+    let mut settings = snapshot.settings.clone();
+    settings.file_split_percent = app.main.split_percent;
+    let result = match &app.service {
+        Ok(service) => service.save_settings(settings),
+        Err(_) => return,
+    };
+    match result {
+        Ok(saved) => snapshot.settings = saved,
+        Err(error) => app.toast(error.to_string(), true),
+    }
 }
 
 fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {

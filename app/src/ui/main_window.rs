@@ -20,6 +20,8 @@ pub struct MainWindowState {
     pub progress_overlay: bool,
     pub selected_share_id: String,
     pub share_key: String,
+    /// Share whose load failed; the Edit button becomes "Fix link".
+    pub pending_share_edit: Option<String>,
     pub local_path: String,
     pub selected_bytes: u64,
     pub selected_files: usize,
@@ -42,6 +44,7 @@ impl MainWindowState {
             progress_overlay: false,
             selected_share_id: String::new(),
             share_key: String::new(),
+            pending_share_edit: None,
             local_path: String::new(),
             selected_bytes: 0,
             selected_files: 0,
@@ -80,6 +83,7 @@ impl MainWindowState {
             .unwrap_or_default();
         self.local_path.clone_from(&snapshot.local_folder_path);
         self.progress_overlay = snapshot.settings.use_progress_bar;
+        self.split_percent = snapshot.settings.file_split_percent;
         self.reload_trees(snapshot);
     }
 
@@ -357,6 +361,53 @@ mod tests {
             node.check_state = Some(crate::model::CheckState::Unchecked);
             clear_checks(&mut node.children);
         }
+    }
+
+    #[test]
+    fn every_key_control_stays_inside_the_window_at_default_and_minimum_sizes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for size in [egui::vec2(1000.0, 625.0), egui::vec2(900.0, 560.0)] {
+            let ctx = egui::Context::default();
+            let app = test_app(&ctx)?;
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_ui_state(
+                    |ui, app: &mut App| {
+                        app.drain_events();
+                        super::show(app, ui);
+                        crate::ui::dialogs::show(app, ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(4);
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for label in [
+                "Accounts",
+                "Settings",
+                "FogLink",
+                "Save list",
+                "Open list",
+                "Cloud share",
+                "Local folder",
+                "Connect",
+                "Browse",
+                "From",
+                "To",
+                "Flat list",
+                "Cloud files",
+                "Local files",
+                "Compare folders",
+                "Download history",
+                "Open results",
+            ] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    window.contains_rect(rect),
+                    "{label} at {rect:?} is outside {window:?}"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
