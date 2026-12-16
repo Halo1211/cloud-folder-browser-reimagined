@@ -16,6 +16,7 @@ name = "cfb_app"
 path = "src/lib.rs"
 
 [dependencies]
+anyhow = "1"
 cfb-accounts = { path = "../crates/cfb-accounts", features = ["keyring"] }
 cfb-download = { path = "../crates/cfb-download" }
 cfb-export = { path = "../crates/cfb-export" }

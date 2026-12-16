@@ -5,14 +5,14 @@ use eframe::egui;
 use crate::{
     events::{AppEvent, EventSink},
     model::ThemeMode,
+    service::AppService,
 };
 
 pub struct App {
     theme_mode: ThemeMode,
-    events: EventSink,
     events_rx: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
     last_event: Option<AppEvent>,
-    data_directory: Result<std::path::PathBuf, String>,
+    service: Result<AppService, String>,
 }
 
 impl App {
@@ -22,12 +22,9 @@ impl App {
         let (events, events_rx) = EventSink::new(cc.egui_ctx.clone());
         Self {
             theme_mode: ThemeMode::System,
-            events,
             events_rx,
             last_event: None,
-            data_directory: crate::paths::resolve_runtime_paths()
-                .map(|paths| paths.data_directory)
-                .map_err(|error| error.to_string()),
+            service: AppService::new(events).map_err(|error| error.to_string()),
         }
     }
 
@@ -38,10 +35,6 @@ impl App {
     pub fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.theme_mode = mode;
         crate::theme::apply(ctx, mode);
-    }
-
-    pub fn events(&self) -> EventSink {
-        self.events.clone()
     }
 
     fn drain_events(&mut self) {
@@ -57,12 +50,11 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(12.0);
             ui.heading("Cloud Folder Browser");
-            ui.label("Native egui shell");
-            match &self.data_directory {
-                Ok(path) => ui.label(format!("Data folder: {}", path.display())),
+            match &self.service {
+                Ok(_) => ui.label("Native egui shell — backend ready"),
                 Err(error) => ui.colored_label(
                     crate::theme::LIGHT.danger,
-                    format!("Data folder unavailable: {error}"),
+                    format!("Backend could not start: {error}"),
                 ),
             };
             ui.add_space(8.0);
@@ -79,7 +71,7 @@ impl eframe::App for App {
                     ui.selectable_value(&mut mode, ThemeMode::Dark, "Dark");
                 });
             if mode != self.theme_mode {
-                self.set_theme_mode(ui.ctx(), mode);
+                self.set_theme_mode(ctx, mode);
             }
         });
     }

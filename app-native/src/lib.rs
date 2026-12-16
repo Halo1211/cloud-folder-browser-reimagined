@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod model;
 pub mod paths;
+pub mod service;
 pub mod theme;
 
 #[cfg(test)]
