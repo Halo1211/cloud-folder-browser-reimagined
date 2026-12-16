@@ -1,51 +1,157 @@
-//! Cloud files / Local files panes (`MainForm.BuildFileWorkspace`).
+//! Cloud files / Local files panes with the draggable separator
+//! (`MainForm.BuildFileWorkspace` + `panelResize.ts`).
 
 use eframe::egui::{self, RichText};
 
 use crate::{
     app::App,
     theme::Palette,
-    ui::{place, section_box},
+    ui::{open_external, place, section_box},
+    widgets::{
+        file_tree::{TreeMenu, TreeResponse},
+        splitter::{clamp_split_percent, split_percent_for_keyboard},
+    },
 };
+
+const SEPARATOR_WIDTH: f32 = 16.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
+    let width = ui.available_width();
     let height = ui.available_height();
-    let width = (ui.available_width() - 16.0) / 2.0;
-    ui.horizontal(|ui| {
-        section_box(
-            ui,
-            egui::vec2(width, height),
-            &p,
-            egui::vec2(0.0, 0.0),
-            |ui| {
-                pane(
-                    ui,
-                    &p,
-                    "Cloud files",
-                    "Connect to a cloud share to browse its files.",
-                );
-            },
-        );
-        ui.add_space(16.0);
-        section_box(
-            ui,
-            egui::vec2(width, height),
-            &p,
-            egui::vec2(0.0, 0.0),
-            |ui| {
-                pane(
-                    ui,
-                    &p,
-                    "Local files",
-                    "Choose a local folder to compare with the cloud.",
-                );
-            },
-        );
+    let available = (width - SEPARATOR_WIDTH).max(1.0);
+    let split = clamp_split_percent(app.main.split_percent, available);
+    let cloud_width = available * split / 100.0;
+    let local_width = available - cloud_width;
+
+    let (workspace, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let cloud_rect =
+        egui::Rect::from_min_size(workspace.min, egui::vec2(cloud_width, workspace.height()));
+    let separator_rect = egui::Rect::from_min_size(
+        egui::pos2(cloud_rect.right(), workspace.top()),
+        egui::vec2(SEPARATOR_WIDTH, workspace.height()),
+    );
+    let local_rect = egui::Rect::from_min_size(
+        egui::pos2(separator_rect.right(), workspace.top()),
+        egui::vec2(local_width, workspace.height()),
+    );
+
+    handle_separator(app, ui, separator_rect, available, &p);
+
+    let mut cloud_response = TreeResponse::default();
+    place(ui, cloud_rect, |ui| {
+        section_box(ui, cloud_rect.size(), &p, egui::vec2(0.0, 0.0), |ui| {
+            pane_title(ui, &p, "Cloud files");
+            let body = ui.available_rect_before_wrap();
+            place(ui, body, |ui| {
+                cloud_response = app.main.cloud_tree.show(ui, &p, TreeMenu::Cloud);
+            });
+        });
     });
+    if cloud_response.check_changed {
+        app.main.update_selected();
+    }
+
+    let mut local_response = TreeResponse::default();
+    place(ui, local_rect, |ui| {
+        section_box(ui, local_rect.size(), &p, egui::vec2(0.0, 0.0), |ui| {
+            pane_title(ui, &p, "Local files");
+            let body = ui.available_rect_before_wrap();
+            place(ui, body, |ui| {
+                local_response = app.main.local_tree.show(ui, &p, TreeMenu::Local);
+            });
+        });
+    });
+    if local_response.open_folder {
+        open_external(&app.main.local_path);
+    }
+    if local_response.refresh_folder {
+        refresh_local_folder(app);
+    }
 }
 
-fn pane(ui: &mut egui::Ui, p: &Palette, title: &str, empty: &str) {
+fn refresh_local_folder(app: &mut App) {
+    let result = match &app.service {
+        Ok(service) => service
+            .refresh_local_folder()
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(snapshot) => app.set_snapshot(snapshot),
+        Err(error) => app
+            .main
+            .set_status(format!("Could not refresh the folder: {error}"), Some(0.0)),
+    }
+}
+
+fn handle_separator(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    available: f32,
+    p: &Palette,
+) {
+    let response = ui.interact(
+        rect,
+        ui.id().with("file-separator"),
+        egui::Sense::click_and_drag(),
+    );
+    let hovered = response.hovered() || response.dragged();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.dragged() {
+        let delta = response.drag_delta().x / available * 100.0;
+        app.main.split_percent = clamp_split_percent(app.main.split_percent + delta, available);
+    }
+    if response.double_clicked() {
+        app.main.split_percent = 50.0;
+    }
+    if response.has_focus() {
+        let mut requested = None;
+        ui.input(|input| {
+            for key in [
+                "ArrowLeft",
+                "ArrowRight",
+                "ArrowUp",
+                "ArrowDown",
+                "Home",
+                "End",
+            ] {
+                if input.key_pressed(match key {
+                    "ArrowLeft" => egui::Key::ArrowLeft,
+                    "ArrowRight" => egui::Key::ArrowRight,
+                    "ArrowUp" => egui::Key::ArrowUp,
+                    "ArrowDown" => egui::Key::ArrowDown,
+                    "Home" => egui::Key::Home,
+                    _ => egui::Key::End,
+                }) {
+                    requested = split_percent_for_keyboard(
+                        app.main.split_percent,
+                        key,
+                        available,
+                        input.modifiers.shift,
+                    );
+                }
+            }
+        });
+        if let Some(next) = requested {
+            app.main.split_percent = next;
+        }
+    }
+    let color = if hovered { p.accent } else { p.border };
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, rect.top() + 4.0),
+            egui::pos2(x, rect.bottom() - 4.0),
+        ],
+        egui::Stroke::new(1.0_f32, color),
+    );
+}
+
+fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.surface);
@@ -56,12 +162,6 @@ fn pane(ui: &mut egui::Ui, p: &Palette, title: &str, empty: &str) {
     place(ui, rect.shrink2(egui::vec2(12.0, 0.0)), |ui| {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(title).size(14.0).strong().color(p.text));
-        });
-    });
-    let body = ui.available_rect_before_wrap();
-    place(ui, body, |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(empty).size(12.5).color(p.muted));
         });
     });
 }

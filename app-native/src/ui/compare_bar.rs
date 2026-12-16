@@ -27,7 +27,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         cells[1],
         egui::Checkbox::new(&mut app.main.progress_overlay, "Progress overlay"),
     );
-    let _ = place_widget(
+    let only_changed = place_widget(
         ui,
         cells[2],
         egui::Checkbox::new(&mut app.main.only_changed, "Only changed files"),
@@ -39,6 +39,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     if overlay.changed() {
         save_progress_overlay(app);
+    }
+    if only_changed.changed() {
+        app.refresh_trees();
     }
 
     let (rect, _) =

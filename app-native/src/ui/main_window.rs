@@ -4,8 +4,10 @@ use eframe::egui;
 
 use crate::{
     app::App,
+    changed_only::changed_only_tree,
     model::Snapshot,
     ui::{compare_bar, file_panes, filter_bar, header, place, source_bar},
+    widgets::file_tree::{FileTree, FileTreeOptions},
 };
 
 /// View-model of the main window controls (mirrors `MainFormModel`).
@@ -23,6 +25,9 @@ pub struct MainWindowState {
     pub selected_files: usize,
     pub status: String,
     pub status_percent: Option<f32>,
+    pub cloud_tree: FileTree,
+    pub local_tree: FileTree,
+    pub split_percent: f32,
 }
 
 impl MainWindowState {
@@ -41,6 +46,9 @@ impl MainWindowState {
             selected_files: 0,
             status: "Choose a cloud share and local folder".into(),
             status_percent: Some(0.0),
+            cloud_tree: FileTree::new(true),
+            local_tree: FileTree::new(false),
+            split_percent: 50.0,
         };
         if let Some(snapshot) = snapshot {
             state.sync_from(snapshot);
@@ -70,6 +78,37 @@ impl MainWindowState {
             .unwrap_or_default();
         self.local_path.clone_from(&snapshot.local_folder_path);
         self.progress_overlay = snapshot.settings.use_progress_bar;
+        self.reload_trees(snapshot);
+    }
+
+    /// Rebuilds both trees from a snapshot, preserving checks and expansion.
+    pub fn reload_trees(&mut self, snapshot: &Snapshot) {
+        let cloud = changed_only_tree(
+            &snapshot.cloud_tree,
+            &snapshot.comparison,
+            self.only_changed,
+        );
+        self.cloud_tree.set_data(&cloud, true, true);
+        self.local_tree.set_data(&snapshot.local_tree, false, true);
+        self.apply_tree_options();
+        self.update_selected();
+    }
+
+    /// Pushes the filter bar values into the tree views.
+    pub fn apply_tree_options(&mut self) {
+        self.cloud_tree.set_options(FileTreeOptions {
+            flat: self.flat,
+            filter: self.filter.trim().to_lowercase(),
+            from_date: crate::format::parse_iso_date(&self.from_date),
+            to_date: crate::format::parse_iso_date(&self.to_date),
+        });
+        self.local_tree.set_options(FileTreeOptions::default());
+    }
+
+    pub fn update_selected(&mut self) {
+        let (files, bytes) = self.cloud_tree.checked_totals();
+        self.selected_files = files;
+        self.selected_bytes = bytes;
     }
 
     pub fn selected_label(&self) -> String {

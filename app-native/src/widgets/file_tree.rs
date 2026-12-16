@@ -1,0 +1,887 @@
+//! Replica of Aga.Controls TreeViewAdv as used by the WinForms app:
+//! sortable columns Name/Created/Modified/Size, an optional leading tri-state
+//! checkbox column, expand/collapse glyphs, filtering and per-tree context
+//! menus.
+
+use std::collections::{HashMap, HashSet};
+
+use eframe::egui::{self, Align2, RichText};
+
+use crate::{
+    format::{format_short_date, format_size},
+    model::{CheckState, FileNode, NodeKind},
+    theme::Palette,
+};
+
+#[derive(Debug, Clone, Default)]
+pub struct FileTreeOptions {
+    /// `flatList_checkBox`: render every node at depth 0, no expanders.
+    pub flat: bool,
+    /// `filter_textBox` content (already lower-cased by the caller).
+    pub filter: String,
+    /// `yyyy-MM-dd` bounds from the From/To date pickers; empty = unbounded.
+    pub from_date: String,
+    pub to_date: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeMenu {
+    None,
+    Cloud,
+    Local,
+}
+
+#[derive(Debug, Default)]
+pub struct TreeResponse {
+    pub check_changed: bool,
+    pub open_folder: bool,
+    pub refresh_folder: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeRow {
+    id: String,
+    name: String,
+    kind: NodeKind,
+    depth: usize,
+    created_utc: String,
+    modified_utc: String,
+    size: u64,
+    check_state: CheckState,
+    expanded: bool,
+    has_children: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Name,
+    Created,
+    Modified,
+    Size,
+}
+
+pub struct FileTree {
+    options: FileTreeOptions,
+    checkboxes: bool,
+    data: Vec<FileNode>,
+    expanded: HashSet<String>,
+    remembered_checks: HashMap<String, CheckState>,
+    sizes: HashMap<String, u64>,
+    rows: Vec<TreeRow>,
+    sort_key: Option<SortKey>,
+    sort_ascending: bool,
+    selected: Option<String>,
+    pending_check: Option<(String, CheckState)>,
+    pending_expand: Option<String>,
+    pending_menu: Option<MenuAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    CheckAll,
+    CheckNone,
+    ExpandAll,
+    CollapseAll,
+    RefreshFolder,
+    OpenFolder,
+}
+
+impl FileTree {
+    pub fn new(checkboxes: bool) -> Self {
+        Self {
+            options: FileTreeOptions::default(),
+            checkboxes,
+            data: Vec::new(),
+            expanded: HashSet::new(),
+            remembered_checks: HashMap::new(),
+            sizes: HashMap::new(),
+            rows: Vec::new(),
+            sort_key: None,
+            sort_ascending: true,
+            selected: None,
+            pending_check: None,
+            pending_expand: None,
+            pending_menu: None,
+        }
+    }
+
+    pub fn set_options(&mut self, options: FileTreeOptions) {
+        self.options = options;
+        self.rebuild_rows();
+    }
+
+    pub fn options(&self) -> &FileTreeOptions {
+        &self.options
+    }
+
+    /// Replaces the tree data. `preserve_checks` keeps user check state by
+    /// node id and `preserve_expanded` keeps open folders, as the web view did.
+    pub fn set_data(&mut self, nodes: &[FileNode], preserve_checks: bool, preserve_expanded: bool) {
+        if !preserve_checks {
+            self.remembered_checks.clear();
+        }
+        let previous_expanded = if preserve_expanded {
+            self.expanded.clone()
+        } else {
+            HashSet::new()
+        };
+        self.data = nodes.to_vec();
+        self.expanded.clear();
+        walk_mut(&mut self.data, &mut |node| {
+            if node.kind == NodeKind::Folder {
+                self.expanded.insert(node.id.clone());
+            }
+            if node.check_state.is_none() && self.checkboxes {
+                node.check_state = Some(CheckState::Unchecked);
+            }
+        });
+        self.expanded.extend(previous_expanded);
+        if preserve_checks {
+            let remembered = self.remembered_checks.clone();
+            walk_mut(&mut self.data, &mut |node| {
+                if let Some(state) = remembered.get(&node.id) {
+                    node.check_state = Some(*state);
+                }
+            });
+        }
+        refresh_all_checks(&mut self.data);
+        self.remember_checks();
+        self.measure_sizes();
+        self.rebuild_rows();
+    }
+
+    pub fn checked_file_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        walk(&self.data, &mut |node| {
+            if node.kind == NodeKind::File && node.check_state == Some(CheckState::Checked) {
+                paths.push(node.id.clone());
+            }
+        });
+        paths
+    }
+
+    /// Checked files and their aggregate size (`checkedFiles_label` content).
+    pub fn checked_totals(&self) -> (usize, u64) {
+        let mut files = 0;
+        let mut bytes = 0;
+        walk(&self.data, &mut |node| {
+            if node.kind == NodeKind::File && node.check_state == Some(CheckState::Checked) {
+                files += 1;
+                bytes += node.size_bytes;
+            }
+        });
+        (files, bytes)
+    }
+
+    pub fn visible_row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Visible rows as `(name, depth)`; used by tests and by callers that
+    /// need the flattened view without rendering.
+    pub fn visible_rows(&self) -> Vec<(String, usize)> {
+        self.rows
+            .iter()
+            .map(|row| (row.name.clone(), row.depth))
+            .collect()
+    }
+
+    // ---- internals ----
+
+    fn measure_sizes(&mut self) {
+        self.sizes.clear();
+        for node in &self.data {
+            measure(node, &mut self.sizes);
+        }
+    }
+
+    fn remember_checks(&mut self) {
+        let mut remembered = std::mem::take(&mut self.remembered_checks);
+        walk(&self.data, &mut |node| {
+            if node.kind == NodeKind::File {
+                remembered.insert(
+                    node.id.clone(),
+                    node.check_state.unwrap_or(CheckState::Unchecked),
+                );
+            }
+        });
+        self.remembered_checks = remembered;
+    }
+
+    fn apply_check(&mut self, id: &str, state: CheckState) {
+        if let Some(node) = find_mut(&mut self.data, id) {
+            set_check(node, state);
+        }
+        refresh_all_checks(&mut self.data);
+        self.remember_checks();
+    }
+
+    fn set_all_checked(&mut self, state: CheckState) {
+        for node in &mut self.data {
+            set_check(node, state);
+        }
+        self.remember_checks();
+    }
+
+    fn set_all_expanded(&mut self, expanded: bool) {
+        self.expanded.clear();
+        if expanded {
+            walk(&self.data, &mut |node| {
+                if node.kind == NodeKind::Folder {
+                    self.expanded.insert(node.id.clone());
+                }
+            });
+        }
+    }
+
+    fn toggle_expanded(&mut self, id: &str) {
+        if self.expanded.contains(id) {
+            self.expanded.remove(id);
+        } else {
+            self.expanded.insert(id.to_owned());
+        }
+    }
+
+    fn rebuild_rows(&mut self) {
+        let mut rows = Vec::new();
+        {
+            let options = &self.options;
+            let expanded = &self.expanded;
+            let sizes = &self.sizes;
+            let sort = self.sort_key;
+            let ascending = self.sort_ascending;
+            visit(
+                &self.data, 0, false, options, expanded, sizes, sort, ascending, &mut rows,
+            );
+        }
+        self.rows = rows;
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let columns = [
+            ("Name", SortKey::Name),
+            ("Created", SortKey::Created),
+            ("Modified", SortKey::Modified),
+            ("Size", SortKey::Size),
+        ];
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, p.surface);
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            egui::Stroke::new(1.0_f32, p.border),
+        );
+        let mut x = rect.left() + 4.0;
+        for (index, (label, key)) in columns.iter().enumerate() {
+            let cell_width = if index == 0 {
+                (rect.width() - 88.0 - 88.0 - 76.0 - 8.0).max(80.0)
+            } else {
+                match key {
+                    SortKey::Created | SortKey::Modified => 88.0,
+                    _ => 76.0,
+                }
+            };
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(x, rect.top()),
+                egui::vec2(cell_width, rect.height()),
+            );
+            let marker = if self.sort_key == Some(*key) {
+                if self.sort_ascending { " ▲" } else { " ▼" }
+            } else {
+                ""
+            };
+            let response = ui.put(
+                cell,
+                egui::Button::new(RichText::new(format!("{label}{marker}")).size(12.5))
+                    .frame(false),
+            );
+            if response.clicked() {
+                if self.sort_key == Some(*key) {
+                    self.sort_ascending = !self.sort_ascending;
+                } else {
+                    self.sort_key = Some(*key);
+                    self.sort_ascending = true;
+                }
+                self.rebuild_rows();
+            }
+            x += cell_width;
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, menu: TreeMenu) -> TreeResponse {
+        self.pending_check = None;
+        self.pending_expand = None;
+        self.pending_menu = None;
+        self.header(ui, p);
+
+        let row_height = 24.0;
+        let rows = &self.rows;
+        let selected = self.selected.clone();
+        let checkboxes = self.checkboxes;
+        let flat = self.options.flat;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, rows.len(), |ui, range| {
+                for index in range {
+                    let Some(row) = rows.get(index) else { continue };
+                    draw_row(
+                        ui,
+                        p,
+                        row,
+                        row_height,
+                        selected.as_deref(),
+                        checkboxes,
+                        flat,
+                        menu,
+                        &mut self.pending_check,
+                        &mut self.pending_expand,
+                        &mut self.pending_menu,
+                    );
+                }
+            });
+
+        let mut response = TreeResponse::default();
+        if let Some((id, state)) = self.pending_check.take() {
+            self.apply_check(&id, state);
+            self.rebuild_rows();
+            response.check_changed = true;
+        }
+        if let Some(id) = self.pending_expand.take() {
+            self.toggle_expanded(&id);
+            self.rebuild_rows();
+        }
+        match self.pending_menu.take() {
+            Some(MenuAction::CheckAll) => {
+                self.set_all_checked(CheckState::Checked);
+                self.rebuild_rows();
+                response.check_changed = true;
+            }
+            Some(MenuAction::CheckNone) => {
+                self.set_all_checked(CheckState::Unchecked);
+                self.rebuild_rows();
+                response.check_changed = true;
+            }
+            Some(MenuAction::ExpandAll) => {
+                self.set_all_expanded(true);
+                self.rebuild_rows();
+            }
+            Some(MenuAction::CollapseAll) => {
+                self.set_all_expanded(false);
+                self.rebuild_rows();
+            }
+            Some(MenuAction::RefreshFolder) => response.refresh_folder = true,
+            Some(MenuAction::OpenFolder) => response.open_folder = true,
+            None => {}
+        }
+        response
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    row: &TreeRow,
+    height: f32,
+    selected: Option<&str>,
+    checkboxes: bool,
+    flat: bool,
+    menu: TreeMenu,
+    pending_check: &mut Option<(String, CheckState)>,
+    pending_expand: &mut Option<String>,
+    pending_menu: &mut Option<MenuAction>,
+) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    if selected == Some(row.id.as_str()) {
+        ui.painter().rect_filled(rect, 0.0, p.selection);
+    }
+    let size_width = 76.0;
+    let date_width = 88.0;
+    let name_width = (rect.width() - size_width - date_width * 2.0).max(80.0);
+    let name_rect = egui::Rect::from_min_size(rect.min, egui::vec2(name_width, height));
+    let created_rect = egui::Rect::from_min_size(
+        egui::pos2(name_rect.right(), rect.top()),
+        egui::vec2(date_width, height),
+    );
+    let modified_rect = egui::Rect::from_min_size(
+        egui::pos2(created_rect.right(), rect.top()),
+        egui::vec2(date_width, height),
+    );
+    let size_rect = egui::Rect::from_min_size(
+        egui::pos2(modified_rect.right(), rect.top()),
+        egui::vec2(size_width, height),
+    );
+
+    let mut x = name_rect.left() + 6.0 + row.depth as f32 * 18.0;
+    if row.kind == NodeKind::Folder && row.has_children && !flat {
+        let glyph_rect = egui::Rect::from_center_size(
+            egui::pos2(x + 7.0, rect.center().y),
+            egui::vec2(14.0, 14.0),
+        );
+        let glyph = if row.expanded { "▾" } else { "▸" };
+        if ui
+            .put(glyph_rect, egui::Button::new(glyph).frame(false).small())
+            .clicked()
+        {
+            *pending_expand = Some(row.id.clone());
+        }
+        x += 16.0;
+    } else {
+        x += 16.0;
+    }
+    if checkboxes {
+        let box_rect = egui::Rect::from_center_size(
+            egui::pos2(x + 7.0, rect.center().y),
+            egui::vec2(13.0, 13.0),
+        );
+        if checkbox(ui, box_rect, row.check_state, p) {
+            let next = match row.check_state {
+                CheckState::Checked => CheckState::Unchecked,
+                _ => CheckState::Checked,
+            };
+            *pending_check = Some((row.id.clone(), next));
+        }
+        x += 18.0;
+    }
+    let icon_rect =
+        egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), egui::vec2(14.0, 14.0));
+    draw_icon(ui, icon_rect, row.kind, p);
+    x += 18.0;
+
+    let label_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), name_rect.right_bottom());
+    ui.put(
+        label_rect,
+        egui::Label::new(RichText::new(&row.name).color(p.text))
+            .truncate()
+            .halign(egui::Align::LEFT),
+    );
+
+    let row_response = ui.interact(
+        name_rect,
+        ui.id().with(("tree-row", row.id.as_str())),
+        egui::Sense::click(),
+    );
+    if row_response.double_clicked() && row.kind == NodeKind::Folder && row.has_children && !flat {
+        *pending_expand = Some(row.id.clone());
+    }
+    row_response.context_menu(|ui| {
+        match menu {
+            TreeMenu::Cloud => {
+                if ui.button("Check all").clicked() {
+                    *pending_menu = Some(MenuAction::CheckAll);
+                    ui.close();
+                }
+                if ui.button("Check none").clicked() {
+                    *pending_menu = Some(MenuAction::CheckNone);
+                    ui.close();
+                }
+                if ui.button("Expand all").clicked() {
+                    *pending_menu = Some(MenuAction::ExpandAll);
+                    ui.close();
+                }
+                if ui.button("Collapse all").clicked() {
+                    *pending_menu = Some(MenuAction::CollapseAll);
+                    ui.close();
+                }
+            }
+            TreeMenu::Local => {
+                // "Open in exporer" keeps the designer's spelling.
+                if ui.button("Refresh folder").clicked() {
+                    *pending_menu = Some(MenuAction::RefreshFolder);
+                    ui.close();
+                }
+                if ui.button("Open in exporer").clicked() {
+                    *pending_menu = Some(MenuAction::OpenFolder);
+                    ui.close();
+                }
+            }
+            TreeMenu::None => {}
+        }
+    });
+
+    date_cell(ui, created_rect, &row.created_utc, p);
+    date_cell(ui, modified_rect, &row.modified_utc, p);
+    ui.painter().text(
+        egui::pos2(size_rect.right() - 6.0, size_rect.center().y),
+        Align2::RIGHT_CENTER,
+        format_size(row.size),
+        egui::FontId::proportional(12.5),
+        p.muted,
+    );
+}
+
+fn date_cell(ui: &mut egui::Ui, rect: egui::Rect, iso: &str, p: &Palette) {
+    ui.painter().text(
+        egui::pos2(rect.left() + 2.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        format_short_date(iso),
+        egui::FontId::proportional(12.5),
+        p.muted,
+    );
+}
+
+fn draw_icon(ui: &mut egui::Ui, rect: egui::Rect, kind: NodeKind, p: &Palette) {
+    match kind {
+        NodeKind::Folder => {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    rect.left_top() + egui::vec2(0.0, 3.0),
+                    egui::vec2(rect.width(), rect.height() - 4.0),
+                ),
+                1.0,
+                p.accent,
+            );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_top(), egui::vec2(7.0, 5.0)),
+                1.0,
+                p.accent,
+            );
+        }
+        NodeKind::File => {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    rect.left_top() + egui::vec2(1.0, 1.0),
+                    egui::vec2(rect.width() - 2.0, rect.height() - 2.0),
+                ),
+                1.0,
+                p.muted,
+            );
+        }
+    }
+}
+
+/// Minimal tri-state checkbox matching the WinForms `NodeCheckBox`.
+fn checkbox(ui: &mut egui::Ui, rect: egui::Rect, state: CheckState, p: &Palette) -> bool {
+    let response = ui.interact(rect, ui.id().with("check"), egui::Sense::click());
+    let fill = match state {
+        CheckState::Checked | CheckState::Indeterminate => p.accent,
+        CheckState::Unchecked => p.input,
+    };
+    let stroke = if matches!(state, CheckState::Unchecked) {
+        egui::Stroke::new(1.0_f32, p.frame_border)
+    } else {
+        egui::Stroke::new(1.0_f32, p.accent)
+    };
+    ui.painter()
+        .rect(rect, 1.0, fill, stroke, egui::StrokeKind::Inside);
+    match state {
+        CheckState::Checked => {
+            ui.painter().line_segment(
+                [
+                    rect.left_center() + egui::vec2(2.5, 0.0),
+                    rect.center_bottom() + egui::vec2(-1.0, -3.0),
+                ],
+                egui::Stroke::new(1.8_f32, p.accent_text),
+            );
+            ui.painter().line_segment(
+                [
+                    rect.center_bottom() + egui::vec2(-1.0, -3.0),
+                    rect.right_top() + egui::vec2(-2.0, 3.0),
+                ],
+                egui::Stroke::new(1.8_f32, p.accent_text),
+            );
+        }
+        CheckState::Indeterminate => {
+            ui.painter().line_segment(
+                [
+                    rect.left_center() + egui::vec2(3.0, 0.0),
+                    rect.right_center() - egui::vec2(3.0, 0.0),
+                ],
+                egui::Stroke::new(1.8_f32, p.accent_text),
+            );
+        }
+        CheckState::Unchecked => {}
+    }
+    response.clicked()
+}
+
+// ---- data helpers ----
+
+fn walk(nodes: &[FileNode], visit: &mut impl FnMut(&FileNode)) {
+    for node in nodes {
+        visit(node);
+        walk(&node.children, visit);
+    }
+}
+
+fn walk_mut(nodes: &mut [FileNode], visit: &mut impl FnMut(&mut FileNode)) {
+    for node in nodes {
+        visit(node);
+        walk_mut(&mut node.children, visit);
+    }
+}
+
+fn measure(node: &FileNode, sizes: &mut HashMap<String, u64>) -> u64 {
+    let total = if node.kind == NodeKind::File {
+        node.size_bytes
+    } else {
+        node.children
+            .iter()
+            .map(|child| measure(child, sizes))
+            .fold(0, u64::saturating_add)
+    };
+    sizes.insert(node.id.clone(), total);
+    total
+}
+
+fn set_check(node: &mut FileNode, state: CheckState) {
+    node.check_state = Some(state);
+    for child in &mut node.children {
+        set_check(child, state);
+    }
+}
+
+fn refresh_check(node: &mut FileNode) -> CheckState {
+    if node.kind == NodeKind::File || node.children.is_empty() {
+        return node.check_state.unwrap_or(CheckState::Unchecked);
+    }
+    let states: Vec<CheckState> = node.children.iter_mut().map(refresh_check).collect();
+    let state = if states.iter().all(|state| *state == CheckState::Checked) {
+        CheckState::Checked
+    } else if states.iter().all(|state| *state == CheckState::Unchecked) {
+        CheckState::Unchecked
+    } else {
+        CheckState::Indeterminate
+    };
+    node.check_state = Some(state);
+    state
+}
+
+fn refresh_all_checks(nodes: &mut [FileNode]) {
+    for node in nodes {
+        refresh_check(node);
+    }
+}
+
+fn find_mut<'a>(nodes: &'a mut [FileNode], id: &str) -> Option<&'a mut FileNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_mut(&mut node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn date_in_range(iso: &str, from_date: &str, to_date: &str) -> bool {
+    let date = iso.get(..10).unwrap_or(iso);
+    let looks_like_date = date.len() == 10
+        && date
+            .chars()
+            .enumerate()
+            .all(|(index, character)| match index {
+                4 | 7 => character == '-',
+                _ => character.is_ascii_digit(),
+            });
+    // Unknown or unparseable dates are treated as in range, like the C#
+    // reference which ignores DateTime.MinValue/unparseable values.
+    if !looks_like_date {
+        return true;
+    }
+    if !from_date.is_empty() && date < from_date {
+        return false;
+    }
+    if !to_date.is_empty() && date > to_date {
+        return false;
+    }
+    true
+}
+
+fn node_visible(node: &FileNode, filter: &str, from_date: &str, to_date: &str) -> bool {
+    let self_matches = date_in_range(&node.modified_utc, from_date, to_date);
+    let name_matches = filter.is_empty() || node.name.to_lowercase().contains(filter);
+    if node.kind == NodeKind::File {
+        return self_matches && name_matches;
+    }
+    // A folder stays when it matches by itself or when any descendant is
+    // visible; the date range applies to folders too.
+    if name_matches && self_matches {
+        return true;
+    }
+    node.children
+        .iter()
+        .any(|child| node_visible(child, filter, from_date, to_date))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit(
+    nodes: &[FileNode],
+    depth: usize,
+    force_open: bool,
+    options: &FileTreeOptions,
+    expanded: &HashSet<String>,
+    sizes: &HashMap<String, u64>,
+    sort: Option<SortKey>,
+    ascending: bool,
+    rows: &mut Vec<TreeRow>,
+) {
+    let mut sorted: Vec<&FileNode> = nodes.iter().collect();
+    if let Some(key) = sort {
+        sorted.sort_by(|a, b| {
+            let ordering = match key {
+                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKey::Created => a.created_utc.cmp(&b.created_utc),
+                SortKey::Modified => a.modified_utc.cmp(&b.modified_utc),
+                SortKey::Size => sizes
+                    .get(&a.id)
+                    .unwrap_or(&a.size_bytes)
+                    .cmp(sizes.get(&b.id).unwrap_or(&b.size_bytes)),
+            };
+            if ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        });
+    }
+    for node in sorted {
+        if !node_visible(node, &options.filter, &options.from_date, &options.to_date) {
+            continue;
+        }
+        rows.push(TreeRow {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            kind: node.kind,
+            depth: if options.flat { 0 } else { depth },
+            created_utc: node.created_utc.clone(),
+            modified_utc: node.modified_utc.clone(),
+            size: sizes.get(&node.id).copied().unwrap_or(node.size_bytes),
+            check_state: node.check_state.unwrap_or(CheckState::Unchecked),
+            expanded: expanded.contains(&node.id),
+            has_children: !node.children.is_empty(),
+        });
+        let open = options.flat || force_open || expanded.contains(&node.id);
+        if open && !node.children.is_empty() {
+            visit(
+                &node.children,
+                depth + 1,
+                force_open && options.flat,
+                options,
+                expanded,
+                sizes,
+                sort,
+                ascending,
+                rows,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileTree, FileTreeOptions, date_in_range};
+    use crate::model::{CheckState, FileNode, NodeKind};
+
+    fn node(id: &str, name: &str, kind: NodeKind, children: Vec<FileNode>) -> FileNode {
+        FileNode {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            created_utc: "2024-01-01T00:00:00Z".into(),
+            modified_utc: "2024-06-01T00:00:00Z".into(),
+            size_bytes: 10,
+            check_state: None,
+            children,
+        }
+    }
+
+    fn sample() -> Vec<FileNode> {
+        vec![
+            node(
+                "folder-a",
+                "Photos",
+                NodeKind::Folder,
+                vec![
+                    node("file-1", "beach.jpg", NodeKind::File, vec![]),
+                    node("file-2", "mountain.jpg", NodeKind::File, vec![]),
+                ],
+            ),
+            node("file-3", "notes.txt", NodeKind::File, vec![]),
+        ]
+    }
+
+    #[test]
+    fn filtering_matches_names_case_insensitively() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.set_options(FileTreeOptions {
+            filter: "mountain".into(),
+            ..FileTreeOptions::default()
+        });
+        let rows = tree.visible_rows();
+        assert!(rows.iter().any(|(name, _)| name == "mountain.jpg"));
+        assert!(!rows.iter().any(|(name, _)| name == "beach.jpg"));
+        // The parent folder stays visible because a descendant matches.
+        assert!(rows.iter().any(|(name, _)| name == "Photos"));
+    }
+
+    #[test]
+    fn flat_mode_puts_every_row_at_depth_zero() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.set_options(FileTreeOptions {
+            flat: true,
+            ..FileTreeOptions::default()
+        });
+        assert!(tree.visible_rows().iter().all(|(_, depth)| *depth == 0));
+        assert_eq!(tree.visible_row_count(), 4);
+    }
+
+    #[test]
+    fn date_range_filters_files_but_keeps_unknown_dates() {
+        assert!(date_in_range(
+            "2024-06-01T00:00:00Z",
+            "2024-06-01",
+            "2024-06-30"
+        ));
+        assert!(!date_in_range("2024-05-31T00:00:00Z", "2024-06-01", ""));
+        assert!(date_in_range("", "2024-06-01", ""));
+    }
+
+    #[test]
+    fn checking_a_folder_checks_its_descendants() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.apply_check("folder-a", CheckState::Checked);
+        assert_eq!(
+            tree.checked_file_paths(),
+            vec!["file-1".to_owned(), "file-2".to_owned()]
+        );
+        let (files, bytes) = tree.checked_totals();
+        assert_eq!(files, 2);
+        assert_eq!(bytes, 20);
+    }
+
+    #[test]
+    fn partial_selection_makes_the_parent_indeterminate() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.apply_check("file-1", CheckState::Checked);
+        let folder = tree
+            .data
+            .iter()
+            .find(|node| node.id == "folder-a")
+            .map(|node| node.check_state);
+        assert_eq!(folder, Some(Some(CheckState::Indeterminate)));
+    }
+
+    #[test]
+    fn checks_and_expansion_survive_a_data_refresh() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.apply_check("file-1", CheckState::Checked);
+        tree.toggle_expanded("folder-a");
+        tree.set_data(&sample(), true, true);
+        assert_eq!(tree.checked_file_paths(), vec!["file-1".to_owned()]);
+        assert_eq!(
+            tree.data
+                .iter()
+                .find(|node| node.id == "folder-a")
+                .map(|node| node.check_state),
+            Some(Some(CheckState::Indeterminate))
+        );
+    }
+}

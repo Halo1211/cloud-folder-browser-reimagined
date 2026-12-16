@@ -79,6 +79,22 @@ impl App {
         self.snapshot = Some(snapshot);
     }
 
+    /// Rebuilds the trees after a filter or only-changed toggle.
+    pub fn refresh_trees(&mut self) {
+        if let Some(snapshot) = &self.snapshot {
+            let cloud = crate::changed_only::changed_only_tree(
+                &snapshot.cloud_tree,
+                &snapshot.comparison,
+                self.main.only_changed,
+            );
+            self.main.cloud_tree.set_data(&cloud, true, true);
+            self.main
+                .local_tree
+                .set_data(&snapshot.local_tree, false, true);
+        }
+        self.main.apply_tree_options();
+    }
+
     fn drain_events(&mut self) {
         while let Ok(event) = self.events_rx.try_recv() {
             self.last_event = Some(event);
