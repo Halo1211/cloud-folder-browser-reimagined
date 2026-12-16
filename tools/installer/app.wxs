@@ -1,0 +1,100 @@
+<?if $(sys.BUILDARCH)="x86"?>
+    <?define Win64 = "no" ?>
+    <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
+<?elseif $(sys.BUILDARCH)="x64"?>
+    <?define Win64 = "yes" ?>
+    <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
+<?else?>
+    <?error Unsupported value of sys.BUILDARCH=$(sys.BUILDARCH)?>
+<?endif?>
+
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Product
+        Id="*"
+        Name="Cloud Folder Browser Reimagined"
+        UpgradeCode="78475c28-51e5-5308-9aca-c0a46b5a1425"
+        Language="1033"
+        Manufacturer="halo1211"
+        Version="$(var.Version)">
+
+        <Package
+            Id="*"
+            Keywords="Installer"
+            InstallerVersion="450"
+            Languages="0"
+            Compressed="yes"
+            InstallScope="perMachine"
+            SummaryCodepage="1252"/>
+
+        <!-- reinstall all files; rewrite all registry entries; reinstall all shortcuts -->
+        <Property Id="REINSTALLMODE" Value="amus" />
+        <MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes" />
+        <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
+
+        <Icon Id="ProductIcon" SourceFile="$(var.IconPath)"/>
+        <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
+        <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />
+        <SetProperty Id="ARPNOMODIFY" Value="1" After="InstallValidate" Sequence="execute"/>
+
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="DesktopFolder" Name="Desktop">
+                <Component Id="ApplicationShortcutDesktop" Guid="*">
+                    <Shortcut
+                        Id="ApplicationDesktopShortcut"
+                        Name="Cloud Folder Browser Reimagined"
+                        Description="Cloud Folder Browser Reimagined"
+                        Target="[INSTALLDIR]cloud-folder-browser.exe"
+                        WorkingDirectory="INSTALLDIR"/>
+                    <RegistryValue
+                        Root="HKCU"
+                        Key="Software\halo1211\Cloud Folder Browser Reimagined"
+                        Name="Desktop Shortcut"
+                        Type="integer"
+                        Value="1"
+                        KeyPath="yes" />
+                </Component>
+            </Directory>
+
+            <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
+                <Directory Id="INSTALLDIR" Name="Cloud Folder Browser Reimagined">
+                    <Component Id="ApplicationFiles" Guid="179281a7-f44c-5281-a383-56cd68af14b0" Win64="$(var.Win64)">
+                        <File Id="ApplicationExe" Source="$(var.ExePath)" KeyPath="yes" Checksum="yes"/>
+                    </Component>
+                    <Component Id="RegistryEntries" Guid="*">
+                        <RegistryKey Root="HKCU" Key="Software\halo1211\Cloud Folder Browser Reimagined">
+                            <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+                        </RegistryKey>
+                    </Component>
+                </Directory>
+            </Directory>
+
+            <Directory Id="ProgramMenuFolder">
+                <Directory Id="ApplicationProgramsFolder" Name="Cloud Folder Browser Reimagined">
+                    <Component Id="ApplicationShortcut" Guid="*">
+                        <Shortcut
+                            Id="ApplicationStartMenuShortcut"
+                            Name="Cloud Folder Browser Reimagined"
+                            Description="Cloud Folder Browser Reimagined"
+                            Target="[INSTALLDIR]cloud-folder-browser.exe"
+                            WorkingDirectory="INSTALLDIR"/>
+                        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" Directory="ApplicationProgramsFolder"/>
+                        <RegistryValue
+                            Root="HKCU"
+                            Key="Software\halo1211\Cloud Folder Browser Reimagined"
+                            Name="Start Menu Shortcut"
+                            Type="integer"
+                            Value="1"
+                            KeyPath="yes"/>
+                    </Component>
+                </Directory>
+            </Directory>
+        </Directory>
+
+        <Feature Id="App" Title="Cloud Folder Browser Reimagined" Level="1">
+            <ComponentRef Id="ApplicationFiles"/>
+            <ComponentRef Id="RegistryEntries"/>
+            <ComponentRef Id="ApplicationShortcut"/>
+            <ComponentRef Id="ApplicationShortcutDesktop"/>
+        </Feature>
+    </Product>
+</Wix>

@@ -23,6 +23,7 @@ pub struct MainWindowState {
     pub local_path: String,
     pub selected_bytes: u64,
     pub selected_files: usize,
+    pub share_loading: bool,
     pub status: String,
     pub status_percent: Option<f32>,
     pub cloud_tree: FileTree,
@@ -44,6 +45,7 @@ impl MainWindowState {
             local_path: String::new(),
             selected_bytes: 0,
             selected_files: 0,
+            share_loading: false,
             status: "Choose a cloud share and local folder".into(),
             status_percent: Some(0.0),
             cloud_tree: FileTree::new(true),
@@ -121,29 +123,98 @@ impl MainWindowState {
     }
 }
 
+/// Guidance shown when a share fails to load. The raw error is classified,
+/// never echoed, so a link embedded in it cannot leak.
+pub fn describe_share_load_failure(
+    share_name: &str,
+    cause: &str,
+    active_share_name: Option<&str>,
+) -> String {
+    let lower = cause.to_lowercase();
+    let mut reason = "The share could not be loaded.";
+    let mut action =
+        "Choose Fix link to review the saved link, or select the share again to retry.";
+    if lower.contains("expired") || lower.contains("unavailable") || lower.contains("not found") {
+        reason = "The link is unavailable or expired.";
+        action = "Choose Fix link to correct the saved key, or select a different share.";
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        reason = "The connection timed out.";
+        action =
+            "Check your network, DNS, or proxy settings, then select the share again to retry.";
+    } else if lower.contains("invalid") || lower.contains("malformed") {
+        reason = "The share key or URL is invalid.";
+        action = "Choose Fix link to correct the saved key, then select the share again.";
+    } else if lower.contains("denied")
+        || lower.contains("credential")
+        || lower.contains("password")
+        || lower.contains("unauthor")
+        || lower.contains("forbidden")
+        || lower.contains("access")
+    {
+        reason = "Access was denied.";
+        action = "Check credentials or the password, then select the share again.";
+    }
+    let active_note = match active_share_name {
+        Some(active) if active != share_name => {
+            format!(" The currently loaded share \"{active}\" remains active.")
+        }
+        _ => String::new(),
+    };
+    format!("Could not open \"{share_name}\". {reason} {action}{active_note}")
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette();
+    let compact = compact(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
-    bar(ui, 60.0, p.surface, egui::vec2(20.0, 10.0), |ui| {
-        header::show(app, ui);
-    });
-    bar(ui, 144.0, p.window, egui::vec2(20.0, 9.0), |ui| {
-        source_bar::show(app, ui);
-    });
-    bar(ui, 48.0, p.surface, egui::vec2(20.0, 8.0), |ui| {
-        filter_bar::show(app, ui);
-    });
-    let workspace_height = (ui.available_height() - 70.0).max(0.0);
+    let (header_height, source_height, filter_height, compare_height, horizontal) = if compact {
+        (49.0, 116.0, 42.0, 58.0, 16.0)
+    } else {
+        (60.0, 144.0, 48.0, 70.0, 20.0)
+    };
+    bar(
+        ui,
+        header_height,
+        p.surface,
+        egui::vec2(horizontal, 7.0),
+        |ui| header::show(app, ui),
+    );
+    bar(
+        ui,
+        source_height,
+        p.window,
+        egui::vec2(horizontal, if compact { 7.0 } else { 9.0 }),
+        |ui| source_bar::show(app, ui),
+    );
+    bar(
+        ui,
+        filter_height,
+        p.surface,
+        egui::vec2(horizontal, 6.0),
+        |ui| filter_bar::show(app, ui),
+    );
+    let workspace_height = (ui.available_height() - compare_height).max(0.0);
     bar(
         ui,
         workspace_height,
         p.window,
-        egui::vec2(20.0, 0.0),
+        egui::vec2(horizontal, 0.0),
         |ui| file_panes::show(app, ui),
     );
-    bar(ui, 70.0, p.surface, egui::vec2(20.0, 10.0), |ui| {
-        compare_bar::show(app, ui);
-    });
+    bar(
+        ui,
+        compare_height,
+        p.surface,
+        egui::vec2(horizontal, 10.0),
+        |ui| compare_bar::show(app, ui),
+    );
+}
+
+/// True for the compact WinForms rules (`max-width: 1120px` or
+/// `max-height: 720px` in styles.css).
+pub fn compact(ui: &egui::Ui) -> bool {
+    let rect = ui.ctx().content_rect();
+    rect.width() <= 1120.0 || rect.height() <= 720.0
 }
 
 /// One fixed-height band of the WinForms grid, with its own background and
@@ -167,6 +238,7 @@ pub fn bar(
 
 #[cfg(test)]
 mod tests {
+    use super::describe_share_load_failure;
     use eframe::egui;
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -285,6 +357,30 @@ mod tests {
             node.check_state = Some(crate::model::CheckState::Unchecked);
             clear_checks(&mut node.children);
         }
+    }
+
+    #[test]
+    fn share_failure_guidance_names_the_shares_without_echoing_the_link() {
+        let link = "https://example.invalid/share?token=private-query#private-fragment";
+        let guidance = describe_share_load_failure(
+            "Expired archive",
+            &format!("expired: {link}"),
+            Some("Photos"),
+        );
+        assert!(guidance.contains("Expired archive"));
+        assert!(guidance.contains("share \"Photos\" remains active"));
+        assert!(guidance.contains("Choose Fix link"));
+        assert!(!guidance.contains("private-query"));
+        assert!(!guidance.contains("private-fragment"));
+    }
+
+    #[test]
+    fn share_failure_guidance_classifies_common_errors() {
+        assert!(describe_share_load_failure("A", "request timed out", None).contains("timed out"));
+        assert!(
+            describe_share_load_failure("A", "403 forbidden", None).contains("Access was denied")
+        );
+        assert!(describe_share_load_failure("A", "invalid key", None).contains("invalid"));
     }
 
     #[test]

@@ -152,8 +152,15 @@ fn handle_separator(
 }
 
 fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
+    let height = if crate::ui::main_window::compact(ui) {
+        26.0
+    } else {
+        38.0
+    };
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
     ui.painter().rect_filled(rect, 0.0, p.surface);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],

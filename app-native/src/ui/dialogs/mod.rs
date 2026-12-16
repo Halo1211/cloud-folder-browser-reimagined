@@ -12,6 +12,7 @@ use crate::app::App;
 pub mod accounts;
 pub mod credential;
 pub mod download_history;
+pub mod downloads_finished;
 pub mod fog_link;
 pub mod settings;
 pub mod share_editor;
@@ -27,6 +28,7 @@ pub enum Dialog {
     Settings(settings::SettingsState),
     Accounts(accounts::AccountsState),
     FogLink(fog_link::FogLinkState),
+    DownloadsFinished(downloads_finished::DownloadsFinishedState),
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -43,6 +45,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Dialog::Settings(state) => settings::show(ctx, app, state, &mut opened),
             Dialog::Accounts(state) => accounts::show(ctx, app, state, &mut opened),
             Dialog::FogLink(state) => fog_link::show(ctx, app, state),
+            Dialog::DownloadsFinished(state) => downloads_finished::show(ctx, app, state),
         };
         if keep {
             next.push(dialog);

@@ -60,21 +60,24 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or_default();
 
     let cells = row_cells(ui, ROW_HEIGHT, &[72.0, 72.0, 92.0], GAP);
+    let enabled = !app.main.share_loading;
     place(ui, cells[0], |ui| {
-        egui::ComboBox::from_id_salt("share-select")
-            .width(cells[0].width() - 4.0)
-            .selected_text(RichText::new(selected_name).color(p.text))
-            .show_ui(ui, |ui| {
-                for share in &shares {
-                    if ui
-                        .selectable_label(share.id == app.main.selected_share_id, &share.name)
-                        .clicked()
-                    {
-                        app.main.selected_share_id.clone_from(&share.id);
-                        app.main.share_key.clone_from(&share.key);
+        ui.add_enabled_ui(enabled, |ui| {
+            egui::ComboBox::from_id_salt("share-select")
+                .width(cells[0].width() - 4.0)
+                .selected_text(RichText::new(selected_name).color(p.text))
+                .show_ui(ui, |ui| {
+                    for share in &shares {
+                        if ui
+                            .selectable_label(share.id == app.main.selected_share_id, &share.name)
+                            .clicked()
+                        {
+                            app.main.selected_share_id.clone_from(&share.id);
+                            app.main.share_key.clone_from(&share.key);
+                        }
                     }
-                }
-            });
+                });
+        });
     });
     if place_widget(ui, cells[1], subtle_button("Add", &p)).clicked() {
         app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
@@ -113,9 +116,15 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
         cells[0],
         TextEdit::singleline(&mut key).interactive(false),
     );
-    if place_widget(ui, cells[1], primary_button("Connect", &p)).clicked() {
-        connect_share(app);
-    }
+    let enabled = !app.main.share_loading;
+    place(ui, cells[1], |ui| {
+        if ui
+            .add_enabled(enabled, primary_button("Connect", &p))
+            .clicked()
+        {
+            connect_share(app);
+        }
+    });
 }
 
 fn connect_share(app: &mut App) {
@@ -134,6 +143,7 @@ fn connect_share(app: &mut App) {
     match error {
         Some(error) => app.main.set_status(error, Some(0.0)),
         None => {
+            app.main.share_loading = true;
             app.set_busy(Some("Loading cloud folder…".into()));
             app.main.set_status("Loading cloud folder…", None);
         }

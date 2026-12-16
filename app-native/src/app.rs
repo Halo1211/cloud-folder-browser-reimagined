@@ -157,14 +157,29 @@ impl App {
                     }
                 }
                 AppEvent::DownloadProgress(progress) => {
+                    let mut finished = false;
                     for dialog in &mut self.dialogs {
                         if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
                             results.apply_progress(&progress);
+                            finished = results.all_finished();
                         }
                     }
+                    if finished
+                        && !self.dialogs.iter().any(|dialog| {
+                            matches!(dialog, crate::ui::dialogs::Dialog::DownloadsFinished(_))
+                        })
+                    {
+                        let state =
+                            crate::ui::dialogs::downloads_finished::DownloadsFinishedState::new(
+                                self,
+                            );
+                        self.dialogs
+                            .push(crate::ui::dialogs::Dialog::DownloadsFinished(state));
+                    }
                 }
-                AppEvent::ShareConnected(result) => {
+                AppEvent::ShareConnected { share_id, result } => {
                     self.busy = None;
+                    self.main.share_loading = false;
                     match result {
                         Ok(snapshot) => {
                             let snapshot = *snapshot;
@@ -178,7 +193,39 @@ impl App {
                             self.main
                                 .set_status(format!("Connected to {name}"), Some(100.0));
                         }
-                        Err(error) => self.main.set_status(error, Some(0.0)),
+                        Err(error) => {
+                            let attempted = self
+                                .snapshot
+                                .as_ref()
+                                .and_then(|snapshot| {
+                                    snapshot
+                                        .shares
+                                        .iter()
+                                        .find(|share| share.id == share_id)
+                                        .map(|share| share.name.clone())
+                                })
+                                .unwrap_or_else(|| "selected share".into());
+                            let active = self.snapshot.as_ref().and_then(|snapshot| {
+                                snapshot
+                                    .shares
+                                    .iter()
+                                    .find(|share| share.id == snapshot.active_share_id)
+                                    .map(|share| share.name.clone())
+                            });
+                            let guidance = crate::ui::main_window::describe_share_load_failure(
+                                &attempted,
+                                &error,
+                                active.as_deref(),
+                            );
+                            self.main.set_status(
+                                active.map_or_else(
+                                    || "The share did not load.".to_owned(),
+                                    |name| format!("Still showing \"{name}\". The requested share did not load."),
+                                ),
+                                Some(100.0),
+                            );
+                            self.toast(guidance, true);
+                        }
                     }
                 }
                 AppEvent::ComparisonReady(result) => {

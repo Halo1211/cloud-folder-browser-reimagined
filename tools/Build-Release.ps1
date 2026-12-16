@@ -3,62 +3,70 @@ param([string]$ExpectedVersion = '')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$app = Join-Path $root 'app'
-$config = Get-Content -LiteralPath (Join-Path $app 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
-if (-not $config.version) {
-    throw 'tauri.conf.json does not declare a version.'
+# During the egui migration the native app lives in app-native/; after the
+# Tauri app is removed it is app/. Pick whichever has a Cargo manifest.
+$app = if (Test-Path -LiteralPath (Join-Path $root 'app/Cargo.toml')) {
+    Join-Path $root 'app'
+} else {
+    Join-Path $root 'app-native'
 }
-if ($ExpectedVersion -and $ExpectedVersion -cne $config.version) {
-    throw "Release tag version '$ExpectedVersion' does not match Tauri version '$($config.version)'."
+$manifest = Join-Path $app 'Cargo.toml'
+$versionMatch = Select-String -LiteralPath $manifest -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+if (-not $versionMatch) {
+    throw 'Cargo.toml does not declare a version.'
 }
-
-# The installer and ZIP names come from tauri.conf.json, but the packaged
-# executable reports its Cargo package version and npm tooling uses the
-# package.json version. Refuse to publish when those disagree instead of
-# shipping artifacts whose internal version contradicts their file names.
-$packageJson = Get-Content -LiteralPath (Join-Path $app 'package.json') -Raw | ConvertFrom-Json
-if ($packageJson.version -cne $config.version) {
-    throw "package.json version '$($packageJson.version)' does not match Tauri version '$($config.version)'."
-}
-$manifest = Join-Path $app 'src-tauri/Cargo.toml'
-$metadata = cargo metadata --manifest-path $manifest --no-deps --locked --format-version 1
-if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
-$cargoVersion = ($metadata | ConvertFrom-Json).packages[0].version
-if ($cargoVersion -cne $config.version) {
-    throw "Cargo.toml version '$cargoVersion' does not match Tauri version '$($config.version)'."
+$version = $versionMatch.Matches[0].Groups[1].Value
+if ($ExpectedVersion -and $ExpectedVersion -cne $version) {
+    throw "Release tag version '$ExpectedVersion' does not match Cargo version '$version'."
 }
 
-$previousTargetDir = $env:CARGO_TARGET_DIR
-Push-Location $app
+$product = 'Cloud Folder Browser Reimagined'
+$output = Join-Path $root 'release'
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+
+Push-Location $root
 try {
-    # Portable packaging and artifact collection both read this directory.
-    $env:CARGO_TARGET_DIR = Join-Path $app 'src-tauri/target'
-    npm.cmd ci
-    if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
-    npm.cmd run tauri -- build -- --locked
-    if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed.' }
-    node scripts/make-portable.mjs
-    if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed.' }
+    cargo build --release --locked -p cfb-app
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed.' }
 } finally {
-    $env:CARGO_TARGET_DIR = $previousTargetDir
     Pop-Location
 }
 
-$target = Join-Path $app 'src-tauri/target/release'
-$version = $config.version
-$product = $config.productName
-$packages = @(
-    "bundle/msi/${product}_${version}_x64_en-US.msi",
-    "bundle/nsis/${product}_${version}_x64-setup.exe",
-    "portable/CloudFolderBrowser-Reimagined-${version}-portable-x64.zip"
-)
-$output = Join-Path $root 'release'
-New-Item -ItemType Directory -Path $output -Force | Out-Null
+$exe = Join-Path $root 'target/release/cloud-folder-browser.exe'
+if (-not (Test-Path -LiteralPath $exe)) {
+    throw "Missing release executable: $exe"
+}
+
+$wix = if ($env:CFB_WIX_DIR) { $env:CFB_WIX_DIR } else { Join-Path $env:LOCALAPPDATA 'tauri/WixTools-3.14.1' }
+$makensis = if ($env:CFB_MAKENSIS) { $env:CFB_MAKENSIS } else { Join-Path $env:LOCALAPPDATA 'tauri/NSIS-3.13/makensis.exe' }
+$icon = Join-Path $PSScriptRoot 'installer/app.ico'
+foreach ($tool in @((Join-Path $wix 'candle.exe'), (Join-Path $wix 'light.exe'), $makensis, $icon)) {
+    if (-not (Test-Path -LiteralPath $tool)) { throw "Missing build tool or asset: $tool" }
+}
+
+$work = Join-Path $root 'target/release/bundle-native'
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+
+$msi = Join-Path $output "${product}_${version}_x64_en-US.msi"
+$setup = Join-Path $output "${product}_${version}_x64-setup.exe"
+$zip = Join-Path $output "CloudFolderBrowser-Reimagined-${version}-portable-x64.zip"
+
+& (Join-Path $wix 'candle.exe') -nologo -arch x64 `
+    "-dVersion=$version" "-dExePath=$exe" "-dIconPath=$icon" `
+    -out (Join-Path $work 'app.wixobj') (Join-Path $PSScriptRoot 'installer/app.wxs')
+if ($LASTEXITCODE -ne 0) { throw 'candle failed.' }
+& (Join-Path $wix 'light.exe') -nologo -out $msi (Join-Path $work 'app.wixobj')
+if ($LASTEXITCODE -ne 0) { throw 'light failed.' }
+
+& $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" (Join-Path $PSScriptRoot 'installer/installer.nsi')
+if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
+
+& (Join-Path $PSScriptRoot 'make-portable.ps1') -Version $version -Exe $exe -Output $zip
+
+$packages = @($msi, $setup, $zip)
 $checksums = foreach ($package in $packages) {
-    $source = Join-Path $target $package
     $name = Split-Path -Leaf $package
-    Copy-Item -LiteralPath $source -Destination (Join-Path $output $name) -Force
-    $hash = (Get-FileHash -LiteralPath (Join-Path $output $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash *$name"
 }
 $checksums | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii

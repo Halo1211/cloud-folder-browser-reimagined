@@ -38,3 +38,17 @@ Struktur target:
 ## Additional requirements (from the user, 2026-12-11)
 - **GUI as close to the original as possible**: use the forms, themes, and assets under `old/CloudFolderBrowser/` as the WinForms reference. Compare the workflow and layout against `docs/screenshots/`.
 - **Final bug-fix pass**: after all phases, run a bug-detection pass (agent picked by the lead), then the lead (Claude) judges each finding and fixes it.
+
+## Fase 5 — GUI native egui (menggantikan Tauri)
+Detail desain: `docs/superpowers/specs/2026-12-16-native-egui-ui-design.md`.
+Rencana kerja: `docs/superpowers/plans/2026-12-16-native-egui-ui.md`.
+- [ ] Scaffold `cfb-app` (eframe) + tema/palet WinForms + font
+- [ ] Pindahkan backend dan buat `AppService`/`AppEvent` tanpa Tauri
+- [ ] Main window: header, source bar, filter bar, compare bar, progress
+- [ ] File tree virtual (checkbox tri-state, filter, flat, context menu) + splitter pane
+- [ ] Dialog: share editor, sync preview, sync results, download history, accounts+credential, settings+provider rules+backup, FogLink, downloads finished
+- [ ] Port semua test frontend TS yang relevan ke Rust + test UI egui_kittest
+- [ ] Hapus aplikasi Tauri, rename `app-native` → `app`, update CI/README/CHANGELOG
+- [ ] Rilis MSI + NSIS + portable ZIP dengan identitas produk yang sama
+- [ ] Verifikasi visual terhadap `docs/screenshots/main-window.png` dan form designer
+- [ ] Bug-fix pass komprehensif

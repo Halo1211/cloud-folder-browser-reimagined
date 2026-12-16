@@ -31,13 +31,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         cells[1],
         egui::Label::new(RichText::new("From").color(p.text)),
     );
-    let from = place_widget(ui, cells[2], TextEdit::singleline(&mut app.main.from_date));
+    let mut from = date_or_today(&app.main.from_date);
+    if place_widget(ui, cells[2], egui_extras::DatePickerButton::new(&mut from)).changed() {
+        app.main.from_date = from.format("%Y-%m-%d").to_string();
+    }
     let _ = place_widget(
         ui,
         cells[3],
         egui::Label::new(RichText::new("To").color(p.text)),
     );
-    let to = place_widget(ui, cells[4], TextEdit::singleline(&mut app.main.to_date));
+    let mut to = date_or_today(&app.main.to_date);
+    if place_widget(ui, cells[4], egui_extras::DatePickerButton::new(&mut to)).changed() {
+        app.main.to_date = to.format("%Y-%m-%d").to_string();
+    }
     let flat = place_widget(
         ui,
         cells[5],
@@ -48,7 +54,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         cells[6],
         egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)),
     );
-    if search.changed() || from.changed() || to.changed() || flat.changed() {
+    if search.changed() || flat.changed() {
         app.main.apply_tree_options();
     }
+}
+
+fn date_or_today(value: &str) -> chrono::NaiveDate {
+    chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .unwrap_or_else(|_| chrono::Local::now().date_naive())
 }

@@ -26,6 +26,7 @@ cfb-providers = { path = "../crates/cfb-providers" }
 chrono = { version = "0.4", features = ["serde"] }
 eframe = "0.33"
 egui = "0.33"
+egui_extras = { version = "0.33", features = ["datepicker"] }
 mega-client = { path = "../crates/mega-client" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 rfd = "0.18.0"

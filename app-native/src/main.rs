@@ -4,10 +4,11 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
+        centered: true,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Cloud Folder Browser")
-            .with_inner_size([1180.0, 780.0])
-            .with_min_inner_size([820.0, 560.0]),
+            .with_title("Cloud Folder Browser Reimagined")
+            .with_inner_size([1000.0, 625.0])
+            .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
