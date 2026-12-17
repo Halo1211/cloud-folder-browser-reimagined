@@ -335,8 +335,9 @@ impl FileTree {
             } else {
                 ""
             };
-            // Measured: header labels sit 6 px inside their cell; Size is
-            // right-aligned to the same inset.
+            // Measured: header labels sit 6 px inside their cell (the Name
+            // column 10); Size is right-aligned to the same inset.
+            let inset = 6.0;
             let (label_rect, layout) = if right_aligned {
                 (
                     cell.with_max_x(cell.right() - 6.0),
@@ -344,7 +345,7 @@ impl FileTree {
                 )
             } else {
                 (
-                    cell.with_min_x(cell.left() + 6.0),
+                    cell.with_min_x(cell.left() + inset),
                     egui::Layout::left_to_right(egui::Align::Center),
                 )
             };

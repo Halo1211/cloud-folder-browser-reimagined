@@ -35,7 +35,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         .cloned()
         .unwrap_or_default();
     let mut semibold = fallback;
-    if let Some(bytes) = read_font("seguisb.ttf") {
+    if let Some(bytes) = read_font("seguisb.ttf").or_else(|| read_font("segoeuib.ttf")) {
         fonts.font_data.insert(
             "segoe-ui-semibold".to_owned(),
             Arc::new(egui::FontData::from_owned(bytes)),

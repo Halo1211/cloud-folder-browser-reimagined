@@ -201,7 +201,7 @@ fn pane_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.label(
                 RichText::new(title)
-                    .size(14.0)
+                    .size(17.0)
                     .family(crate::theme::fonts::semibold_family())
                     .color(p.text),
             );
