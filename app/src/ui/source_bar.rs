@@ -246,16 +246,16 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
 
     ui.add_space(8.0);
 
-    // Row 2 (reference 44 px): path input 31 px tall, Connect 104 px wide.
-    let row2 = if compact { 32.0 } else { 44.0 };
+    // Row 2: same height as row 1; Connect and Browse share one width.
+    let row2 = row1;
     let (row, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), row2), egui::Sense::hover());
-    let connect_width = (104.0 * scale).max(60.0);
+    let connect_width = (112.0 * scale).max(60.0);
     let input_rect = egui::Rect::from_min_size(
         row.min,
         egui::vec2(
             (row.width() - connect_width - 8.0).max(60.0),
-            (row2 - 13.0).max(20.0),
+            (row2 - 7.0).max(20.0),
         ),
     );
     let connect_rect = egui::Rect::from_min_size(
@@ -304,13 +304,19 @@ fn path_input(
         rect.min + egui::vec2(4.0, 0.0),
         rect.max - egui::vec2(2.0, 0.0),
     );
+    // Centre the text vertically: a text edit stretched to the full field
+    // height draws its text against the top edge.
+    let text_rect = egui::Rect::from_center_size(
+        inner.center(),
+        egui::vec2(inner.width(), 20.0_f32.min(inner.height())),
+    );
     crate::ui::place_with_layout(
         ui,
-        inner,
+        text_rect,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.add_sized(
-                inner.size(),
+                text_rect.size(),
                 TextEdit::singleline(text).frame(false).interactive(false),
             );
         },

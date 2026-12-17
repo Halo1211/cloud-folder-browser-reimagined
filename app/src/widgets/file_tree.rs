@@ -120,6 +120,16 @@ impl FileTree {
         &self.options
     }
 
+    /// Height the tree wants for its current rows: header plus every row.
+    pub fn preferred_height(&self, ui: &egui::Ui) -> f32 {
+        let header = if crate::ui::main_window::compact(ui) {
+            26.0
+        } else {
+            31.0
+        };
+        header + self.rows.len() as f32 * row_height(ui)
+    }
+
     /// Replaces the tree data. `preserve_checks` keeps user check state by
     /// node id and `preserve_expanded` keeps the expand/collapse state.
     pub fn set_data(&mut self, nodes: &[FileNode], preserve_checks: bool, preserve_expanded: bool) {

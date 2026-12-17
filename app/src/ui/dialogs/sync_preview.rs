@@ -241,7 +241,7 @@ pub fn show(
 ) -> bool {
     let p = app.palette();
     let mut keep = true;
-    let width = (ctx.content_rect().width() - 80.0).min(1080.0);
+    let width = (ctx.available_rect().width() - 80.0).min(1080.0);
     let modal = egui::Modal::new(egui::Id::new("sync-preview")).show(ctx, |ui| {
         ui.set_width(width);
         if crate::ui::dialogs::dialog_header(ui, "Review synchronization actions", &p, !state.busy)
@@ -267,12 +267,8 @@ pub fn show(
         );
         ui.add_space(6.0);
 
-        egui::ScrollArea::both()
-            .max_height((ctx.content_rect().height() - 280.0).max(160.0))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                table(ui, &p, state);
-            });
+        let table_height = (ctx.available_rect().height() - 280.0).max(160.0);
+        table(ui, &p, state, table_height);
 
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -344,18 +340,29 @@ fn continue_clicked(app: &mut App, state: &mut SyncPreviewState, opened: &mut Ve
     }
 }
 
-fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewState) {
+fn table(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    state: &mut SyncPreviewState,
+    max_height: f32,
+) {
     use egui_extras::{Column, TableBuilder};
+    // Keep the columns inside the dialog at every zoom: the fixed run scales
+    // down before the reason column hits its minimum.
+    let available = ui.available_width();
+    let scale = ((available - 140.0) / 630.0).clamp(0.5, 1.0);
     // A comparison can have tens of thousands of rows; TableBuilder lays out
-    // only the visible ones instead of building every widget each frame.
+    // only the visible ones and shrinks to the rows it has.
     TableBuilder::new(ui)
         .striped(true)
+        .auto_shrink([false, true])
+        .max_scroll_height(max_height)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(110.0))
-        .column(Column::exact(220.0))
-        .column(Column::exact(200.0))
-        .column(Column::exact(100.0))
-        .column(Column::exact(180.0))
+        .column(Column::exact(110.0 * scale))
+        .column(Column::exact(220.0 * scale))
+        .column(Column::exact(200.0 * scale))
+        .column(Column::exact(100.0 * scale))
+        .column(Column::remainder().at_least(140.0))
         .header(24.0, |mut header| {
             for label in [
                 "Action",
@@ -376,7 +383,7 @@ fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewSt
                     let entry = &mut state.working[index];
                     let mut action = entry.action;
                     egui::ComboBox::from_id_salt(("preview-action", index))
-                        .width(100.0)
+                        .width(ui.available_width())
                         .selected_text(action_label(action))
                         .show_ui(ui, |ui| {
                             for value in ACTIONS {
@@ -387,13 +394,15 @@ fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewSt
                 });
                 row_ui.col(|ui| {
                     let entry = &mut state.working[index];
-                    let _ =
-                        ui.add_sized([210.0, 22.0], TextEdit::singleline(&mut entry.target_name));
+                    let _ = ui.add_sized(
+                        [ui.available_width(), 22.0],
+                        TextEdit::singleline(&mut entry.target_name),
+                    );
                 });
                 row_ui.col(|ui| {
                     let entry = &state.working[index];
                     ui.add_sized(
-                        [190.0, 22.0],
+                        [ui.available_width(), 22.0],
                         egui::Label::new(RichText::new(&entry.cloud_path).color(p.muted))
                             .truncate(),
                     );
@@ -401,7 +410,7 @@ fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewSt
                 row_ui.col(|ui| {
                     let entry = &state.working[index];
                     ui.add_sized(
-                        [90.0, 22.0],
+                        [ui.available_width(), 22.0],
                         egui::Label::new(difference_label(entry.difference)).truncate(),
                     );
                 });

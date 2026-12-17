@@ -571,6 +571,16 @@ fn resume_retry(app: &mut App, state: &mut DownloadHistoryState) -> bool {
     }
 }
 
+fn history_columns(available: f32) -> [f32; 8] {
+    // Provider, Route, File, Local path, Bytes, Updated, Error, Action.
+    const DESIGN: [f32; 8] = [90.0, 125.0, 190.0, 240.0, 105.0, 145.0, 210.0, 150.0];
+    // Checkbox and status columns size themselves; ~9 cell gaps of 8 px.
+    let reserved = 18.0 + 70.0 + 9.0 * 8.0;
+    let total: f32 = DESIGN.iter().sum();
+    let scale = ((available - reserved) / total).clamp(0.35, 1.25);
+    DESIGN.map(|width| width * scale)
+}
+
 pub fn show(
     ctx: &egui::Context,
     app: &mut App,
@@ -579,9 +589,10 @@ pub fn show(
 ) -> bool {
     let _ = opened;
     let p = app.palette();
-    let width = (ctx.content_rect().width() - 80.0).min(1280.0);
+    let width = (ctx.available_rect().width() - 80.0).min(1280.0);
+    let columns = history_columns(width - 48.0);
     // The WinForms dialog is 1080x640; let the grid take the leftover height.
-    let grid_height = (ctx.content_rect().height() - 300.0).clamp(160.0, 420.0);
+    let grid_height = (ctx.available_rect().height() - 300.0).clamp(160.0, 420.0);
     let mut keep = true;
     let modal = egui::Modal::new(egui::Id::new("download-manager")).show(ctx, |ui| {
         ui.set_width(width);
@@ -633,19 +644,27 @@ pub fn show(
                     .striped(true)
                     .spacing(egui::vec2(8.0, 4.0))
                     .show(ui, |ui| {
-                        for label in [
-                            "",
-                            "Status",
-                            "Provider",
-                            "Route",
-                            "File",
-                            "Local path",
-                            "Bytes",
-                            "Updated",
-                            "Error",
-                            "Action",
+                        for (label, width) in [
+                            ("", None),
+                            ("Status", None),
+                            ("Provider", Some(columns[0])),
+                            ("Route", Some(columns[1])),
+                            ("File", Some(columns[2])),
+                            ("Local path", Some(columns[3])),
+                            ("Bytes", Some(columns[4])),
+                            ("Updated", Some(columns[5])),
+                            ("Error", Some(columns[6])),
+                            ("Action", Some(columns[7])),
                         ] {
-                            ui.label(RichText::new(label).strong().color(p.text));
+                            let text = RichText::new(label).strong().color(p.text);
+                            match width {
+                                Some(width) => {
+                                    ui.add_sized([width, 18.0], egui::Label::new(text).truncate());
+                                }
+                                None => {
+                                    ui.label(text);
+                                }
+                            }
                         }
                         ui.end_row();
 
@@ -670,17 +689,17 @@ pub fn show(
                                 row_toggle =
                                     Some((entry.id.clone(), !state.selected.contains(&entry.id)));
                             }
-                            if clickable_cell(ui, 90.0, &entry.provider, p.text) {
+                            if clickable_cell(ui, columns[0], &entry.provider, p.text) {
                                 row_toggle =
                                     Some((entry.id.clone(), !state.selected.contains(&entry.id)));
                             }
-                            if clickable_cell(ui, 125.0, &entry.route_name, p.text) {
+                            if clickable_cell(ui, columns[1], &entry.route_name, p.text) {
                                 row_toggle =
                                     Some((entry.id.clone(), !state.selected.contains(&entry.id)));
                             }
                             if clickable_cell_with_hint(
                                 ui,
-                                190.0,
+                                columns[2],
                                 &entry.file_name,
                                 p.text,
                                 &entry.file_name,
@@ -690,7 +709,7 @@ pub fn show(
                             }
                             if clickable_cell_with_hint(
                                 ui,
-                                240.0,
+                                columns[3],
                                 &entry.save_path,
                                 p.muted,
                                 &entry.save_path,
@@ -698,14 +717,18 @@ pub fn show(
                                 row_toggle =
                                     Some((entry.id.clone(), !state.selected.contains(&entry.id)));
                             }
-                            if clickable_cell(ui, 105.0, &format_count(entry.bytes_on_disk), p.text)
-                            {
+                            if clickable_cell(
+                                ui,
+                                columns[4],
+                                &format_count(entry.bytes_on_disk),
+                                p.text,
+                            ) {
                                 row_toggle =
                                     Some((entry.id.clone(), !state.selected.contains(&entry.id)));
                             }
                             if clickable_cell(
                                 ui,
-                                145.0,
+                                columns[5],
                                 &format_date_time(&entry.updated_utc),
                                 p.text,
                             ) {
@@ -714,7 +737,7 @@ pub fn show(
                             }
                             if clickable_cell_with_hint(
                                 ui,
-                                210.0,
+                                columns[6],
                                 &entry.error,
                                 p.danger,
                                 &entry.error,
@@ -730,7 +753,7 @@ pub fn show(
                             };
                             if clickable_cell_with_hint(
                                 ui,
-                                150.0,
+                                columns[7],
                                 action.label,
                                 action_color,
                                 &action.hint,

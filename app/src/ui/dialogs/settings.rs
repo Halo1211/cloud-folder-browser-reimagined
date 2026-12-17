@@ -417,8 +417,8 @@ pub fn show(
     let _ = opened;
     let p = app.palette();
     let mut keep = true;
-    let width = (ctx.content_rect().width() - 80.0).clamp(520.0, 1040.0);
-    let max_height = (ctx.content_rect().height() - 280.0).max(200.0);
+    let width = (ctx.available_rect().width() - 80.0).clamp(520.0, 1040.0);
+    let max_height = (ctx.available_rect().height() - 280.0).max(200.0);
     let routes: Vec<RouteOption> = app
         .snapshot
         .as_ref()

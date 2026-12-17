@@ -276,13 +276,11 @@ pub fn show(
     opened: &mut Vec<Dialog>,
 ) -> bool {
     let p = app.palette();
-    let width = (ctx.content_rect().width() - 80.0).min(1180.0);
-    let height = (ctx.content_rect().height() - 80.0).min(760.0);
+    let width = (ctx.available_rect().width() - 80.0).min(1180.0);
     let mut keep = true;
     let mut confirm = state.import_confirm.take();
     let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
         ui.set_width(width);
-        ui.set_height(height);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Sync results")
@@ -303,7 +301,11 @@ pub fn show(
         });
         ui.separator();
 
-        let workspace_height = (height - 320.0).max(220.0);
+        // The dialog sizes to its content: the tree column grows with the
+        // loaded rows, and the action column needs a floor to fit its buttons.
+        let workspace_height = (state.tree.preferred_height(ui) + 8.0)
+            .clamp(160.0, 440.0)
+            .max(280.0);
         let left_width = width * 0.55;
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
@@ -319,7 +321,7 @@ pub fn show(
             );
         });
         ui.separator();
-        queue_panel(ui, app, state, &p, height);
+        queue_panel(ui, app, state, &p);
     });
     if modal.should_close() {
         keep = false;
@@ -617,7 +619,6 @@ fn queue_panel(
     app: &mut App,
     state: &mut SyncResultsState,
     p: &crate::theme::Palette,
-    height: f32,
 ) {
     ui.label(
         RichText::new("Transfer queue")
@@ -630,12 +631,13 @@ fn queue_panel(
     {
         ui.label(RichText::new(error).color(p.danger));
     }
-    let max_height = (height - 560.0).max(120.0);
+    let max_height = (ui.ctx().available_rect().height() * 0.3).max(80.0);
     let mut control: Option<(String, TransferAction)> = None;
     // The queue is persistent and unbounded; a virtualized table keeps the
     // dialog responsive when thousands of jobs are listed.
     egui_extras::TableBuilder::new(ui)
         .striped(true)
+        .auto_shrink([false, true])
         .max_scroll_height(max_height)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(egui_extras::Column::remainder().at_least(140.0))

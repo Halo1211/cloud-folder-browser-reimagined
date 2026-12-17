@@ -48,7 +48,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // the three buttons 212/136/174 with 8 px between them.
     let design = [190.0_f32, 194.0, 212.0, 8.0, 136.0, 8.0, 174.0];
     let fixed: f32 = design.iter().sum();
-    let status_min = 150.0_f32.min(inner_width * 0.3);
+    // Keep the whole status message visible when it can be: the fixed columns
+    // shrink a little instead of truncating it right next to the checkbox.
+    let status_min =
+        (crate::ui::text_width(ui, &app.main.status, 13.0) + 30.0).min(inner_width * 0.45);
     let scale = if inner_width >= fixed + status_min {
         1.0
     } else {

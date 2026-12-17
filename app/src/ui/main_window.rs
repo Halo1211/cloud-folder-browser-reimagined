@@ -285,20 +285,34 @@ mod tests {
 
     /// Runs the real eframe update loop (the WinForms grid owns the whole
     /// window, with no extra margins) with fonts installed before the first
-    /// frame, which named font families require.
+    /// frame, which named font families require. `pixels_per_point` must be
+    /// set at build time: changing the zoom after the first frame leaves the
+    /// layout and the rendered coordinates out of sync.
     fn eframe_harness(
         size: egui::Vec2,
         app: App,
         theme: Option<crate::model::ThemeMode>,
     ) -> Harness<'static, App> {
-        Harness::builder().with_size(size).build_eframe(move |cc| {
-            crate::theme::fonts::install_fonts(&cc.egui_ctx);
-            let mut app = app;
-            if let Some(mode) = theme {
-                app.set_theme_mode(&cc.egui_ctx, mode);
-            }
-            app
-        })
+        eframe_harness_at_scale(size, app, theme, 1.0)
+    }
+
+    fn eframe_harness_at_scale(
+        size: egui::Vec2,
+        app: App,
+        theme: Option<crate::model::ThemeMode>,
+        pixels_per_point: f32,
+    ) -> Harness<'static, App> {
+        Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(pixels_per_point)
+            .build_eframe(move |cc| {
+                crate::theme::fonts::install_fonts(&cc.egui_ctx);
+                let mut app = app;
+                if let Some(mode) = theme {
+                    app.set_theme_mode(&cc.egui_ctx, mode);
+                }
+                app
+            })
     }
 
     #[test]
@@ -804,10 +818,7 @@ mod tests {
         } else {
             crate::model::ThemeMode::Light
         };
-        let mut harness = eframe_harness(size, app, Some(mode));
-        if zoom != 1.0 {
-            harness.ctx.set_zoom_factor(zoom);
-        }
+        let mut harness = eframe_harness_at_scale(size, app, Some(mode), zoom);
         harness.run_steps(5);
         if !clicks.is_empty() {
             for label in clicks {
@@ -822,7 +833,10 @@ mod tests {
             let errors = harness.take_snapshot_results().into_inner();
             assert!(errors.is_empty(), "{errors:?}");
         }
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        // egui_kittest sizes the window in points and zoom only scales the
+        // rendered coordinates, so the reported widget bounds are
+        // `size * zoom` large.
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size * zoom);
         // At the minimum window size dialog bodies scroll, so content below
         // the window is expected; there we still require the visible chrome
         // (footer buttons) to fit and audit everything inside the window.

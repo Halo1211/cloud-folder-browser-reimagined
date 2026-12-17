@@ -114,6 +114,9 @@ fn date_picker(
         inner,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
+            // The theme forces a text colour on every widget; the picker is a
+            // white native-style field, so it needs dark text of its own.
+            ui.visuals_mut().override_text_color = Some(egui::Color32::BLACK);
             let widgets = &mut ui.style_mut().visuals.widgets;
             for visuals in [
                 &mut widgets.inactive,
