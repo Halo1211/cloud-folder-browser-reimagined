@@ -701,7 +701,10 @@ impl SettingsBackupService {
         output.extend_from_slice(&salt);
         output.extend_from_slice(&nonce_bytes);
         output.extend_from_slice(&tag);
-        output.extend_from_slice(&(cipher.len() as i32).to_le_bytes());
+        // The envelope stores a 32-bit length; fail loudly instead of
+        // writing a wrapped length that no reader could parse.
+        let length = i32::try_from(cipher.len()).map_err(|_| SettingsBackupError::Crypto)?;
+        output.extend_from_slice(&length.to_le_bytes());
         output.extend_from_slice(&cipher);
         Ok(output)
     }

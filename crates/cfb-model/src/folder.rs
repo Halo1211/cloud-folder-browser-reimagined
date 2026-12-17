@@ -41,7 +41,14 @@ pub(crate) fn parse_datetime_text(text: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%d %H:%M:%S",
     ] {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(text.trim(), format) {
-            return Some(DateTime::from_naive_utc_and_offset(naive, Utc));
+            // Json.NET writes naïve timestamps for Unspecified kinds and C#
+            // converts them with ToUniversalTime(), i.e. as local time.
+            use chrono::TimeZone as _;
+            return Some(match chrono::Local.from_local_datetime(&naive) {
+                chrono::LocalResult::Single(local) => local.with_timezone(&Utc),
+                chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
+                chrono::LocalResult::None => DateTime::from_naive_utc_and_offset(naive, Utc),
+            });
         }
     }
     None
@@ -649,13 +656,16 @@ impl LocalFolder {
         }
         for entry in &entries {
             // Files only: a link to a directory (symlink or junction)
-            // is a reparse point, not a file; a link to a file counts
-            // its target length, matching FileInfo.Length following
-            // the link.
+            // is not a file. The C# only excludes reparse points when it
+            // enumerates directories, so regular files that carry the
+            // attribute (OneDrive placeholders, dedup files) are kept; a
+            // symlink to a file counts its target length.
             let is_file_entry = std::fs::symlink_metadata(entry).is_ok_and(|meta| {
-                (meta.file_type().is_file() && !is_reparse_point(&meta))
-                    || (meta.file_type().is_symlink()
-                        && std::fs::metadata(entry).is_ok_and(|target| target.is_file()))
+                if meta.file_type().is_symlink() {
+                    std::fs::metadata(entry).is_ok_and(|target| target.is_file())
+                } else {
+                    meta.is_file()
+                }
             });
             if is_file_entry {
                 folder.try_add_scanned_file(entry);

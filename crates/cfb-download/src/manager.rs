@@ -920,6 +920,14 @@ async fn execute_job(
                         {
                             continue;
                         }
+                        // The wait only ends early on cancellation: record a
+                        // pause like every other cancellation path instead of
+                        // falling through to the failure handler.
+                        let history_job = job_for_history(&job, &active_job);
+                        update_history_with(history, &history_job, DownloadStatus::Paused, "")
+                            .await;
+                        emit_status(&events, &job.id, DownloadStatus::Paused).await;
+                        return Ok(DownloadStatus::Paused);
                     }
                     let history_job = job_for_history(&job, &active_job);
                     update_history_with(
@@ -1781,6 +1789,30 @@ async fn transfer_http(
                 )
             })
         }) {
+            drop(response);
+            fs::remove_file(partial).await?;
+            remove_validator_sidecar(partial).await;
+            remove_segment_artifacts(partial).await;
+            *expected_remote_checksum = None;
+            return Box::pin(transfer_http(
+                client,
+                config,
+                bandwidth,
+                job,
+                url,
+                partial,
+                expected_size,
+                expected_remote_checksum,
+                events,
+                cancellation,
+                paused,
+            ))
+            .await;
+        }
+        if total.is_some_and(|total| total < existing) {
+            // The partial is longer than the remote file (an overlong
+            // response kept it): discard it and restart without a range, like
+            // the C# does, instead of failing every retry forever.
             drop(response);
             fs::remove_file(partial).await?;
             remove_validator_sidecar(partial).await;

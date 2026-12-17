@@ -335,8 +335,9 @@ async fn listing_returns_http_status_for_server_errors() {
 
 #[tokio::test]
 async fn partial_download_sends_the_requested_range_header() {
+    // A range request is answered with 206; a 200 would be the whole file.
     let (server, requests) = must(
-        mock_server(vec![(207, ROOT_RESPONSE), (200, "123")]).await,
+        mock_server(vec![(207, ROOT_RESPONSE), (206, "123")]).await,
         "mock server starts",
     );
     let client = Client::new(server)

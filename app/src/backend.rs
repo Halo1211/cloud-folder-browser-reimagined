@@ -513,6 +513,20 @@ impl AppState {
     }
 
     pub async fn delete_share(&self, id: &str) -> Result<Vec<Share>, AppError> {
+        // Validate before cancelling an in-flight share load: a rejected
+        // delete must not abort it. The checks repeat below because the
+        // two locks are not held together.
+        {
+            let state = self.backend.lock().await;
+            if state.shares.shares.len() <= 1 {
+                return Err(AppError::Validation(
+                    "At least one saved share must remain.".into(),
+                ));
+            }
+            if !state.shares.shares.iter().any(|share| share.id == id) {
+                return Err(AppError::NotFound(format!("share {id}")));
+            }
+        }
         self.share_load_cancellation.lock().await.cancel();
         let mut state = self.backend.lock().await;
         if state.shares.shares.len() <= 1 {
@@ -753,7 +767,6 @@ impl AppState {
         self: &Arc<Self>,
         sink: EventSink,
     ) -> Result<Vec<TransferJob>, AppError> {
-        let _enqueue_guard = self.transfer_enqueue.lock().await;
         let (plan, settings, mega_nodes, cloudflare_session, local_folder) = {
             let mut state = self.backend.lock().await;
             prune_transfer_queue(&mut state.queue);
@@ -773,9 +786,21 @@ impl AppState {
                 state.local_folder.clone(),
             )
         };
+        if plan.is_empty() {
+            // A finished run clears the plan; the old code returned the
+            // existing queue, so the UI reported it as newly queued.
+            return Err(AppError::Validation(
+                "Nothing to transfer. Compare the folders again to build a new plan.".into(),
+            ));
+        }
         let config = download_configuration(&settings);
         let network = self.network_configuration(&settings).await;
         let client = http_client_for_network(&network, None)?;
+        // Phase 1: prepare every job (network, destinations, managers)
+        // without holding the enqueue lock - resolving MEGA links is a
+        // network round trip per file, and a retry from the UI must not
+        // wait for it.
+        let mut prepared = Vec::new();
         for item in plan {
             let file_name = if item.action == SyncPlanAction::Rename {
                 cfb_model::paths::get_safe_path_name(&item.target_name)
@@ -827,28 +852,6 @@ impl AppState {
             } else {
                 overwrite_mode_for(settings.overwrite_mode)
             };
-            let id = job.id.clone();
-            {
-                let mut state = self.backend.lock().await;
-                if state.queue.contains_key(&id) {
-                    continue;
-                }
-                prune_transfer_queue(&mut state.queue);
-                // Starting the same plan twice must not run two downloads
-                // into the same destination (they would truncate each other).
-                let destination_key = job.save_path.to_ascii_lowercase();
-                if state.queue.values().any(|existing| {
-                    existing.save_path.to_ascii_lowercase() == destination_key
-                        && !matches!(
-                            existing.status,
-                            DownloadJobStatus::Completed
-                                | DownloadJobStatus::Skipped
-                                | DownloadJobStatus::Failed
-                        )
-                }) {
-                    continue;
-                }
-            }
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
             ));
@@ -867,15 +870,42 @@ impl AppState {
             };
             let manager = Arc::new(manager);
             let control = manager.control();
-            // Insert the queue row and its control together, after every
-            // fallible preparation, so a failure cannot leave an orphan row
-            // that no control can pause or cancel.
-            {
-                let mut state = self.backend.lock().await;
-                ensure_transfer_queue_capacity(state.queue.len(), 1)?;
+            prepared.push((job, manager, control));
+        }
+        // Phase 2: insert each queue row with its control (after every
+        // fallible preparation), then spawn. Capacity is checked once so a
+        // failure cannot leave half the plan running.
+        let _enqueue_guard = self.transfer_enqueue.lock().await;
+        let mut committed = Vec::new();
+        {
+            let mut state = self.backend.lock().await;
+            prune_transfer_queue(&mut state.queue);
+            ensure_transfer_queue_capacity(state.queue.len(), prepared.len())?;
+            for (job, manager, control) in prepared {
+                let id = job.id.clone();
+                if state.queue.contains_key(&id) {
+                    continue;
+                }
+                // Starting the same plan twice must not run two downloads
+                // into the same destination (they would truncate each other).
+                let destination_key = job.save_path.to_ascii_lowercase();
+                if state.queue.values().any(|existing| {
+                    existing.save_path.to_ascii_lowercase() == destination_key
+                        && !matches!(
+                            existing.status,
+                            DownloadJobStatus::Completed
+                                | DownloadJobStatus::Skipped
+                                | DownloadJobStatus::Failed
+                        )
+                }) {
+                    continue;
+                }
                 state.queue.insert(id.clone(), transfer_job(&job));
-                state.controls.insert(id.clone(), control.clone());
+                state.controls.insert(id, control.clone());
+                committed.push((job, manager, control));
             }
+        }
+        for (job, manager, control) in committed {
             spawn_download(Arc::clone(self), sink.clone(), manager, job, control);
         }
         Ok(self.queue().await)
@@ -1149,9 +1179,15 @@ impl AppState {
             CloudAccountProvider::MEGA => {
                 let user_name = profile.user_name.clone();
                 let password = profile.secret.clone();
+                // The MEGA login must honour the configured proxy and DNS,
+                // like every other provider check.
+                let settings = self.get_settings().await;
+                let network = self.network_configuration(&settings).await;
+                let transport = mega_client::ReqwestTransport::with_client(
+                    blocking_client_for_network(&network)?,
+                );
                 tokio::task::spawn_blocking(move || {
-                    let mut client =
-                        mega_client::MegaClient::new(mega_client::ReqwestTransport::default());
+                    let mut client = mega_client::MegaClient::new(transport);
                     client.login_with_password(&user_name, &password)
                 })
                 .await
@@ -1256,10 +1292,18 @@ impl AppState {
         // resolver": the download would fail later with a generic error.
         let profiles = self.accounts.get_all().map_err(backend_error)?;
         let requested_id = route_ids::account_id_from_route_id(route_id);
-        let Some(profile) = profiles.iter().find(|profile| {
-            is_debrid_provider(profile.provider)
-                && requested_id.map_or(profile.is_active, |id| profile.id.to_string() == id)
-        }) else {
+        let profile = match requested_id {
+            Some(id) => profiles.iter().find(|profile| {
+                is_debrid_provider(profile.provider) && profile.id.to_string() == id
+            }),
+            // The Automatic route: the most recently activated account wins,
+            // not whichever happens to come first in the file.
+            None => profiles
+                .iter()
+                .filter(|profile| is_debrid_provider(profile.provider) && profile.is_active)
+                .max_by(|left, right| left.updated_utc.cmp(&right.updated_utc)),
+        };
+        let Some(profile) = profile else {
             return Ok(None);
         };
         Ok(self.providers.create_link_resolver(profile).map(Arc::from))
@@ -2124,8 +2168,13 @@ impl AppState {
         }
         let email = profile.user_name.clone();
         let password = profile.secret.clone();
+        let settings = self.get_settings().await;
+        let network = self.network_configuration(&settings).await;
+        // The MEGA login must honour the configured proxy and DNS.
+        let transport =
+            mega_client::ReqwestTransport::with_client(blocking_client_for_network(&network)?);
         let (session_id, master_key) = tokio::task::spawn_blocking(move || {
-            let mut client = mega_client::MegaClient::new(mega_client::ReqwestTransport::default());
+            let mut client = mega_client::MegaClient::new(transport);
             let token = client.login_with_password(&email, &password)?;
             Ok::<(String, Vec<u8>), mega_client::MegaError>((
                 token.session_id.clone(),
@@ -2135,7 +2184,6 @@ impl AppState {
         .await
         .map_err(backend_error)?
         .map_err(backend_error)?;
-        let settings = self.get_settings().await;
         let client = self.configured_http_client(&settings).await?;
         let root_id = mega_root_node_id(&client, &session_id, &master_key).await?;
         let payload = mega_import_payload(&public_nodes, &root_id, &master_key)?;
@@ -2208,7 +2256,7 @@ pub fn mega_import_payload(
     master_key: &[u8],
 ) -> Result<serde_json::Value, AppError> {
     use mega_client::{
-        crypto::{encrypt_attributes, encrypt_key},
+        crypto::{encrypt_attributes_with, encrypt_key},
         encoding::encode_base64_url,
         node::NodeType,
     };
@@ -2227,7 +2275,14 @@ pub fn mega_import_payload(
             .key
             .clone()
             .ok_or_else(|| AppError::Backend("MEGA node key is missing.".into()))?;
-        let attributes = encrypt_attributes(&name, &key).map_err(backend_error)?;
+        // Keep the original fingerprint: it carries the modification time
+        // and CRC of the node being imported.
+        let fingerprint = node
+            .attributes
+            .as_ref()
+            .and_then(|attributes| attributes.fingerprint.as_deref());
+        let attributes =
+            encrypt_attributes_with(&name, fingerprint, &key).map_err(backend_error)?;
         let key_to_encrypt = if node.node_type == NodeType::Directory {
             key.clone()
         } else {
@@ -2381,9 +2436,15 @@ impl DownloadProgressCoalescer {
     }
 }
 
-async fn apply_and_emit_download_event(state: &AppState, sink: &EventSink, event: &DownloadEvent) {
-    let progress = state.apply_download_event(event).await;
-    sink.send(AppEvent::DownloadProgress(progress));
+async fn apply_and_emit_download_event(
+    state: &AppState,
+    sink: &EventSink,
+    event: &DownloadEvent,
+    run: &DownloadControl,
+) {
+    if let Some(progress) = state.apply_download_event(event, Some(run)).await {
+        sink.send(AppEvent::DownloadProgress(progress));
+    }
 }
 
 fn spawn_download(
@@ -2401,11 +2462,11 @@ fn spawn_download(
         let mut coalescer = DownloadProgressCoalescer::new(PROGRESS_EMIT_INTERVAL);
         while let Some(event) = receiver.recv().await {
             for event in coalescer.push(event, Instant::now()) {
-                apply_and_emit_download_event(&state, &sink, &event).await;
+                apply_and_emit_download_event(&state, &sink, &event, &control).await;
             }
         }
         if let Some(pending) = coalescer.finish(Instant::now()) {
-            apply_and_emit_download_event(&state, &sink, &pending).await;
+            apply_and_emit_download_event(&state, &sink, &pending, &control).await;
         }
         let outcome = match run.await {
             Ok(Ok(report)) => Ok(report),
@@ -2476,7 +2537,15 @@ fn finalize_transfer_run(
 }
 
 impl AppState {
-    async fn apply_download_event(&self, event: &DownloadEvent) -> DownloadProgressEvent {
+    /// Applies one download event to the queue row. `run` is the control of
+    /// the run that produced it: events from a superseded run (the job was
+    /// cancelled and retried) are dropped so they cannot overwrite the new
+    /// run's row.
+    async fn apply_download_event(
+        &self,
+        event: &DownloadEvent,
+        run: Option<&DownloadControl>,
+    ) -> Option<DownloadProgressEvent> {
         let (id, status, bytes, total, percent, speed, eta, error) = match event {
             DownloadEvent::Queued { id } => {
                 (id, "Queued", None, None, None, 0, None, String::new())
@@ -2516,6 +2585,14 @@ impl AppState {
             ),
         };
         let mut state = self.backend.lock().await;
+        if let Some(run) = run
+            && !state
+                .controls
+                .get(id)
+                .is_some_and(|current| current.same_run(run))
+        {
+            return None;
+        }
         let progress = if let Some(job) = state.queue.get_mut(id) {
             job.status = parse_download_status(status);
             if let Some(bytes) = bytes {
@@ -2581,7 +2658,7 @@ impl AppState {
         if matches!(status, "Completed" | "Failed" | "Skipped") {
             prune_transfer_queue(&mut state.queue);
         }
-        progress
+        Some(progress)
     }
 }
 
@@ -2980,6 +3057,29 @@ fn http_client_for_network_with_redirects(
         let resolver = cfb_net::dns::ConfiguredDnsResolver::new(network, network.connect_timeout)
             .map_err(backend_error)?;
         builder = builder.dns_resolver(Arc::new(resolver));
+    }
+    builder.build().map_err(backend_error)
+}
+
+/// Blocking counterpart of [`http_client_for_network`] for the MEGA
+/// transport, which runs outside the async runtime.
+fn blocking_client_for_network(
+    network: &NetworkConfiguration,
+) -> Result<reqwest::blocking::Client, AppError> {
+    network.validate().map_err(backend_error)?;
+    let mut builder = reqwest::blocking::Client::builder().connect_timeout(network.connect_timeout);
+    match network.proxy_mode {
+        ProxyMode::Direct => builder = builder.no_proxy(),
+        ProxyMode::System => builder = cfb_net::apply_system_proxy_blocking(builder),
+        ProxyMode::Custom => {
+            let proxy_url =
+                NetworkConfiguration::custom_proxy(&network.proxy_url).map_err(backend_error)?;
+            let mut proxy = reqwest::Proxy::all(proxy_url).map_err(backend_error)?;
+            if !network.proxy_username.trim().is_empty() {
+                proxy = proxy.basic_auth(&network.proxy_username, &network.proxy_password);
+            }
+            builder = builder.proxy(proxy);
+        }
     }
     builder.build().map_err(backend_error)
 }
@@ -4290,10 +4390,13 @@ mod tests {
         }
 
         state
-            .apply_download_event(&DownloadEvent::StatusChanged {
-                id: "completed".into(),
-                status: DownloadStatus::Completed,
-            })
+            .apply_download_event(
+                &DownloadEvent::StatusChanged {
+                    id: "completed".into(),
+                    status: DownloadStatus::Completed,
+                },
+                None,
+            )
             .await;
 
         let backend = state.backend.lock().await;
@@ -4329,10 +4432,13 @@ mod tests {
             );
         }
         state
-            .apply_download_event(&DownloadEvent::StatusChanged {
-                id: "outside".into(),
-                status: DownloadStatus::Completed,
-            })
+            .apply_download_event(
+                &DownloadEvent::StatusChanged {
+                    id: "outside".into(),
+                    status: DownloadStatus::Completed,
+                },
+                None,
+            )
             .await;
         let backend = state.backend.lock().await;
         assert!(backend.local_tree_cache.is_some());

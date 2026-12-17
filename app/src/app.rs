@@ -409,6 +409,14 @@ impl App {
                     if let (Some(accounts), Some(snapshot)) = (saved, &mut self.snapshot) {
                         snapshot.accounts = accounts;
                     }
+                    // A new or activated account changes the download routes;
+                    // the combo boxes must not keep the old list.
+                    if let Ok(service) = &self.service
+                        && let Ok(routes) = service.list_routes()
+                        && let Some(snapshot) = &mut self.snapshot
+                    {
+                        snapshot.routes = routes;
+                    }
                     if let Some((message, error)) = toast {
                         self.toast(message, error);
                     }

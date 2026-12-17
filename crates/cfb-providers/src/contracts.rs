@@ -395,34 +395,12 @@ fn proxy_settings(network: &NetworkConfiguration) -> ProxySettings {
     }
 }
 
-fn is_local_target(target: &Url) -> bool {
-    use std::net::IpAddr;
-    let Some(host) = target.host_str() else {
-        return false;
-    };
-    if let Ok(address) = host.parse::<IpAddr>() {
-        return match address {
-            IpAddr::V4(address) => {
-                address.is_loopback() || address.is_private() || address.is_link_local()
-            }
-            IpAddr::V6(address) => {
-                address.is_loopback()
-                    || address.is_unique_local()
-                    || address.is_unicast_link_local()
-            }
-        };
-    }
-    host.eq_ignore_ascii_case("localhost")
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || !host.contains('.')
-}
-
 fn custom_proxy(settings: &ProxySettings) -> Option<reqwest::Proxy> {
     let proxy_url = settings.url.clone()?;
     let bypass_local = settings.bypass_local;
     let mut proxy = reqwest::Proxy::custom(move |target| {
-        if bypass_local && is_local_target(target) {
+        // One shared classifier for every crate (handles IPv6 literals).
+        if bypass_local && cfb_net::is_local_target(target) {
             None
         } else {
             Some(proxy_url.clone())

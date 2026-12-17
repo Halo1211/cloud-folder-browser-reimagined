@@ -305,12 +305,18 @@ impl AdaptiveSegmentedDownloader {
                         remove_segment_artifacts(&output).await?;
                         return Ok(SegmentedDownloadResult::NOT_ATTEMPTED);
                     }
-                    record_host_failure(&authority);
+                    // A user cancellation says nothing about the host's health.
+                    if !matches!(error, SegmentedDownloadError::Cancelled) {
+                        record_host_failure(&authority);
+                    }
                     return Err(error);
                 }
                 Err(_) => {
                     sibling_cancellation.cancel();
                     tasks.abort_all();
+                    // Aborted workers may still hold segment files open on
+                    // Windows; drain them like the sibling arm does.
+                    while tasks.join_next().await.is_some() {}
                     return Err(SegmentedDownloadError::Worker);
                 }
             }
@@ -359,9 +365,11 @@ impl AdaptiveSegmentedDownloader {
             _ = cancellation.cancelled() => return Err(SegmentedDownloadError::Cancelled),
             result = fs::rename(&assembly, &output) => result?,
         }
-        remove_if_present(&manifest_path).await?;
+        // The output is complete: a locked sidecar (antivirus, indexer) must
+        // not turn a finished download into an error.
+        let _ = remove_if_present(&manifest_path).await;
         for segment in &segments {
-            remove_if_present(&segment.path).await?;
+            let _ = remove_if_present(&segment.path).await;
         }
         progress(expected_length, expected_length);
         record_host_success(&authority, expected_length, transfer_started.elapsed());

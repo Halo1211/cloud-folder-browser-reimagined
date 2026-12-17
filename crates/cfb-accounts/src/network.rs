@@ -101,7 +101,9 @@ pub fn validate_proxy_url(proxy_url: &str) -> Result<Url, NetworkConfigError> {
         "http" | "https" | "socks4" | "socks4a" | "socks5"
     );
     let has_host = uri.host_str().is_some_and(|host| !host.is_empty());
-    let valid_port = uri.port().is_none_or(|port| (1..=65535).contains(&port));
+    // Must agree with the runtime validator (cfb-net): a scheme with no
+    // known default port needs an explicit one, and port 0 is invalid.
+    let valid_port = uri.port_or_known_default().is_some_and(|port| port != 0);
     let no_credentials = uri.username().is_empty() && uri.password().is_none();
     // `url` leaves the path empty for non-special schemes such as socks5://host:1080.
     let clean_path = (uri.path().is_empty() || uri.path() == "/")

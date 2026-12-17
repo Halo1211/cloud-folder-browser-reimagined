@@ -152,22 +152,44 @@ mod windows {
             ERROR_WINHTTP_AUTODETECTION_FAILED, WINHTTP_ACCESS_TYPE_NO_PROXY,
             WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
             WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
-            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpCloseHandle,
+            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO,
             WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
         },
     };
 
     use crate::{ProxyResolutionError, proxy_for_scheme};
 
-    struct Session(*mut c_void);
-
-    impl Drop for Session {
-        fn drop(&mut self) {
-            // SAFETY: the handle is returned by WinHttpOpen and owned by this guard.
-            unsafe {
-                WinHttpCloseHandle(self.0);
-            }
+    /// One WinHTTP session per process: it caches the PAC script, so opening
+    /// (and closing) a session per resolution would redo WPAD discovery and
+    /// re-download the PAC on every connection. The handle lives until exit.
+    fn shared_session() -> Result<*mut c_void, ProxyResolutionError> {
+        static SESSION: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+        let mut slot = SESSION
+            .lock()
+            .map_err(|_| ProxyResolutionError::new("WinHTTP session lock is poisoned"))?;
+        if let Some(handle) = *slot {
+            return Ok(handle as *mut c_void);
         }
+        let user_agent: Vec<u16> = "CloudFolderBrowser/1.0"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: the user agent is NUL-terminated UTF-16 and no proxy is
+        // passed; the returned handle is kept for the process lifetime.
+        let handle = unsafe {
+            WinHttpOpen(
+                user_agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                ptr::null(),
+                ptr::null(),
+                0,
+            )
+        };
+        if handle.is_null() {
+            return Err(last_error("could not initialize WinHTTP"));
+        }
+        *slot = Some(handle as usize);
+        Ok(handle)
     }
 
     struct IeProxyConfig(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG);
@@ -233,26 +255,10 @@ mod windows {
         let auto_detect = config.0.fAutoDetect != 0;
 
         if auto_detect || auto_config_url.is_some() {
-            let user_agent: Vec<u16> = "CloudFolderBrowser/1.0"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            // Use a no-proxy session: WinHttpGetProxyForUrl computes the route
-            // from the current user's IE/PAC/WPAD settings below.
-            // SAFETY: all string arguments are valid NUL-terminated UTF-16.
-            let handle = unsafe {
-                WinHttpOpen(
-                    user_agent.as_ptr(),
-                    WINHTTP_ACCESS_TYPE_NO_PROXY,
-                    ptr::null(),
-                    ptr::null(),
-                    0,
-                )
-            };
-            if handle.is_null() {
-                return Err(last_error("could not initialize WinHTTP"));
-            }
-            let _session = Session(handle);
+            // A shared no-proxy session: WinHttpGetProxyForUrl computes the
+            // route from the current user's IE/PAC/WPAD settings below and
+            // WinHTTP caches the PAC script in the session.
+            let handle = shared_session()?;
 
             let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
             if auto_detect {

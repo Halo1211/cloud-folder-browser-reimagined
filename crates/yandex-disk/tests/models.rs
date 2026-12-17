@@ -60,6 +60,22 @@ fn resource_list_deserializes_embedded_items_and_paging() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn resource_list_reads_paging_from_the_embedded_object() -> Result<(), Box<dyn std::error::Error>> {
+    // The real API nests total/limit/offset inside `_embedded`; dropping them
+    // silently truncated folder listings to the first page.
+    let resources: ResourceList = serde_json::from_str(
+        r#"{"public_key":"key","name":"folder","path":"/","type":"dir",
+            "_embedded":{"items":[{"name":"one","size":4,"type":"file"}],"limit":1,"offset":0,"total":3}}"#,
+    )?;
+
+    assert_eq!(resources.total, 3);
+    assert_eq!(resources.limit, 1);
+    assert_eq!(resources.offset, 0);
+    assert_eq!(resources.items.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn disk_and_operation_models_decode_api_status_values() -> Result<(), Box<dyn std::error::Error>> {
     let disk: Disk = serde_json::from_str(
         r#"{"max_file_size":100,"total_space":200,"trash_size":5,"is_paid":true,

@@ -243,7 +243,9 @@ fn account_store_failed_write_does_not_change_caller_profile() -> Result<(), Box
     assert!(store.upsert(&mut profile, true).is_err());
     assert!(!profile.is_active);
     assert_eq!(profile.updated_utc, updated_before);
-    assert!(store.get_all()?.is_empty());
+    // An unreadable store is an error, not an empty store: reporting it as
+    // empty would let the next save drop every account.
+    assert!(store.get_all().is_err());
     Ok(())
 }
 

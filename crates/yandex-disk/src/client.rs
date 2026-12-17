@@ -43,11 +43,20 @@ impl std::fmt::Debug for RestClient {
     }
 }
 
+/// The default transport: a stalled server must not hang a request forever
+/// (the C# client used a 100 s request timeout).
+fn default_http_client() -> Client {
+    Client::builder()
+        .timeout(std::time::Duration::from_secs(100))
+        .build()
+        .unwrap_or_default()
+}
+
 impl RestClient {
     /// Create an authenticated client using the official API endpoint.
     pub fn new(access_token: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: default_http_client(),
             access_token: Some(access_token.into()),
             base_url: API_BASE_URL.to_owned(),
         }
@@ -58,7 +67,7 @@ impl RestClient {
         access_token: impl Into<String>,
         base_url: impl AsRef<str>,
     ) -> Result<Self, ClientError> {
-        Self::with_http_client(Client::new(), Some(access_token.into()), base_url)
+        Self::with_http_client(default_http_client(), Some(access_token.into()), base_url)
     }
 
     /// Create a client with an injected HTTP client and custom endpoint.
@@ -77,6 +86,10 @@ impl RestClient {
             let path = format!("{}/", parsed.path());
             parsed.set_path(&path);
         }
+        // Endpoints are appended to the base string, so a query or fragment
+        // would swallow them ("...?token=xv1/disk/").
+        parsed.set_query(None);
+        parsed.set_fragment(None);
         Ok(Self {
             client,
             access_token,

@@ -19,7 +19,7 @@ pub use checksum_manifest::{ChecksumManifestEntry, ChecksumManifestError, Checks
 pub use config::{
     AppHttpClient, AppHttpClientFactory, AppHttpResponse, ClientOptions, DnsProviderMode,
     DnsTransport, NetworkConfiguration, NetworkConfigurationError, NetworkDiagnosticResult,
-    ProxyMode, ProxySecretError, ProxySecretProtector, SecureDnsEndpoint,
+    ProxyMode, ProxySecretError, ProxySecretProtector, SecureDnsEndpoint, is_local_target,
 };
 pub use debrid::{
     AutomaticDownloadLinkResolver, DebridError, DebridLinkResolver, DebridProvider,

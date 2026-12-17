@@ -435,7 +435,7 @@ fn build_file_share(node: &MegaPublicNode, source: &Url) -> Result<CloudFolder, 
     file.path = format!("/{name}");
     file.public_url = Some(source.to_string());
     root.size_top_directory_only = file.size;
-    root.files.push(file);
+    root.add_file(file);
     Ok(root)
 }
 
@@ -510,7 +510,7 @@ fn build_folder_share(
                         Some(build_mega_file_link(source.as_str(), &child.id)?.to_string());
                     folder.size_top_directory_only =
                         folder.size_top_directory_only.saturating_add(file.size);
-                    folder.files.push(file);
+                    folder.add_file(file);
                 }
             }
         }

@@ -77,6 +77,11 @@ pub fn load(
         return Ok(None);
     }
     let json = std::fs::read_to_string(&cache_path)?;
+    if json.trim().is_empty() {
+        // C# `JsonConvert.DeserializeObject("")` is null, which the caller
+        // maps to an empty folder; a truncated cache file must not block.
+        return Ok(Some(CloudFolder::default()));
+    }
     Ok(deserialize(&json)?.or_else(|| Some(CloudFolder::default())))
 }
 

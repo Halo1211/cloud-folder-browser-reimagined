@@ -145,7 +145,7 @@ impl PublicFileProviderBase {
             file.public_url = Some(download.to_string());
             file.has_known_size = known_size;
             root.size_top_directory_only = file.size;
-            root.files.push(file);
+            root.add_file(file);
             root.calculate_folder_size();
             if let Some(report) = &progress {
                 report(2);
@@ -519,19 +519,17 @@ impl PublicFileProvider for GoogleDriveImpl {
                 .iter()
                 .any(|expected| part.eq_ignore_ascii_case(expected))
         });
-        let (kind, id) = if let Some(position) = kind_position {
-            if segments
+        // C# matches `/(file|document|spreadsheets|presentation)/d/([^/]+)`
+        // and falls back to `?id=` whenever that pattern does not match - a
+        // kind segment alone is not enough.
+        let matched = kind_position.and_then(|position| {
+            let is_document = segments
                 .get(position + 1)
-                .is_some_and(|part| part.eq_ignore_ascii_case("d"))
-            {
-                (
-                    Some(segments[position].to_owned()),
-                    segments.get(position + 2).map(|s| (*s).to_owned()),
-                )
-            } else {
-                (None, None)
-            }
-        } else {
+                .is_some_and(|part| part.eq_ignore_ascii_case("d"));
+            let id = segments.get(position + 2)?;
+            is_document.then(|| (Some(segments[position].to_owned()), Some((*id).to_owned())))
+        });
+        let (kind, id) = matched.unwrap_or_else(|| {
             (
                 None,
                 // C# NameValueCollection keys are case-insensitive.
@@ -540,7 +538,7 @@ impl PublicFileProvider for GoogleDriveImpl {
                     .find(|(key, _)| key.eq_ignore_ascii_case("id"))
                     .map(|(_, value)| value.into_owned()),
             )
-        };
+        });
         let Some(id) = id.filter(|id| !id.trim().is_empty()) else {
             if source
                 .host_str()
@@ -771,7 +769,7 @@ impl CloudFolderProvider for TeraBoxPublicShareProvider {
             file.public_url = Some(source.to_string());
             file.requires_link_resolver = true;
             file.has_known_size = false;
-            root.files.push(file);
+            root.add_file(file);
             root.calculate_folder_size();
             if let Some(report) = &progress {
                 report(2)

@@ -16,7 +16,7 @@ pub fn apply_system_proxy(builder: ClientBuilder) -> ClientBuilder {
     {
         builder.proxy(Proxy::custom(|target| {
             let target = target.as_str();
-            route_or_fail_closed(cfb_winproxy::resolve_proxy_for_url(target))
+            resolve_cached(target)
         }))
     }
 
@@ -24,6 +24,38 @@ pub fn apply_system_proxy(builder: ClientBuilder) -> ClientBuilder {
     {
         builder
     }
+}
+
+/// How long a resolved system proxy is reused. PAC/WPAD discovery is blocking
+/// WinHTTP I/O and `Proxy::custom` runs on a runtime worker, so it must not run
+/// for every new connection.
+#[cfg(any(windows, test))]
+const SYSTEM_PROXY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Resolves the system proxy for `target`, caching the result for a short TTL.
+#[cfg(windows)]
+fn resolve_cached(target: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    type Cache = Mutex<HashMap<String, (Instant, Option<String>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock()
+        && let Some((at, route)) = cache.get(target)
+        && at.elapsed() < SYSTEM_PROXY_CACHE_TTL
+    {
+        return route.clone();
+    }
+    let route = route_or_fail_closed(cfb_winproxy::resolve_proxy_for_url(target));
+    if let Ok(mut cache) = cache.lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(target.to_owned(), (Instant::now(), route.clone()));
+    }
+    route
 }
 
 /// Blocking-client counterpart of [`apply_system_proxy`], for the synchronous
@@ -35,7 +67,7 @@ pub fn apply_system_proxy_blocking(
     {
         builder.proxy(reqwest::Proxy::custom(|target| {
             let target = target.as_str();
-            route_or_fail_closed(cfb_winproxy::resolve_proxy_for_url(target))
+            resolve_cached(target)
         }))
     }
 

@@ -245,7 +245,7 @@ async fn load_index_page(
             file.has_known_size = is_exact_byte_count(&row.size);
             folder.size_top_directory_only =
                 folder.size_top_directory_only.saturating_add(file.size);
-            folder.files.push(file);
+            folder.add_file(file);
         }
     }
     Ok(())
@@ -726,6 +726,16 @@ fn decode_entity(entity: &str) -> Option<String> {
     Some(decoded.to_owned())
 }
 
+/// C# `DateTime.TryParse` assumes local time for values without an offset.
+fn naive_to_utc(date: NaiveDateTime) -> chrono::DateTime<Utc> {
+    use chrono::TimeZone as _;
+    match chrono::Local.from_local_datetime(&date) {
+        chrono::LocalResult::Single(local) => local.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
+        chrono::LocalResult::None => date.and_utc(),
+    }
+}
+
 fn parse_index_date(value: &str) -> chrono::DateTime<Utc> {
     let value = value.trim();
     if let Ok(date) = DateTime::parse_from_rfc3339(value) {
@@ -754,12 +764,12 @@ fn parse_index_date(value: &str) -> chrono::DateTime<Utc> {
     ];
     for format in FORMATS {
         if let Ok(date) = NaiveDateTime::parse_from_str(value, format) {
-            return date.and_utc();
+            return naive_to_utc(date);
         }
         if let Ok(date) = chrono::NaiveDate::parse_from_str(value, format)
             && let Some(datetime) = date.and_hms_opt(0, 0, 0)
         {
-            return datetime.and_utc();
+            return naive_to_utc(datetime);
         }
     }
     min_datetime()
@@ -914,7 +924,9 @@ pub fn parse_size_to_bytes(size: &str) -> i64 {
         Some(_) => return -1,
     };
     let result = (number * multiplier).round();
-    if result.is_finite() && result <= i64::MAX as f64 {
+    // `i64::MAX as f64` is 2^63, which `as i64` saturates to instead of
+    // overflowing; the C# checked cast returns -1 there.
+    if result.is_finite() && result >= 0.0 && result < i64::MAX as f64 {
         result as i64
     } else {
         -1

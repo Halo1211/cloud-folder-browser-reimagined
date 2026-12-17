@@ -27,6 +27,23 @@ fn folder_links_parse_root_and_selected_nodes_without_network_access() {
 }
 
 #[test]
+fn links_with_a_trailing_slash_parse() {
+    // The C# splits the path with RemoveEmptyEntries, so a pasted link with a
+    // trailing slash is valid.
+    let folder = must(parse_folder_link(
+        "https://mega.nz/folder/sampleShareId/#AQIDBAUGBwgJCgsMDQ4PEA",
+    ));
+    assert_eq!(folder.share_id, "sampleShareId");
+    let full_key: Vec<u8> = (1..=32).collect();
+    let encoded =
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &full_key);
+    let file = must(parse_file_link(&format!(
+        "https://mega.nz/file/file1/#{encoded}"
+    )));
+    assert_eq!(file.id, "file1");
+}
+
+#[test]
 fn file_links_parse_file_key_iv_and_meta_mac_without_network_access() {
     let full_key: Vec<u8> = (1..=32).collect();
     let encoded =

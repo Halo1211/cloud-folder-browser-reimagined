@@ -269,7 +269,7 @@ fn add_resources(folder: &mut CloudFolder, resources: &[Resource]) {
             file.public_url.clone_from(&item.public_url);
             folder.size_top_directory_only =
                 folder.size_top_directory_only.saturating_add(file.size);
-            folder.files.push(file);
+            folder.add_file(file);
         }
     }
 }

@@ -26,9 +26,11 @@ pub struct FileLinkParts {
 pub fn parse_folder_link(link: &str) -> Result<FolderLinkParts> {
     let url = Url::parse(link)
         .map_err(|error| MegaError::invalid_data(format!("invalid MEGA folder link: {error}")))?;
+    // A trailing slash adds an empty segment; the C# splits with
+    // RemoveEmptyEntries.
     let path: Vec<_> = url
         .path_segments()
-        .map(Iterator::collect)
+        .map(|segments| segments.filter(|part| !part.is_empty()).collect())
         .unwrap_or_default();
     let fragment = url.fragment().unwrap_or_default();
     let fragment_parts: Vec<_> = fragment
@@ -71,9 +73,11 @@ pub fn parse_folder_link(link: &str) -> Result<FolderLinkParts> {
 pub fn parse_file_link(link: &str) -> Result<FileLinkParts> {
     let url = Url::parse(link)
         .map_err(|error| MegaError::invalid_data(format!("invalid MEGA file link: {error}")))?;
+    // A trailing slash adds an empty segment; the C# splits with
+    // RemoveEmptyEntries.
     let path: Vec<_> = url
         .path_segments()
-        .map(Iterator::collect)
+        .map(|segments| segments.filter(|part| !part.is_empty()).collect())
         .unwrap_or_default();
     let fragment = url.fragment().unwrap_or_default();
     let fragment_parts: Vec<_> = fragment

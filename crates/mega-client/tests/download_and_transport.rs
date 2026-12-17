@@ -119,7 +119,9 @@ fn client_downloads_a_file_link_through_the_injected_transport() {
         must(serde_json::from_str(&transport.request_bodies.borrow()[0]));
     assert_eq!(request[0]["a"], "g");
     assert_eq!(request[0]["g"], 1);
-    assert_eq!(request[0]["n"], "file1");
+    // A plain file link addresses the public handle, not the account node.
+    assert_eq!(request[0]["p"], "file1");
+    assert_eq!(request[0]["n"], serde_json::Value::Null);
     assert_eq!(
         transport.requested_urls.borrow()[1],
         "https://download.invalid/object"
@@ -176,6 +178,23 @@ fn logout_sends_the_session_request_and_clears_the_token() {
     must(client.login_with_session_token(must(SessionToken::new("offline-session", vec![0; 16]))));
 
     must(client.logout());
+
+    assert!(!client.is_logged_in());
+    assert!(client.session_token().is_none());
+    let request: serde_json::Value = must(serde_json::from_str(
+        &client.transport().request_bodies.borrow()[0],
+    ));
+    // "sml" is the logout command; "s" is not.
+    assert_eq!(request[0]["a"], "sml");
+}
+
+#[test]
+fn a_failed_logout_still_clears_the_local_session() {
+    let transport = FakeTransport::new([r#"[-18]"#.to_owned()], []);
+    let mut client = MegaClient::new(transport);
+    must(client.login_with_session_token(must(SessionToken::new("offline-session", vec![0; 16]))));
+
+    assert!(client.logout().is_err());
 
     assert!(!client.is_logged_in());
     assert!(client.session_token().is_none());

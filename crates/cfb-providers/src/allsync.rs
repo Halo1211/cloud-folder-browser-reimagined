@@ -599,7 +599,7 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> Result<CloudFolder, Pro
         parent_folder.size_top_directory_only = parent_folder
             .size_top_directory_only
             .saturating_add(file.size);
-        parent_folder.files.push(file);
+        parent_folder.add_file(file);
     }
     fn attach_children(
         path: &str,

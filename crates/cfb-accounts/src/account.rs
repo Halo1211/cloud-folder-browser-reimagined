@@ -65,6 +65,25 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn a_transient_read_error_does_not_look_like_an_empty_store() -> Result<(), AccountError> {
+        let directory = tempfile::tempdir()?;
+        // A directory at the store path makes the read fail with a
+        // non-NotFound error.
+        let path = directory.path().join("accounts.json");
+        std::fs::create_dir(&path)?;
+        let store = CloudAccountStore::new(
+            &path,
+            Arc::new(crate::secret::AesGcmSecretProtector::new(&[7_u8; 32])?),
+        )?;
+
+        assert!(
+            store.get_all().is_err(),
+            "an unreadable store must not be reported as empty"
+        );
+        Ok(())
+    }
 }
 
 /// A user-visible cloud account.
@@ -254,7 +273,7 @@ impl CloudAccountStore {
     /// Returns every stored profile, in file order.
     pub fn get_all(&self) -> Result<Vec<CloudAccountProfile>, AccountError> {
         let mut state = self.lock()?;
-        let persisted = self.load_persisted(&mut state);
+        let persisted = self.load_persisted(&mut state)?;
         Ok(persisted
             .iter()
             .map(|account| self.to_profile(account))
@@ -287,7 +306,7 @@ impl CloudAccountStore {
         }
 
         let mut state = self.lock()?;
-        let mut accounts = self.load_persisted(&mut state);
+        let mut accounts = self.load_persisted(&mut state)?;
         if make_active || profile.is_active {
             for account in accounts
                 .iter_mut()
@@ -363,7 +382,7 @@ impl CloudAccountStore {
     /// Activates the account `id` for `provider`.
     pub fn set_active(&self, provider: CloudAccountProvider, id: Uuid) -> Result<(), AccountError> {
         let mut state = self.lock()?;
-        let mut accounts = self.load_persisted(&mut state);
+        let mut accounts = self.load_persisted(&mut state)?;
         if !accounts
             .iter()
             .any(|account| account.provider == provider && account.id == id)
@@ -383,7 +402,7 @@ impl CloudAccountStore {
     /// account of the same provider becomes active.
     pub fn remove(&self, id: Uuid) -> Result<(), AccountError> {
         let mut state = self.lock()?;
-        let mut accounts = self.load_persisted(&mut state);
+        let mut accounts = self.load_persisted(&mut state)?;
         let Some(index) = accounts.iter().position(|account| account.id == id) else {
             return Ok(());
         };
@@ -413,19 +432,23 @@ impl CloudAccountStore {
         self.state.lock().map_err(|_| AccountError::LockPoisoned)
     }
 
-    fn load_persisted(&self, state: &mut StoreState) -> Vec<PersistedAccount> {
-        if !self.file_path.exists() {
-            return Vec::new();
-        }
-        let Ok(json) = std::fs::read_to_string(&self.file_path) else {
-            self.preserve_unreadable_file(state);
-            return Vec::new();
+    fn load_persisted(
+        &self,
+        state: &mut StoreState,
+    ) -> Result<Vec<PersistedAccount>, AccountError> {
+        let json = match std::fs::read_to_string(&self.file_path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            // A transient read error (sharing violation, permissions) must not
+            // look like an empty store: the next save would drop every account.
+            Err(error) => return Err(AccountError::Io(error)),
         };
         match serde_json::from_str::<Vec<Option<PersistedAccount>>>(&json) {
-            Ok(accounts) => accounts.into_iter().flatten().collect(),
+            Ok(accounts) => Ok(accounts.into_iter().flatten().collect()),
             Err(_) => {
+                // Corrupt JSON is preserved aside and treated as empty.
                 self.preserve_unreadable_file(state);
-                Vec::new()
+                Ok(Vec::new())
             }
         }
     }

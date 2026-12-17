@@ -126,6 +126,14 @@ impl<'de> Deserialize<'de> for ResourceList {
         struct Embedded {
             #[serde(default)]
             items: Vec<Resource>,
+            // The real API nests the paging fields here, not at the top
+            // level; dropping them silently truncated folder listings.
+            #[serde(default)]
+            total: Option<u64>,
+            #[serde(default)]
+            limit: Option<u32>,
+            #[serde(default)]
+            offset: Option<u32>,
         }
 
         #[derive(Deserialize, Default)]
@@ -149,11 +157,21 @@ impl<'de> Deserialize<'de> for ResourceList {
         }
 
         let value = Helper::deserialize(deserializer)?;
-        let items = value
-            .embedded
-            .map(|embedded| embedded.items)
-            .filter(|items| !items.is_empty())
-            .unwrap_or(value.items);
+        let (embedded_items, embedded_total, embedded_limit, embedded_offset) = match value.embedded
+        {
+            Some(embedded) => (
+                embedded.items,
+                embedded.total,
+                embedded.limit,
+                embedded.offset,
+            ),
+            None => (Vec::new(), None, None, None),
+        };
+        let items = if embedded_items.is_empty() {
+            value.items
+        } else {
+            embedded_items
+        };
         Ok(Self {
             sort: value.sort,
             public_key: value.public_key,
@@ -161,9 +179,9 @@ impl<'de> Deserialize<'de> for ResourceList {
             name: value.name,
             created: value.created,
             modified: value.modified,
-            total: value.total,
-            limit: value.limit,
-            offset: value.offset,
+            total: embedded_total.unwrap_or(value.total),
+            limit: embedded_limit.unwrap_or(value.limit),
+            offset: embedded_offset.unwrap_or(value.offset),
             items,
         })
     }

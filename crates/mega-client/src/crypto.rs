@@ -111,10 +111,23 @@ pub fn extract_file_key_parts(full_key: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<
 }
 
 pub fn encrypt_attributes(name: &str, key: &[u8]) -> Result<Vec<u8>> {
+    encrypt_attributes_with(name, None, key)
+}
+
+/// Like [`encrypt_attributes`], but keeps the node's original serialized
+/// `fingerprint` (the C# `EncryptAttributes(Attributes, key)`), so an imported
+/// node keeps its modification time and CRC metadata.
+pub fn encrypt_attributes_with(
+    name: &str,
+    fingerprint: Option<&str>,
+    key: &[u8],
+) -> Result<Vec<u8>> {
     if name.is_empty() {
         return Err(MegaError::invalid_data("MEGA node name cannot be empty"));
     }
-    let attributes = serde_json::to_vec(&Attributes::new(name))
+    let mut node_attributes = Attributes::new(name);
+    node_attributes.fingerprint = fingerprint.map(str::to_owned);
+    let attributes = serde_json::to_vec(&node_attributes)
         .map_err(|error| MegaError::new(format!("could not serialize node attributes: {error}")))?;
     let mut plaintext = Vec::with_capacity(4 + attributes.len() + 16);
     plaintext.extend_from_slice(b"MEGA");
@@ -236,13 +249,20 @@ fn transform_key(data: &[u8], key: &[u8], decrypt: bool) -> Result<Vec<u8>> {
 }
 
 fn legacy_password_bytes(password: &str) -> Vec<u8> {
+    // C# `ToBytesPassword` packs the UTF-16 chars into big-endian 32-bit
+    // words with the full char value shifted in, so bits 8-15 of a char land
+    // in the previous byte (for backwards compatibility). Keeping only the
+    // low byte would differ for any character above U+00FF.
     let characters: Vec<u16> = password.encode_utf16().collect();
     let mut bytes = Vec::with_capacity(characters.len().div_ceil(4) * 4);
     for group in characters.chunks(4) {
-        for index in 0..4 {
-            let value = group.get(index).copied().unwrap_or_default();
-            bytes.push(value as u8);
-        }
+        let word = group
+            .iter()
+            .enumerate()
+            .fold(0_u32, |word, (index, character)| {
+                word | (u32::from(*character) << (24 - index * 8))
+            });
+        bytes.extend_from_slice(&word.to_be_bytes());
     }
     bytes
 }
@@ -305,4 +325,20 @@ fn prepare_password_key(data: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Ok(key.to_vec())
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::legacy_password_bytes;
+
+    #[test]
+    fn password_bytes_match_the_csharp_word_packing() {
+        // C# packs UTF-16 chars into big-endian 32-bit words; a char above
+        // U+00FF spills into the previous byte instead of being truncated.
+        assert_eq!(
+            legacy_password_bytes("ab\u{100}d"),
+            vec![0x61, 0x63, 0x00, 0x64]
+        );
+        assert_eq!(legacy_password_bytes("abc"), vec![0x61, 0x62, 0x63, 0x00]);
+    }
 }

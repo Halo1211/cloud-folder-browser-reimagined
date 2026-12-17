@@ -247,8 +247,9 @@ pub struct DownloadConfig {
     pub max_retries: u32,
     pub retry_delay: Duration,
     pub bandwidth_limit_kib_per_second: u64,
-    /// Allowed fractional difference between the expected and received size.
-    /// `0.01` permits a 1% discrepancy, matching the legacy tolerance setting.
+    /// Minimum accepted size ratio for a finished MEGA download (the legacy
+    /// `CheckFileSizeError`): `0.999` means the sizes must match within 0.1%.
+    /// Clamped to `0.0..=1.0`; `0.0` disables the guard.
     pub check_file_size_error: f64,
     /// Applies the legacy minimum-size tolerance to native MEGA downloads.
     pub check_downloaded_file_size: bool,
@@ -272,7 +273,8 @@ impl Default for DownloadConfig {
             max_retries: 4,
             retry_delay: Duration::from_secs(1),
             bandwidth_limit_kib_per_second: 0,
-            check_file_size_error: 0.0,
+            // The C# default: sizes must match within 0.1%.
+            check_file_size_error: 0.999,
             check_downloaded_file_size: true,
             validate_remote_checksums: true,
             record_sha256: true,

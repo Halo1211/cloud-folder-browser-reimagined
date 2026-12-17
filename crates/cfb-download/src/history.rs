@@ -251,8 +251,31 @@ struct PersistedHistoryEntry {
     effective_route_id: String,
     #[serde(default)]
     effective_route_name: String,
-    #[serde(default = "now_utc")]
+    #[serde(default = "now_utc", deserialize_with = "deserialize_timestamp")]
     updated_utc: DateTime<Utc>,
+}
+
+/// Reads what Json.NET wrote for `DateTime`: RFC 3339 with an offset, but
+/// also naïve timestamps for `Unspecified`/`MinValue` kinds. One odd value
+/// must not make the whole history file unreadable.
+fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value
+        .as_deref()
+        .and_then(parse_timestamp)
+        .unwrap_or_else(now_utc))
+}
+
+fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
+    if let Ok(date) = DateTime::parse_from_rfc3339(text) {
+        return Some(date.with_timezone(&Utc));
+    }
+    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .map(|date| date.and_utc())
 }
 
 struct HistoryState {
@@ -350,7 +373,14 @@ impl DownloadHistoryStore {
             }
             clone.updated_utc = Utc::now();
             match updated.iter_mut().find(|existing| existing.id == clone.id) {
-                Some(existing) => *existing = clone.clone(),
+                Some(existing) => {
+                    // Status updates carry no digest; keep the one recorded
+                    // by an earlier completed write (C# PrepareHistoryEntry).
+                    if clone.sha256.is_empty() {
+                        clone.sha256.clone_from(&existing.sha256);
+                    }
+                    *existing = clone.clone();
+                }
                 None => updated.push(clone.clone()),
             }
             normalized.push(clone);

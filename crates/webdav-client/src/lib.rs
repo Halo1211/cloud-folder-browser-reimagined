@@ -164,6 +164,9 @@ impl Client {
             user_agent: None,
             http: reqwest::Client::builder()
                 .timeout(DEFAULT_REQUEST_TIMEOUT)
+                // The C# handler kept cookies across requests (sessions,
+                // Cloudflare); reqwest only does with an explicit store.
+                .cookie_store(true)
                 .build()?,
         })
     }
@@ -246,7 +249,7 @@ impl Client {
             )
         };
         root = root
-            .join(&encode_path(&target_path))
+            .join(&encode_plain_path(&target_path))
             .map_err(|error| WebDavError::InvalidInput(error.to_string()))?;
         if append_trailing_slash && !root.path().ends_with('/') {
             let new_path = format!("{}/", root.path());
@@ -304,7 +307,9 @@ impl Client {
 
     /// Downloads a file and returns its bytes.
     pub async fn download(&self, path: &str) -> Result<Vec<u8>, WebDavError> {
-        self.download_with_headers(path, None).await
+        // The C# client accepts a server that answers with partial content.
+        self.download_with_headers(path, None, &[StatusCode::OK, StatusCode::PARTIAL_CONTENT])
+            .await
     }
 
     /// Downloads a byte range (inclusive endpoints), returning the response bytes.
@@ -327,7 +332,10 @@ impl Client {
             HeaderValue::from_static("f"),
         );
         headers.insert(reqwest::header::RANGE, range);
-        self.download_with_headers(path, Some(headers)).await
+        // A range request must be answered with 206: a 200 would be the whole
+        // file and would silently corrupt the assembled download.
+        self.download_with_headers(path, Some(headers), &[StatusCode::PARTIAL_CONTENT])
+            .await
     }
 
     /// Downloads a file or inclusive byte range directly into an async writer.
@@ -580,6 +588,7 @@ impl Client {
         &self,
         path: &str,
         additional_headers: Option<HeaderMap>,
+        allowed: &[StatusCode],
     ) -> Result<Vec<u8>, WebDavError> {
         let url = self.get_server_url(path, false).await?;
         let mut headers = HeaderMap::new();
@@ -592,9 +601,7 @@ impl Client {
             headers.extend(extra);
         }
         let response = self.send(Method::GET, url, headers, None).await?;
-        if response.status() != StatusCode::OK {
-            return Err(status_error(response, "Failed retrieving file.", false).await);
-        }
+        let response = ensure_allowed(response, allowed, "Failed retrieving file.").await?;
         Ok(response.bytes().await?.to_vec())
     }
 
@@ -634,7 +641,8 @@ impl Client {
         let response = self.send(method, source_url, headers, Some(body)).await?;
         ensure_allowed(
             response,
-            &[StatusCode::OK, StatusCode::CREATED],
+            // 204: the destination already existed and was overwritten.
+            &[StatusCode::OK, StatusCode::CREATED, StatusCode::NO_CONTENT],
             if is_move {
                 "Failed moving file."
             } else {
@@ -671,7 +679,7 @@ impl Client {
     fn shared_url(&self, path: &str) -> Result<Url, WebDavError> {
         let base = self.base_path.trim_end_matches('/');
         let normalized_path = path.replace('\\', "/");
-        let encoded_path = encode_path(&normalized_path);
+        let encoded_path = encode_plain_path(&normalized_path);
         let joined = if encoded_path.trim_matches('/').is_empty() {
             if base.is_empty() {
                 "/".to_owned()
@@ -915,8 +923,11 @@ fn same_resource(parent: &Url, href: &str) -> bool {
     let Ok(resolved) = resolved else {
         return false;
     };
-    percent_decode(resolved.path().trim_end_matches('/'))
-        .eq_ignore_ascii_case(&percent_decode(parent.path().trim_end_matches('/')))
+    // Like the C# full-URL comparison: same host, same query, same path.
+    same_origin(parent, &resolved)
+        && resolved.query() == parent.query()
+        && percent_decode(resolved.path().trim_end_matches('/'))
+            .eq_ignore_ascii_case(&percent_decode(parent.path().trim_end_matches('/')))
 }
 
 fn join_resource(parent: &str, name: &str) -> String {
@@ -927,13 +938,25 @@ fn join_resource(parent: &str, name: &str) -> String {
     )
 }
 
+/// Encodes a path that may already contain percent escapes (an href).
 fn encode_path(path: &str) -> String {
+    encode_path_with(path, true)
+}
+
+/// Encodes a caller-supplied path: it is plain text, so a literal `%` is
+/// escaped too (a folder named `100%41` must not address `100A`).
+fn encode_plain_path(path: &str) -> String {
+    encode_path_with(path, false)
+}
+
+fn encode_path_with(path: &str, keep_escapes: bool) -> String {
     let bytes = path.as_bytes();
     let mut encoded = String::with_capacity(path.len());
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
-        if byte == b'%'
+        if keep_escapes
+            && byte == b'%'
             && index + 2 < bytes.len()
             && bytes[index + 1].is_ascii_hexdigit()
             && bytes[index + 2].is_ascii_hexdigit()

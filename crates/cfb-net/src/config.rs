@@ -203,7 +203,8 @@ impl NetworkConfiguration {
             url.scheme(),
             "http" | "https" | "socks4" | "socks4a" | "socks5"
         ) || url.host_str().is_none()
-            || url.port_or_known_default().is_none()
+            // Port 0 is not a usable proxy port (the C# validator rejects it).
+            || url.port_or_known_default().is_none_or(|port| port == 0)
             || !url.username().is_empty()
             || url.password().is_some()
             || !matches!(url.path(), "" | "/")
@@ -400,11 +401,22 @@ impl AppHttpClientFactory {
             ProxyMode::Direct => builder = builder.no_proxy(),
             ProxyMode::System => builder = crate::apply_system_proxy(builder),
             ProxyMode::Custom => {
-                let proxy_uri = NetworkConfiguration::custom_proxy(&configuration.proxy_url)?;
-                let proxy_uri = proxy_uri.to_string();
+                let mut proxy_url = NetworkConfiguration::custom_proxy(&configuration.proxy_url)?;
                 let bypass_local = configuration.bypass_proxy_for_local;
                 let proxy_username = configuration.proxy_username.trim().to_owned();
                 let proxy_password = configuration.proxy_password.clone();
+                // reqwest only applies basic_auth to HTTP proxies; the SOCKS
+                // handshake authenticates from the proxy URI's userinfo.
+                let socks = matches!(proxy_url.scheme(), "socks4" | "socks4a" | "socks5");
+                if socks && !proxy_username.is_empty() {
+                    proxy_url
+                        .set_username(&proxy_username)
+                        .map_err(|()| NetworkConfigurationError::InvalidProxy)?;
+                    proxy_url
+                        .set_password(Some(&proxy_password))
+                        .map_err(|()| NetworkConfigurationError::InvalidProxy)?;
+                }
+                let proxy_uri = proxy_url.to_string();
                 let mut proxy = Proxy::custom(move |target| {
                     if bypass_local && is_local_target(target) {
                         None
@@ -412,7 +424,7 @@ impl AppHttpClientFactory {
                         Some(proxy_uri.clone())
                     }
                 });
-                if !proxy_username.is_empty() {
+                if !socks && !proxy_username.is_empty() {
                     proxy = proxy.basic_auth(&proxy_username, &proxy_password);
                 }
                 builder = builder.proxy(proxy);
@@ -452,7 +464,12 @@ fn prune_idle_host_semaphores(
     semaphores: &mut HashMap<String, std::sync::Arc<Semaphore>>,
     limit: usize,
 ) {
-    semaphores.retain(|_, semaphore| semaphore.available_permits() < limit);
+    semaphores.retain(|_, semaphore| {
+        // A clone may already be queued on this semaphore outside the map;
+        // evicting it would let a second semaphore for the same host run
+        // past the per-host cap.
+        std::sync::Arc::strong_count(semaphore) > 1 || semaphore.available_permits() < limit
+    });
 }
 
 impl From<Client> for AppHttpClient {
@@ -548,7 +565,9 @@ impl AppHttpResponse {
     }
 }
 
-fn is_local_target(target: &Url) -> bool {
+/// True for hosts a proxy should usually bypass (loopback, private, local
+/// names). Shared so every crate classifies a target the same way.
+pub fn is_local_target(target: &Url) -> bool {
     let Some(host) = target.host_str() else {
         return false;
     };

@@ -27,10 +27,23 @@ pub struct ReqwestTransport {
     client: HttpClient,
 }
 
+impl ReqwestTransport {
+    /// Uses an existing blocking client, e.g. one that already carries the
+    /// application's proxy and DNS settings.
+    pub fn with_client(client: HttpClient) -> Self {
+        Self { client }
+    }
+}
+
 impl Default for ReqwestTransport {
     fn default() -> Self {
         Self {
-            client: HttpClient::new(),
+            // A stalled server must not block the caller forever; API calls
+            // also get a total timeout, downloads only a connect timeout.
+            client: HttpClient::builder()
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_default(),
         }
     }
 }
@@ -39,6 +52,7 @@ impl MegaTransport for ReqwestTransport {
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
         self.client
             .post(url)
+            .timeout(std::time::Duration::from_secs(100))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_owned())
             .send()
@@ -179,9 +193,12 @@ impl<T: MegaTransport> MegaClient<T> {
 
     pub fn logout(&mut self) -> Result<()> {
         self.require_session()?;
-        self.api_request(json!({"a": "s"}), &[])?;
+        // "sml" is the logout action ("s" is not); the local session is
+        // cleared even when the server call fails, so the user is not left
+        // logged in.
+        let result = self.api_request(json!({"a": "sml"}), &[]);
         self.session = None;
-        Ok(())
+        result.map(|_| ())
     }
 
     pub fn get_nodes_from_link(&mut self, link: &str) -> Result<Vec<PublicNode>> {
@@ -256,7 +273,7 @@ impl<T: MegaTransport> MegaClient<T> {
         self.require_session()?;
         let parts = parse_file_link(link)?;
         let extra_query = share_id.map_or_else(Vec::new, |id| vec![("n", id)]);
-        let response = self.api_request(json!({"a": "g", "g": 1, "n": parts.id}), &extra_query)?;
+        let response = self.api_request(file_link_request(&parts.id, share_id), &extra_query)?;
         let download_url = required_string(&response, "g")?;
         let size = response
             .get("s")
@@ -283,7 +300,7 @@ impl<T: MegaTransport> MegaClient<T> {
         self.require_session()?;
         let parts = parse_file_link(link)?;
         let extra_query = share_id.map_or_else(Vec::new, |id| vec![("n", id)]);
-        let response = self.api_request(json!({"a": "g", "g": 1, "n": parts.id}), &extra_query)?;
+        let response = self.api_request(file_link_request(&parts.id, share_id), &extra_query)?;
         let size = response
             .get("s")
             .and_then(Value::as_u64)
@@ -342,6 +359,18 @@ impl<T: MegaTransport> MegaClient<T> {
                     )));
                 }
             };
+            // MEGA sometimes answers with a bare integer result code.
+            if let Some(code) = value.as_i64() {
+                if code == -3 && attempt + 1 < RETRY_ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 3 / 2).min(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                if code != 0 {
+                    return Err(MegaError::new(format!("MEGA API response: {code}")));
+                }
+                return Ok(value);
+            }
             let first = value
                 .as_array()
                 .and_then(|array| array.first())
@@ -368,6 +397,20 @@ pub struct FileInfo {
     pub name: String,
     pub size: u64,
     pub attributes: crate::crypto::Attributes,
+}
+
+/// The `g` request for a file link: a plain link addresses the public handle
+/// (`p`), a file inside a folder share the node handle (`n`) plus the share id
+/// in the query string.
+fn file_link_request(id: &str, share_id: Option<&str>) -> Value {
+    let mut request = serde_json::Map::new();
+    request.insert("a".into(), Value::String("g".into()));
+    request.insert("g".into(), Value::from(1));
+    request.insert(
+        if share_id.is_some() { "n" } else { "p" }.into(),
+        Value::String(id.to_owned()),
+    );
+    Value::Object(request)
 }
 
 fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
