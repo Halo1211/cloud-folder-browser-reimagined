@@ -78,6 +78,26 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<crate::model::CloudImportResult, String>,
     },
+    /// Result of building the transfer queue in the background.
+    TransfersStarted {
+        request_id: u64,
+        result: Result<Vec<crate::model::TransferJob>, String>,
+    },
+    /// Result of encrypting a settings backup (the key derivation is slow).
+    SettingsBackupExported {
+        request_id: u64,
+        result: Result<Vec<u8>, String>,
+    },
+    /// Result of previewing an encrypted settings backup.
+    SettingsBackupPreviewed {
+        request_id: u64,
+        result: Result<crate::model::BackupPreview, String>,
+    },
+    /// Result of importing an encrypted settings backup.
+    SettingsBackupImported {
+        request_id: u64,
+        result: Result<Box<Snapshot>, String>,
+    },
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

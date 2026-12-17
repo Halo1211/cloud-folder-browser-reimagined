@@ -31,6 +31,15 @@ pub enum Dialog {
     DownloadsFinished(downloads_finished::DownloadsFinishedState),
 }
 
+/// Unique id per dialog instance. Dialogs are a stack and the same type can
+/// be open twice (for example two Sync results); sharing one egui id would
+/// deliver a click to both of them.
+pub fn next_dialog_instance() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut current = std::mem::take(&mut app.dialogs);
     let mut next = Vec::with_capacity(current.len());

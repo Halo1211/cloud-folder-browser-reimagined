@@ -63,26 +63,25 @@ pub fn pausable_job_ids(jobs: &[TransferJob]) -> Vec<String> {
 }
 
 fn transfer_tree(rows: &[ComparisonRow]) -> Vec<FileNode> {
-    fn find_folder_mut<'a>(nodes: &'a mut Vec<FileNode>, path: &str) -> Option<&'a mut FileNode> {
-        let id = format!("folder:{path}");
-        for node in nodes {
-            if node.id == id {
-                return Some(node);
-            }
-            if let Some(found) = find_folder_mut(&mut node.children, path) {
-                return Some(found);
-            }
-        }
-        None
+    use std::collections::HashMap;
+
+    // Assembly by index keeps this linear: a folder path resolves through the
+    // map instead of rescanning the growing tree for every row (quadratic with
+    // a few thousand files).
+    enum Entry {
+        Folder {
+            node: FileNode,
+            children: Vec<usize>,
+        },
+        File(FileNode),
     }
 
-    fn ensure_folder(roots: &mut Vec<FileNode>, path: &str) {
-        if find_folder_mut(roots, path).is_some() {
-            return;
-        }
-        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-        let name = segments.last().copied().unwrap_or(path);
-        let folder = FileNode {
+    fn folder_node(path: &str) -> FileNode {
+        let name = path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(path);
+        FileNode {
             id: format!("folder:{path}"),
             name: name.into(),
             kind: NodeKind::Folder,
@@ -91,19 +90,54 @@ fn transfer_tree(rows: &[ComparisonRow]) -> Vec<FileNode> {
             size_bytes: 0,
             check_state: Some(crate::model::CheckState::Checked),
             children: Vec::new(),
-        };
-        if segments.len() <= 1 {
-            roots.push(folder);
-            return;
-        }
-        let parent_path = format!("/{}", segments[..segments.len() - 1].join("/"));
-        ensure_folder(roots, &parent_path);
-        if let Some(parent) = find_folder_mut(roots, &parent_path) {
-            parent.children.push(folder);
         }
     }
 
-    let mut roots = Vec::new();
+    fn ensure_folder(
+        path: &str,
+        entries: &mut Vec<Option<Entry>>,
+        folder_index: &mut HashMap<String, usize>,
+        roots: &mut Vec<usize>,
+    ) -> usize {
+        if let Some(index) = folder_index.get(path) {
+            return *index;
+        }
+        let index = entries.len();
+        entries.push(Some(Entry::Folder {
+            node: folder_node(path),
+            children: Vec::new(),
+        }));
+        folder_index.insert(path.to_owned(), index);
+        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        if segments.len() <= 1 {
+            roots.push(index);
+        } else {
+            let parent_path = format!("/{}", segments[..segments.len() - 1].join("/"));
+            let parent = ensure_folder(&parent_path, entries, folder_index, roots);
+            if let Some(Some(Entry::Folder { children, .. })) = entries.get_mut(parent) {
+                children.push(index);
+            }
+        }
+        index
+    }
+
+    fn build(index: usize, entries: &mut Vec<Option<Entry>>) -> Option<FileNode> {
+        match entries.get_mut(index)?.take()? {
+            Entry::Folder { mut node, children } => {
+                for child in children {
+                    if let Some(child) = build(child, entries) {
+                        node.children.push(child);
+                    }
+                }
+                Some(node)
+            }
+            Entry::File(file) => Some(file),
+        }
+    }
+
+    let mut entries: Vec<Option<Entry>> = Vec::new();
+    let mut folder_index: HashMap<String, usize> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
     for row in rows {
         if row.action == SyncPlanAction::Skip {
             continue;
@@ -133,16 +167,21 @@ fn transfer_tree(rows: &[ComparisonRow]) -> Vec<FileNode> {
             check_state: Some(crate::model::CheckState::Checked),
             children: Vec::new(),
         };
+        let file_index = entries.len();
+        entries.push(Some(Entry::File(file)));
         if dir == "/" {
-            roots.push(file);
+            roots.push(file_index);
         } else {
-            ensure_folder(&mut roots, dir);
-            if let Some(folder) = find_folder_mut(&mut roots, dir) {
-                folder.children.push(file);
+            let folder = ensure_folder(dir, &mut entries, &mut folder_index, &mut roots);
+            if let Some(Some(Entry::Folder { children, .. })) = entries.get_mut(folder) {
+                children.push(file_index);
             }
         }
     }
     roots
+        .into_iter()
+        .filter_map(|index| build(index, &mut entries))
+        .collect()
 }
 
 pub(crate) fn status_from(event: &str) -> Option<DownloadJobStatus> {
@@ -158,6 +197,9 @@ pub(crate) fn status_from(event: &str) -> Option<DownloadJobStatus> {
 }
 
 pub struct SyncResultsState {
+    /// Distinguishes stacked instances of this dialog (they share one id
+    /// otherwise, and a click would reach both).
+    pub instance_id: u64,
     pub queue: Vec<TransferJob>,
     pub tree: FileTree,
     pub filter: String,
@@ -191,6 +233,7 @@ impl SyncResultsState {
         let mut tree = FileTree::new(true);
         tree.set_data(&transfer_tree(&rows), false, false);
         let mut state = Self {
+            instance_id: crate::ui::dialogs::next_dialog_instance(),
             queue,
             tree,
             filter: String::new(),
@@ -244,9 +287,24 @@ impl SyncResultsState {
                 );
             }
             None => {
-                if self.queue.is_empty() {
-                    self.progress_label = "No transfer started yet".into();
-                }
+                // Never leave the last job's progress line frozen on screen.
+                self.progress_label = if self.queue.is_empty() {
+                    "No transfer started yet".into()
+                } else if self
+                    .queue
+                    .iter()
+                    .any(|job| job.status == DownloadJobStatus::Paused)
+                {
+                    "Downloads paused".into()
+                } else if self
+                    .queue
+                    .iter()
+                    .any(|job| job.status == DownloadJobStatus::Queued)
+                {
+                    "Waiting to start".into()
+                } else {
+                    "All transfers finished".into()
+                };
             }
         }
     }
@@ -263,7 +321,19 @@ impl SyncResultsState {
             }
             job.bytes_per_second = event.bytes_per_second;
             job.eta_seconds = event.eta_seconds.unwrap_or(0);
-            job.error.clone_from(&event.error);
+            // A plain progress event carries no error; only clear a stored one
+            // when the job is active or succeeded (the backend does the same),
+            // so a failed job keeps its message.
+            if !event.error.is_empty() {
+                job.error.clone_from(&event.error);
+            } else if matches!(
+                job.status,
+                DownloadJobStatus::Queued
+                    | DownloadJobStatus::Downloading
+                    | DownloadJobStatus::Completed
+            ) {
+                job.error.clear();
+            }
         }
         self.update_progress_label();
     }
@@ -279,54 +349,55 @@ pub fn show(
     let width = (ctx.available_rect().width() - 80.0).min(1180.0);
     let mut keep = true;
     let mut confirm = state.import_confirm.take();
-    let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
-        ui.set_width(width);
-        // Never grow past the window: the queue table below takes only what
-        // is left after the workspace, so its rows can never be clipped by
-        // the window edge.
-        ui.set_max_height((ctx.available_rect().height() - 24.0).max(240.0));
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Sync results")
-                    .size(16.0)
-                    .strong()
-                    .color(p.text),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::ui::dialogs::close_button(ui, &p) {
-                    keep = false;
-                }
-                if ui.add(crate::ui::subtle_button("Settings", &p)).clicked() {
-                    opened.push(Dialog::Settings(
-                        crate::ui::dialogs::settings::SettingsState::new(app),
-                    ));
-                }
+    let modal =
+        egui::Modal::new(egui::Id::new(("sync-results", state.instance_id))).show(ctx, |ui| {
+            ui.set_width(width);
+            // Never grow past the window: the queue table below takes only what
+            // is left after the workspace, so its rows can never be clipped by
+            // the window edge.
+            ui.set_max_height((ctx.available_rect().height() - 24.0).max(240.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Sync results")
+                        .size(16.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui::dialogs::close_button(ui, &p) {
+                        keep = false;
+                    }
+                    if ui.add(crate::ui::subtle_button("Settings", &p)).clicked() {
+                        opened.push(Dialog::Settings(
+                            crate::ui::dialogs::settings::SettingsState::new(app),
+                        ));
+                    }
+                });
             });
-        });
-        ui.separator();
+            ui.separator();
 
-        // The dialog sizes to its content: the tree column grows with the
-        // loaded rows, and the action column needs a floor to fit its buttons.
-        let workspace_height = (state.tree.preferred_height(ui) + 8.0)
-            .clamp(160.0, 440.0)
-            .max(280.0);
-        let left_width = width * 0.55;
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(left_width, workspace_height),
-                Layout::top_down(Align::Min),
-                |ui| files_panel(ui, state, &p),
-            );
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), workspace_height),
-                Layout::top_down(Align::Min),
-                |ui| actions_panel(ui, app, state, opened),
-            );
+            // The dialog sizes to its content: the tree column grows with the
+            // loaded rows, and the action column needs a floor to fit its buttons.
+            let workspace_height = (state.tree.preferred_height(ui) + 8.0)
+                .clamp(160.0, 440.0)
+                .max(280.0);
+            let left_width = width * 0.55;
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_width, workspace_height),
+                    Layout::top_down(Align::Min),
+                    |ui| files_panel(ui, state, &p),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), workspace_height),
+                    Layout::top_down(Align::Min),
+                    |ui| actions_panel(ui, app, state, opened),
+                );
+            });
+            ui.separator();
+            queue_panel(ui, app, state, &p);
         });
-        ui.separator();
-        queue_panel(ui, app, state, &p);
-    });
     if modal.should_close() {
         keep = false;
     }
@@ -335,38 +406,41 @@ pub fn show(
     let opened_confirm = state.import_confirm.take();
     if let Some((paths, preview)) = confirm.clone() {
         let mb = (preview.total_bytes as f64 / 10_000.0).round() / 100.0;
-        let modal = egui::Modal::new(egui::Id::new("import-confirm")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            crate::ui::dialogs::right_aligned_row(ui, |ui| {
-                if crate::ui::dialogs::close_button(ui, &p) {
-                    confirm = None;
-                }
-            });
-            ui.label(format!(
-                "{} new files found. Size: {mb} MB. Download?",
-                preview.file_count
-            ));
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(crate::ui::primary_button("Yes", &p)).clicked() {
-                    // Network uploads must not run inside the frame; the result
-                    // arrives as AppEvent::CloudImportReady.
-                    match &app.service {
-                        Ok(service) => {
-                            let token = app.cloud_import_request + 1;
-                            service.spawn_import_to_cloud_storage(paths.clone(), token);
-                            app.cloud_import_request = token;
-                            app.cloud_importing = true;
-                        }
-                        Err(error) => app.toast(error.clone(), true),
+        let modal = egui::Modal::new(egui::Id::new(("import-confirm", state.instance_id))).show(
+            ctx,
+            |ui| {
+                ui.set_width(420.0);
+                crate::ui::dialogs::right_aligned_row(ui, |ui| {
+                    if crate::ui::dialogs::close_button(ui, &p) {
+                        confirm = None;
                     }
-                    confirm = None;
-                }
-                if ui.add(crate::ui::subtle_button("No", &p)).clicked() {
-                    confirm = None;
-                }
-            });
-        });
+                });
+                ui.label(format!(
+                    "{} new files found. Size: {mb} MB. Download?",
+                    preview.file_count
+                ));
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(crate::ui::primary_button("Yes", &p)).clicked() {
+                        // Network uploads must not run inside the frame; the result
+                        // arrives as AppEvent::CloudImportReady.
+                        match &app.service {
+                            Ok(service) => {
+                                let token = app.cloud_import_request + 1;
+                                service.spawn_import_to_cloud_storage(paths.clone(), token);
+                                app.cloud_import_request = token;
+                                app.cloud_importing = true;
+                            }
+                            Err(error) => app.toast(error.clone(), true),
+                        }
+                        confirm = None;
+                    }
+                    if ui.add(crate::ui::subtle_button("No", &p)).clicked() {
+                        confirm = None;
+                    }
+                });
+            },
+        );
         if modal.should_close() {
             confirm = None;
         }
@@ -471,13 +545,16 @@ fn actions_panel(
     {
         import_to_cloud(app, state, opened);
     }
-    if ui
-        .add_sized(
-            [ui.available_width(), 26.0],
-            crate::ui::primary_button("Download selected files", &p),
-        )
-        .clicked()
-    {
+    let starting = app.transfers_starting;
+    let start = ui
+        .add_enabled_ui(!starting, |ui| {
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                crate::ui::primary_button("Download selected files", &p),
+            )
+        })
+        .inner;
+    if start.clicked() {
         start_transfers(app, state);
     }
     ui.add_space(6.0);
@@ -504,15 +581,19 @@ fn actions_panel(
         fill.set_width(rect.width() * (percent as f32 / 100.0));
         ui.painter().rect_filled(fill, 2.0, p.accent);
     }
-    if ui
-        .add_sized(
-            [ui.available_width(), 26.0],
-            egui::Button::new(RichText::new("Pause downloads").color(p.danger))
-                .fill(p.surface_raised)
-                .stroke(egui::Stroke::new(1.0_f32, p.danger)),
-        )
-        .clicked()
-    {
+    // Nothing to pause when no job is queued or downloading.
+    let pausable = !pausable_job_ids(&state.queue).is_empty();
+    let pause = ui
+        .add_enabled_ui(pausable, |ui| {
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::Button::new(RichText::new("Pause downloads").color(p.danger))
+                    .fill(p.surface_raised)
+                    .stroke(egui::Stroke::new(1.0_f32, p.danger)),
+            )
+        })
+        .inner;
+    if pause.clicked() {
         pause_all(app, state);
     }
 }
@@ -572,16 +653,13 @@ fn start_transfers(app: &mut App, state: &mut SyncResultsState) {
     match service.save_settings(settings) {
         Ok(saved) => {
             snapshot.settings = saved;
-            match service.start_transfers() {
-                Ok(queue) => {
-                    let count = queue.len();
-                    state.queue = queue;
-                    state.update_progress_label();
-                    app.main
-                        .set_status(format!("{count} transfer(s) queued"), Some(0.0));
-                }
-                Err(error) => app.toast(error.to_string(), true),
-            }
+            // Resolving MEGA links is network work: run it in the background
+            // and let AppEvent::TransfersStarted update the queue.
+            let token = app.transfers_request + 1;
+            app.transfers_request = token;
+            app.transfers_starting = true;
+            service.spawn_start_transfers(token);
+            state.progress_label = "Starting transfers…".into();
         }
         Err(error) => app.toast(error.to_string(), true),
     }
@@ -770,8 +848,49 @@ fn queue_panel(
 
 #[cfg(test)]
 mod tests {
-    use super::{pausable_job_ids, transfer_job_actions};
+    use super::{pausable_job_ids, transfer_job_actions, transfer_tree};
     use crate::model::{DownloadJobStatus, TransferAction, TransferJob};
+
+    #[test]
+    fn transfer_tree_nests_folders_and_keeps_row_order() {
+        use crate::model::{ComparisonRow, FileNode, SyncDifference, SyncPlanAction};
+        let row = |id: &str, path: &str, action: SyncPlanAction| ComparisonRow {
+            id: id.into(),
+            file_name: format!("{id}.jpg"),
+            cloud_path: path.into(),
+            target_name: String::new(),
+            action,
+            difference: SyncDifference::Missing,
+            reason: String::new(),
+            size_bytes: 10,
+            created_utc: String::new(),
+            modified_utc: String::new(),
+        };
+        let rows = vec![
+            row("a", "/Photos/2024/a.jpg", SyncPlanAction::Download),
+            row("b", "/Photos/b.jpg", SyncPlanAction::Download),
+            row("c", "/root.jpg", SyncPlanAction::Download),
+            row("skip", "/Photos/skip.jpg", SyncPlanAction::Skip),
+            row("d", "/Photos/2024/d.jpg", SyncPlanAction::Download),
+        ];
+        let tree = transfer_tree(&rows);
+        let names = |nodes: &[FileNode]| {
+            nodes
+                .iter()
+                .map(|node| node.name.clone())
+                .collect::<Vec<_>>()
+        };
+        // The folder comes first (created by row a), then the root file.
+        assert_eq!(names(&tree), ["Photos", "c.jpg"]);
+        let Some(photos) = tree.iter().find(|node| node.name == "Photos") else {
+            panic!("Photos folder missing");
+        };
+        assert_eq!(names(&photos.children), ["2024", "b.jpg"]);
+        let Some(year) = photos.children.iter().find(|node| node.name == "2024") else {
+            panic!("2024 folder missing");
+        };
+        assert_eq!(names(&year.children), ["a.jpg", "d.jpg"]);
+    }
 
     fn actions_for(status: DownloadJobStatus) -> Vec<TransferAction> {
         transfer_job_actions(status)

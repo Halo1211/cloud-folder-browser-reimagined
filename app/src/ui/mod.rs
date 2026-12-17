@@ -212,8 +212,12 @@ pub fn win_checkbox(
             }
         }
     }
+    // The label must stay inside the cell: with a narrow bar the columns are
+    // scaled down and full-width text would run into the next control.
+    let label_left = box_rect.right() + gap;
+    let label = ellipsize(ui, label, 13.0, (rect.right() - label_left).max(0.0));
     painter.text(
-        egui::pos2(box_rect.right() + gap, rect.center().y),
+        egui::pos2(label_left, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.0),
@@ -288,6 +292,22 @@ pub fn place_widget(
 ) -> egui::Response {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.add_sized(rect.size(), widget)
+}
+
+/// Shortens `text` with an ellipsis so it fits `max_width` at `size`.
+pub fn ellipsize(ui: &egui::Ui, text: &str, size: f32, max_width: f32) -> String {
+    if text_width(ui, text, size) <= max_width {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate = format!("{}…", chars.iter().collect::<String>());
+        if text_width(ui, &candidate, size) <= max_width {
+            return candidate;
+        }
+    }
+    String::new()
 }
 
 /// Width of `text` at `size` points, for sizing cells like the designer.

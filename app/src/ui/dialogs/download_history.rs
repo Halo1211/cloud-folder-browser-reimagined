@@ -46,21 +46,36 @@ pub enum HistoryStatusFilter {
     Status(DownloadJobStatus),
 }
 
-/// `filterHistoryEntries`: exact status match plus a case-insensitive,
-/// whitespace-trimmed file-name search.
+/// `filterHistoryEntries` as indexes into `entries`: exact status match plus
+/// a case-insensitive, whitespace-trimmed file-name search. Indexes keep the
+/// caller free to read other fields of the owning state.
+pub fn filter_history_indices(
+    entries: &[HistoryEntry],
+    status: HistoryStatusFilter,
+    query: &str,
+) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            (status == HistoryStatusFilter::All
+                || status == HistoryStatusFilter::Status(entry.status))
+                && (query.is_empty() || entry.file_name.to_lowercase().contains(&query))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// `filterHistoryEntries` as entry references.
 pub fn filter_history_entries<'a>(
     entries: &'a [HistoryEntry],
     status: HistoryStatusFilter,
     query: &str,
 ) -> Vec<&'a HistoryEntry> {
-    let query = query.trim().to_lowercase();
-    entries
-        .iter()
-        .filter(|entry| {
-            (status == HistoryStatusFilter::All
-                || status == HistoryStatusFilter::Status(entry.status))
-                && (query.is_empty() || entry.file_name.to_lowercase().contains(&query))
-        })
+    filter_history_indices(entries, status, query)
+        .into_iter()
+        .map(|index| &entries[index])
         .collect()
 }
 
@@ -354,9 +369,9 @@ impl DownloadHistoryState {
     }
 }
 
-/// `HistoryFilter` + `render()`: count readout above the grid.
-fn count_label(state: &DownloadHistoryState) -> String {
-    let visible = filter_history_entries(&state.entries, state.status, &state.query).len();
+/// `HistoryFilter` + `render()`: count readout above the grid. Takes the
+/// already filtered count so the entries are not filtered twice per frame.
+fn count_label(state: &DownloadHistoryState, visible: usize) -> String {
     if state.status == HistoryStatusFilter::All && state.query.trim().is_empty() {
         let total = state.entries.len();
         format!("{total} entr{}", if total == 1 { "y" } else { "ies" })
@@ -390,7 +405,19 @@ fn status_badge(ui: &mut egui::Ui, status: DownloadJobStatus, p: &Palette) -> bo
                     .color(status_color(status, p)),
             );
         });
-    frame.response.interact(egui::Sense::click()).clicked()
+    let response = frame.response.interact(egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, status_label(status))
+    });
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            2.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.clicked()
 }
 
 fn set_selected(selected: &mut HashSet<String>, id: &str, checked: bool) {
@@ -590,7 +617,6 @@ pub fn show(
     let _ = opened;
     let p = app.palette();
     let width = (ctx.available_rect().width() - 80.0).min(1280.0);
-    let columns = history_columns(width - 48.0);
     // The WinForms dialog is 1080x640; let the grid take the leftover height.
     let grid_height = (ctx.available_rect().height() - 300.0).clamp(160.0, 420.0);
     let mut keep = true;
@@ -605,6 +631,8 @@ pub fn show(
         );
         ui.add_space(6.0);
 
+        // One filter pass per frame, shared by the count readout and the grid.
+        let visible = filter_history_indices(&state.entries, state.status, &state.query);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Status").color(p.text));
             let options = history_status_options(&state.entries);
@@ -626,20 +654,19 @@ pub fn show(
                 TextEdit::singleline(&mut state.query).hint_text("Search file name"),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(count_label(state)).color(p.muted));
+                ui.label(RichText::new(count_label(state, visible.len())).color(p.muted));
             });
         });
         ui.add_space(4.0);
 
-        // Borrow the rows: cloning every entry (five owned strings each) on
-        // every frame is the expensive part of this dialog on long histories.
-        let visible: Vec<&HistoryEntry> =
-            filter_history_entries(&state.entries, state.status, &state.query);
         let mut row_toggle: Option<(String, bool)> = None;
         egui::ScrollArea::both()
             .max_height(grid_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                // Size the columns from the real viewport, not the window: the
+                // modal frame and the scroll bar take their share.
+                let columns = history_columns(ui.available_width());
                 egui::Grid::new("download-history-grid")
                     .striped(true)
                     .spacing(egui::vec2(8.0, 4.0))
@@ -680,9 +707,21 @@ pub fn show(
                             return;
                         }
 
-                        for entry in &visible {
+                        for index in &visible {
+                            let entry = &state.entries[*index];
                             let mut checked = state.selected.contains(&entry.id);
-                            if ui.checkbox(&mut checked, "").changed() {
+                            let checkbox = ui.checkbox(&mut checked, "");
+                            // The box has no visible text; give it the row's
+                            // name so it is announced meaningfully.
+                            checkbox.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Checkbox,
+                                    true,
+                                    checked,
+                                    &entry.file_name,
+                                )
+                            });
+                            if checkbox.changed() {
                                 row_toggle = Some((entry.id.clone(), checked));
                             }
                             if status_badge(ui, entry.status, &p) {

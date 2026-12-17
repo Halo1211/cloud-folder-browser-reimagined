@@ -15,11 +15,10 @@ use crate::{
     error::AppError,
     events::EventSink,
     model::{
-        Account, BackupPreview, CloudImportPreview, CloudImportResult, ComparisonRow,
-        FlareSolverrTestResult, HistoryEntry, NetworkDiagnosticsView, NetworkTestResult,
-        ProviderHealthResultView, ProviderProxyRuleInput, ProviderProxyRuleView,
-        ProviderRouteOption, RouteOption, Settings, Share, Snapshot, ThemeMode, TransferAction,
-        TransferJob,
+        Account, CloudImportPreview, CloudImportResult, ComparisonRow, FlareSolverrTestResult,
+        HistoryEntry, NetworkDiagnosticsView, NetworkTestResult, ProviderHealthResultView,
+        ProviderProxyRuleInput, ProviderProxyRuleView, ProviderRouteOption, RouteOption, Settings,
+        Share, Snapshot, ThemeMode, TransferAction, TransferJob,
     },
     paths,
 };
@@ -277,8 +276,19 @@ impl AppService {
         self.block_on(self.state.save_comparison(rows))
     }
 
-    pub fn start_transfers(&self) -> Result<Vec<TransferJob>, AppError> {
-        self.block_on(self.state.start_transfers(self.sink.clone()))
+    /// Builds the transfer queue in the background: resolving MEGA links is a
+    /// network round-trip per file and must not run inside the frame. The
+    /// result arrives as [`crate::events::AppEvent::TransfersStarted`].
+    pub fn spawn_start_transfers(&self, request_id: u64) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .start_transfers(sink.clone())
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::TransfersStarted { request_id, result });
+        });
     }
 
     pub fn list_queue(&self) -> Result<Vec<TransferJob>, AppError> {
@@ -345,24 +355,48 @@ impl AppService {
         self.block_on(self.state.run_network_test())
     }
 
-    pub fn export_settings_backup(&self, password: &str) -> Result<Vec<u8>, AppError> {
-        self.block_on(self.state.export_settings_backup(password))
+    /// Encrypts a settings backup in the background: the password key
+    /// derivation is deliberately slow and must not freeze the frame. The
+    /// bytes arrive as [`crate::events::AppEvent::SettingsBackupExported`].
+    pub fn spawn_export_settings_backup(&self, password: String, request_id: u64) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .export_settings_backup(&password)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::SettingsBackupExported { request_id, result });
+        });
     }
 
-    pub fn import_settings_backup(
-        &self,
-        data: &[u8],
-        password: &str,
-    ) -> Result<Snapshot, AppError> {
-        self.block_on(self.state.import_settings_backup(data, password))
+    /// Decrypts and applies a settings backup in the background; the result
+    /// arrives as [`crate::events::AppEvent::SettingsBackupImported`].
+    pub fn spawn_import_settings_backup(&self, data: Vec<u8>, password: String, request_id: u64) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .import_settings_backup(&data, &password)
+                .await
+                .map(Box::new)
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::SettingsBackupImported { request_id, result });
+        });
     }
 
-    pub fn preview_settings_backup(
-        &self,
-        data: &[u8],
-        password: &str,
-    ) -> Result<BackupPreview, AppError> {
-        self.block_on(self.state.preview_settings_backup(data, password))
+    /// Checks a backup's password in the background; the result arrives as
+    /// [`crate::events::AppEvent::SettingsBackupPreviewed`].
+    pub fn spawn_preview_settings_backup(&self, data: Vec<u8>, password: String, request_id: u64) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .preview_settings_backup(&data, &password)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::SettingsBackupPreviewed { request_id, result });
+        });
     }
 
     pub fn list_provider_proxy_rules(&self) -> Result<Vec<ProviderProxyRuleView>, AppError> {

@@ -858,7 +858,7 @@ impl AppState {
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network.clone())?;
             let manager = if job.requires_link_resolver {
-                match self.link_resolver(&settings.preferred_debrid_route_id) {
+                match self.link_resolver(&settings.preferred_debrid_route_id)? {
                     Some(resolver) => manager.with_link_resolver(resolver),
                     None => manager,
                 }
@@ -1009,7 +1009,7 @@ impl AppState {
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network)?;
             let manager = if job.requires_link_resolver {
-                match self.link_resolver(&job.requested_route_id) {
+                match self.link_resolver(&job.requested_route_id)? {
                     Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
                     None => Arc::new(manager),
                 }
@@ -1248,14 +1248,21 @@ impl AppState {
         self.accounts()
     }
 
-    fn link_resolver(&self, route_id: &str) -> Option<Arc<dyn DownloadLinkResolver>> {
-        let profiles = self.accounts.get_all().ok()?;
+    fn link_resolver(
+        &self,
+        route_id: &str,
+    ) -> Result<Option<Arc<dyn DownloadLinkResolver>>, AppError> {
+        // A failing account store must not silently degrade into "no
+        // resolver": the download would fail later with a generic error.
+        let profiles = self.accounts.get_all().map_err(backend_error)?;
         let requested_id = route_ids::account_id_from_route_id(route_id);
-        let profile = profiles.iter().find(|profile| {
+        let Some(profile) = profiles.iter().find(|profile| {
             is_debrid_provider(profile.provider)
                 && requested_id.map_or(profile.is_active, |id| profile.id.to_string() == id)
-        })?;
-        self.providers.create_link_resolver(profile).map(Arc::from)
+        }) else {
+            return Ok(None);
+        };
+        Ok(self.providers.create_link_resolver(profile).map(Arc::from))
     }
 
     pub async fn get_settings(&self) -> Settings {
@@ -2027,10 +2034,12 @@ impl AppState {
             .files
             .iter()
             .map(|file| file.size.max(0))
-            .sum::<i64>();
+            .fold(0_i64, i64::saturating_add);
         if let Ok(disk) = client.get_disk(None).await
             && disk.total_space > 0
-            && total_bytes > disk.total_space - disk.used_space
+            // The API can report more used than total space; saturate instead
+            // of overflowing (a debug build would panic).
+            && total_bytes > disk.total_space.saturating_sub(disk.used_space)
         {
             // C# spelling kept (`Not enougt free space on Yandex disk`).
             return Err(AppError::Validation(

@@ -218,6 +218,9 @@ pub fn difference_label(difference: SyncDifference) -> &'static str {
 }
 
 pub struct SyncPreviewState {
+    /// Distinguishes stacked instances of this dialog (they share one id
+    /// otherwise, and a click would reach both).
+    pub instance_id: u64,
     pub working: Vec<ComparisonRow>,
     pub suggested: Vec<ComparisonRow>,
     pub busy: bool,
@@ -226,6 +229,7 @@ pub struct SyncPreviewState {
 impl SyncPreviewState {
     pub fn new(rows: &[ComparisonRow]) -> Self {
         Self {
+            instance_id: crate::ui::dialogs::next_dialog_instance(),
             working: rows.to_vec(),
             suggested: rows.to_vec(),
             busy: false,
@@ -242,68 +246,76 @@ pub fn show(
     let p = app.palette();
     let mut keep = true;
     let width = (ctx.available_rect().width() - 80.0).min(1080.0);
-    let modal = egui::Modal::new(egui::Id::new("sync-preview")).show(ctx, |ui| {
-        ui.set_width(width);
-        if crate::ui::dialogs::dialog_header(ui, "Review synchronization actions", &p, !state.busy)
-        {
-            keep = false;
-        }
-        ui.add_space(4.0);
-
-        let selected: Vec<&ComparisonRow> = state
-            .working
-            .iter()
-            .filter(|row| row.action != SyncPlanAction::Skip)
-            .collect();
-        let bytes: u64 = selected.iter().map(|row| row.size_bytes).sum();
-        let skipped = state.working.len() - selected.len();
-        ui.label(
-            RichText::new(format!(
-                "{} transfer(s), {skipped} skipped, {:.2} MB selected",
-                selected.len(),
-                bytes as f64 / 1_048_576.0
-            ))
-            .color(p.muted),
-        );
-        ui.add_space(6.0);
-
-        let table_height = (ctx.available_rect().height() - 280.0).max(160.0);
-        table(ui, &p, state, table_height);
-
-        ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let continue_button =
-                ui.add_enabled(!state.busy, crate::ui::primary_button("Continue", &p));
-            if ui
-                .add_enabled(!state.busy, crate::ui::subtle_button("Cancel", &p))
-                .clicked()
-            {
+    let modal =
+        egui::Modal::new(egui::Id::new(("sync-preview", state.instance_id))).show(ctx, |ui| {
+            ui.set_width(width);
+            if crate::ui::dialogs::dialog_header(
+                ui,
+                "Review synchronization actions",
+                &p,
+                !state.busy,
+            ) {
                 keep = false;
             }
-            if ui
-                .add_enabled(!state.busy, crate::ui::subtle_button("Reset suggested", &p))
-                .clicked()
-            {
-                state.working.clone_from(&state.suggested);
-            }
-            if ui
-                .add_enabled(!state.busy, crate::ui::subtle_button("Transfer all", &p))
-                .clicked()
-            {
-                for row in &mut state.working {
-                    row.action = if row.difference == SyncDifference::Missing {
-                        SyncPlanAction::Download
-                    } else {
-                        SyncPlanAction::Overwrite
-                    };
+            ui.add_space(4.0);
+
+            let selected: Vec<&ComparisonRow> = state
+                .working
+                .iter()
+                .filter(|row| row.action != SyncPlanAction::Skip)
+                .collect();
+            let bytes: u64 = selected.iter().map(|row| row.size_bytes).sum();
+            let skipped = state.working.len() - selected.len();
+            ui.label(
+                RichText::new(format!(
+                    "{} transfer(s), {skipped} skipped, {:.2} MB selected",
+                    selected.len(),
+                    bytes as f64 / 1_048_576.0
+                ))
+                .color(p.muted),
+            );
+            ui.add_space(6.0);
+
+            let table_height = (ctx.available_rect().height() - 280.0).max(160.0);
+            table(ui, &p, state, table_height);
+
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let continue_button =
+                    ui.add_enabled(!state.busy, crate::ui::primary_button("Continue", &p));
+                if ui
+                    .add_enabled(!state.busy, crate::ui::subtle_button("Cancel", &p))
+                    .clicked()
+                {
+                    keep = false;
                 }
-            }
-            if continue_button.clicked() && continue_clicked(app, state, opened) {
-                keep = false;
-            }
+                if ui
+                    .add_enabled(!state.busy, crate::ui::subtle_button("Reset suggested", &p))
+                    .clicked()
+                {
+                    state.working.clone_from(&state.suggested);
+                }
+                if ui
+                    .add_enabled(!state.busy, crate::ui::subtle_button("Transfer all", &p))
+                    .clicked()
+                {
+                    for row in &mut state.working {
+                        row.action = if row.difference == SyncDifference::Missing {
+                            SyncPlanAction::Download
+                        } else {
+                            SyncPlanAction::Overwrite
+                        };
+                    }
+                }
+                if continue_button.clicked() && continue_clicked(app, state, opened) {
+                    keep = false;
+                }
+            });
         });
-    });
-    if modal.should_close() && !state.busy {
+    // A backdrop click must not discard edited actions; Escape, X and Cancel
+    // close the dialog.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if modal.should_close() && escape && !state.busy {
         keep = false;
     }
     keep

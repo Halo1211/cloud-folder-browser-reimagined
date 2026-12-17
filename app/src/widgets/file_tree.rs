@@ -72,6 +72,8 @@ pub struct FileTree {
     sort_ascending: bool,
     initialized: bool,
     root_id: Option<String>,
+    /// Share currently shown; remembered checks belong to it alone.
+    share_key: String,
     selected: Option<String>,
     pending_check: Option<(String, CheckState)>,
     pending_expand: Option<String>,
@@ -103,6 +105,7 @@ impl FileTree {
             sort_ascending: true,
             initialized: false,
             root_id: None,
+            share_key: String::new(),
             selected: None,
             pending_check: None,
             pending_expand: None,
@@ -133,6 +136,21 @@ impl FileTree {
             31.0
         };
         header + self.row_count() as f32 * row_height(ui)
+    }
+
+    /// Tells the tree which share it will show next. A different share is a
+    /// different tree: remembered checks, expansion and selection belong to
+    /// the old one and must not leak - cloud node ids are share-relative
+    /// paths, so two shares can name the same file.
+    pub fn set_share(&mut self, key: &str) {
+        if self.share_key != key {
+            self.share_key = key.to_owned();
+            self.remembered_checks.clear();
+            self.expanded.clear();
+            self.selected = None;
+            self.root_id = None;
+            self.initialized = false;
+        }
     }
 
     /// Replaces the tree data. `preserve_checks` keeps user check state by
@@ -403,6 +421,20 @@ impl FileTree {
             .id_salt(("file-tree", self.checkboxes))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, rows.len(), |ui, range| {
+                if rows.is_empty() {
+                    // An empty tree explains itself instead of showing a
+                    // blank pane. No hint at all when nothing is filtered:
+                    // the reference panes are blank before a share connects.
+                    if !self.options.filter.is_empty() {
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("No files match the filter.").color(p.muted),
+                            );
+                        });
+                    }
+                    return;
+                }
                 for index in range {
                     let Some(row) = rows.get(index) else { continue };
                     draw_row(
@@ -495,6 +527,18 @@ fn draw_row(
         ui.id().with(("tree-row", row.id.as_str())),
         egui::Sense::click(),
     );
+    row_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, row.name.as_str())
+    });
+    if row_response.has_focus() {
+        // A focusable target must show where the keyboard is.
+        ui.painter().rect_stroke(
+            columns.name.shrink(1.0),
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
 
     let mut x = columns.name.left() + 6.0 + row_indent(row.depth, columns.name.width());
     if row.kind == NodeKind::Folder && row.has_children && !flat {
@@ -503,11 +547,18 @@ fn draw_row(
             egui::vec2(14.0, 14.0),
         );
         let glyph = if row.expanded { "▾" } else { "▸" };
-        let expander = place_widget(
-            ui,
-            glyph_rect,
-            egui::Button::new(glyph).frame(false).small(),
-        );
+        // The row range changes while scrolling, so a draw-order id would
+        // follow whatever row lands in the same slot; key it by the node.
+        let expander = ui
+            .new_child(
+                egui::UiBuilder::new()
+                    .max_rect(glyph_rect)
+                    .id_salt(("tree-expand", row.id.as_str())),
+            )
+            .add_sized(
+                glyph_rect.size(),
+                egui::Button::new(glyph).frame(false).small(),
+            );
         // The glyph alone is meaningless when read out loud.
         expander.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -608,23 +659,29 @@ fn draw_row(
         date_cell(ui, created, &row.created_utc, p);
     }
     date_cell(ui, columns.modified, &row.modified_utc, p);
-    ui.painter().text(
-        egui::pos2(columns.size.right() - 6.0, columns.size.center().y),
-        Align2::RIGHT_CENTER,
-        format_size(row.size),
-        egui::FontId::proportional(12.0),
-        p.muted,
-    );
+    // Clip to the column: a narrow pane must not let the size run into the
+    // date beside it.
+    ui.painter()
+        .with_clip_rect(columns.size.intersect(ui.clip_rect()))
+        .text(
+            egui::pos2(columns.size.right() - 6.0, columns.size.center().y),
+            Align2::RIGHT_CENTER,
+            format_size(row.size),
+            egui::FontId::proportional(12.0),
+            p.muted,
+        );
 }
 
 fn date_cell(ui: &mut egui::Ui, rect: egui::Rect, iso: &str, p: &Palette) {
-    ui.painter().text(
-        egui::pos2(rect.left() + 2.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        format_short_date(iso),
-        egui::FontId::proportional(12.0),
-        p.muted,
-    );
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .text(
+            egui::pos2(rect.left() + 2.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            format_short_date(iso),
+            egui::FontId::proportional(12.0),
+            p.muted,
+        );
 }
 
 fn draw_icon(ui: &mut egui::Ui, rect: egui::Rect, kind: NodeKind, p: &Palette) {
@@ -708,6 +765,14 @@ fn checkbox(
     };
     ui.painter()
         .rect(rect, 1.0, fill, stroke, egui::StrokeKind::Inside);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            2.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Middle,
+        );
+    }
     match state {
         CheckState::Checked => {
             ui.painter().line_segment(
@@ -1149,6 +1214,19 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "beach.jpg")
         );
+    }
+
+    #[test]
+    fn checks_do_not_leak_between_shares_with_the_same_root_path() {
+        let mut tree = FileTree::new(true);
+        tree.set_share("share-a");
+        tree.set_data(&sample(), true, true);
+        tree.apply_check("file-1", CheckState::Checked);
+        assert_eq!(tree.checked_file_paths(), vec!["file-1".to_owned()]);
+        // The next share has the same root path and the same file path.
+        tree.set_share("share-b");
+        tree.set_data(&sample(), true, true);
+        assert!(tree.checked_file_paths().is_empty());
     }
 
     #[test]

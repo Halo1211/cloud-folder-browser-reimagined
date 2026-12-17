@@ -334,6 +334,8 @@ struct BackupState {
     error: Option<String>,
     data: Option<Vec<u8>>,
     preview: Option<BackupPreview>,
+    /// Where the encrypted export is written once the background work ends.
+    export_path: Option<std::path::PathBuf>,
 }
 
 pub struct SettingsState {
@@ -352,6 +354,8 @@ pub struct SettingsState {
     health: Option<Box<HealthState>>,
     proxy_rules: Option<Box<ProxyRulesState>>,
     backup: Option<Box<BackupState>>,
+    /// Latest background backup operation; older results are dropped.
+    pub(crate) backup_request: u64,
     /// Set by "Manage accounts"; the host opens the Accounts dialog on top.
     pending_accounts: bool,
 }
@@ -424,7 +428,73 @@ impl SettingsState {
             health: None,
             proxy_rules: None,
             backup: None,
+            backup_request: 0,
             pending_accounts: false,
+        }
+    }
+
+    /// Result of the background backup export: writes the bytes and returns
+    /// a toast message on success.
+    pub(crate) fn backup_exported(&mut self, result: Result<Vec<u8>, String>) -> Option<String> {
+        self.busy = false;
+        match result {
+            Ok(bytes) => {
+                let path = self
+                    .backup
+                    .as_ref()
+                    .and_then(|backup| backup.export_path.clone());
+                match path.map(|path| std::fs::write(&path, bytes)) {
+                    Some(Err(error)) => {
+                        set_backup_error(self, format!("Could not write the backup: {error}"));
+                        None
+                    }
+                    // No destination means the dialog was dismissed meanwhile.
+                    _ => {
+                        self.backup = None;
+                        self.view = SettingsView::Main;
+                        Some("Encrypted backup exported successfully.".into())
+                    }
+                }
+            }
+            Err(error) => {
+                set_backup_error(self, error);
+                None
+            }
+        }
+    }
+
+    /// Result of the background backup password check.
+    pub(crate) fn backup_previewed(&mut self, result: Result<BackupPreview, String>) {
+        self.busy = false;
+        match result {
+            Ok(preview) => {
+                if let Some(backup) = &mut self.backup {
+                    backup.preview = Some(preview);
+                    backup.error = None;
+                }
+                self.view = SettingsView::ImportConfirm;
+            }
+            Err(error) => set_backup_error(self, error),
+        }
+    }
+
+    /// Result of the background backup import; returns the new snapshot.
+    pub(crate) fn backup_imported(
+        &mut self,
+        result: Result<Box<Snapshot>, String>,
+    ) -> Option<Box<Snapshot>> {
+        self.busy = false;
+        match result {
+            Ok(snapshot) => {
+                self.backup = None;
+                self.view = SettingsView::Main;
+                self.error = None;
+                Some(snapshot)
+            }
+            Err(error) => {
+                set_backup_error(self, error);
+                None
+            }
         }
     }
 }
@@ -1420,25 +1490,23 @@ fn export_backup(app: &mut App, state: &mut SettingsState) {
     else {
         return;
     };
-    state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .export_settings_backup(&password)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
+    let service = match &app.service {
+        Ok(service) => service,
+        Err(error) => {
+            set_backup_error(state, error.clone());
+            return;
+        }
     };
-    state.busy = false;
-    match result {
-        Ok(bytes) => match std::fs::write(&path, bytes) {
-            Ok(()) => {
-                app.toast("Encrypted backup exported successfully.", false);
-                state.backup = None;
-                state.view = SettingsView::Main;
-            }
-            Err(error) => set_backup_error(state, format!("Could not write the backup: {error}")),
-        },
-        Err(error) => set_backup_error(state, error),
+    if let Some(backup) = state.backup.as_mut() {
+        backup.export_path = Some(path);
+        backup.error = None;
     }
+    state.busy = true;
+    state.backup_request += 1;
+    let request = state.backup_request;
+    // The key derivation is deliberately slow; the result arrives as an
+    // AppEvent::SettingsBackupExported.
+    service.spawn_export_settings_backup(password, request);
 }
 
 fn preview_import(app: &mut App, state: &mut SettingsState) {
@@ -1447,24 +1515,18 @@ fn preview_import(app: &mut App, state: &mut SettingsState) {
         None => return,
     };
     let Some(data) = data else { return };
-    state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .preview_settings_backup(&data, &password)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    state.busy = false;
-    match result {
-        Ok(preview) => {
-            if let Some(backup) = &mut state.backup {
-                backup.preview = Some(preview);
-                backup.error = None;
-            }
-            state.view = SettingsView::ImportConfirm;
+    let service = match &app.service {
+        Ok(service) => service,
+        Err(error) => {
+            set_backup_error(state, error.clone());
+            return;
         }
-        Err(error) => set_backup_error(state, error),
-    }
+    };
+    state.busy = true;
+    state.backup_request += 1;
+    let request = state.backup_request;
+    // Checking the password derives a key; keep it off the UI thread.
+    service.spawn_preview_settings_backup(data, password, request);
 }
 
 fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mut SettingsState) {
@@ -1514,7 +1576,7 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
         });
     });
     if import {
-        confirm_import(ui.ctx(), app, state);
+        confirm_import(app, state);
     }
     if cancel {
         state.backup = None;
@@ -1522,38 +1584,25 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
     }
 }
 
-fn confirm_import(ctx: &egui::Context, app: &mut App, state: &mut SettingsState) {
+fn confirm_import(app: &mut App, state: &mut SettingsState) {
     let (data, password) = match &state.backup {
         Some(backup) => (backup.data.clone(), backup.password.clone()),
         None => return,
     };
     let Some(data) = data else { return };
-    state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service
-            .import_settings_backup(&data, &password)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    state.busy = false;
-    match result {
-        Ok(snapshot) => {
-            apply_imported_snapshot(ctx, app, snapshot);
-            state.draft = app
-                .snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.settings.clone())
-                .unwrap_or_default();
-            state.error = None;
-            state.backup = None;
-            state.view = SettingsView::Main;
-            app.toast(
-                "Backup imported. Settings and account list are now active. Review the local folder if its location changed.",
-                false,
-            );
+    let service = match &app.service {
+        Ok(service) => service,
+        Err(error) => {
+            set_backup_error(state, error.clone());
+            return;
         }
-        Err(error) => set_backup_error(state, error),
-    }
+    };
+    state.busy = true;
+    state.backup_request += 1;
+    let request = state.backup_request;
+    // Decrypting and applying the backup derives a key; keep it off the UI
+    // thread. AppEvent::SettingsBackupImported applies the snapshot.
+    service.spawn_import_settings_backup(data, password, request);
 }
 
 fn set_backup_error(state: &mut SettingsState, error: String) {
@@ -1564,7 +1613,7 @@ fn set_backup_error(state: &mut SettingsState, error: String) {
 
 /// Replaces the shell snapshot (repainting the main window behind the dialog)
 /// and applies the imported theme, like `shell.setSnapshot` + `applyTheme`.
-fn apply_imported_snapshot(ctx: &egui::Context, app: &mut App, snapshot: Snapshot) {
+pub(crate) fn apply_imported_snapshot(ctx: &egui::Context, app: &mut App, snapshot: Snapshot) {
     let theme_mode = snapshot.theme_mode;
     app.set_snapshot(snapshot);
     app.set_theme_mode(ctx, theme_mode);
@@ -1678,6 +1727,12 @@ fn proxy_rules_list(
                         ui.label(RichText::new(label).strong().color(p.text));
                     }
                     ui.end_row();
+                    if rules.drafts.is_empty() {
+                        ui.label(
+                            RichText::new("No proxy rules yet - use Add rule.").color(p.muted),
+                        );
+                        ui.end_row();
+                    }
                     for draft in sorted_drafts(&rules.drafts) {
                         let selected = rules.selected.as_deref() == Some(draft.route_key.as_str());
                         let key = draft.route_key.clone();

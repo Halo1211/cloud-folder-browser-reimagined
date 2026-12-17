@@ -107,7 +107,10 @@ pub fn show(ctx: &egui::Context, app: &mut App, state: &mut FogLinkState) -> boo
             }
         });
     });
-    if modal.should_close() && !state.busy {
+    // A backdrop click must not discard a pasted URL; Escape, X and Cancel
+    // close the form.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if modal.should_close() && escape && !state.busy {
         keep = false;
     }
     keep

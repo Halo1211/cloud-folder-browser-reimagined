@@ -14,6 +14,8 @@ pub struct ShareEditorState {
     pub key: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// The name field takes keyboard focus once, on the frame it opens.
+    focused: bool,
 }
 
 impl ShareEditorState {
@@ -30,6 +32,7 @@ impl ShareEditorState {
             existing,
             busy: false,
             error: None,
+            focused: false,
         }
     }
 }
@@ -59,10 +62,14 @@ pub fn show_editor(
         }
         ui.separator();
         ui.label(RichText::new("Name").color(p.text));
-        let _ = ui.add_sized(
+        let name = ui.add_sized(
             [ui.available_width(), 26.0],
             TextEdit::singleline(&mut state.name),
         );
+        if !state.focused {
+            name.request_focus();
+            state.focused = true;
+        }
         ui.add_space(6.0);
         ui.label(RichText::new("URL").color(p.text));
         let _ = ui.add_sized(
@@ -74,17 +81,21 @@ pub fn show_editor(
             ui.colored_label(p.danger, error);
         }
         ui.add_space(10.0);
+        let mut save_now = ui.input(|input| input.key_pressed(egui::Key::Enter));
         match footer(ui, &p, state.busy) {
-            Some(FooterAction::Save) => {
-                if save(app, state) {
-                    keep = false;
-                }
-            }
+            Some(FooterAction::Save) => save_now = true,
             Some(FooterAction::Cancel) => keep = false,
             None => {}
         }
+        // Enter is the default button, like the reference form's AcceptButton.
+        if save_now && !state.busy && save(app, state) {
+            keep = false;
+        }
     });
-    if modal.should_close() && !state.busy {
+    // A backdrop click must not discard a pasted URL; Escape, X and Cancel
+    // close the form.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if modal.should_close() && escape && !state.busy {
         keep = false;
     }
     keep

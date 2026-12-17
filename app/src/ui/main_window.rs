@@ -32,6 +32,22 @@ pub struct MainWindowState {
     pub cloud_tree: FileTree,
     pub local_tree: FileTree,
     pub split_percent: f32,
+    /// The user moved the splitter / toggled the overlay and the backend
+    /// snapshot has not caught up yet; such a snapshot must not overwrite it.
+    pub split_dirty: bool,
+    pub overlay_dirty: bool,
+}
+
+/// Adopts a snapshot value unless the user changed it and the snapshot has
+/// not caught up with that change yet.
+fn adopt<T: PartialEq>(current: &mut T, incoming: T, dirty: &mut bool) {
+    if *dirty {
+        if *current == incoming {
+            *dirty = false;
+        }
+    } else if *current != incoming {
+        *current = incoming;
+    }
 }
 
 impl MainWindowState {
@@ -56,6 +72,8 @@ impl MainWindowState {
             cloud_tree: FileTree::new(true),
             local_tree: FileTree::new(false),
             split_percent: 50.0,
+            split_dirty: false,
+            overlay_dirty: false,
         };
         if let Some(snapshot) = snapshot {
             state.sync_from(snapshot);
@@ -64,19 +82,22 @@ impl MainWindowState {
     }
 
     pub fn sync_from(&mut self, snapshot: &Snapshot) {
-        self.selected_share_id = if snapshot
-            .shares
-            .iter()
-            .any(|share| share.id == snapshot.active_share_id)
-        {
-            snapshot.active_share_id.clone()
-        } else {
-            snapshot
-                .shares
-                .first()
-                .map(|share| share.id.clone())
-                .unwrap_or_default()
-        };
+        // Keep a share the user picked from the combo even when the snapshot
+        // still names another one as active (a snapshot produced before they
+        // connected must not reset the selection). Fall back only when the
+        // selected share no longer exists.
+        let known = |id: &str| snapshot.shares.iter().any(|share| share.id == id);
+        if self.selected_share_id.is_empty() || !known(&self.selected_share_id) {
+            self.selected_share_id = if known(&snapshot.active_share_id) {
+                snapshot.active_share_id.clone()
+            } else {
+                snapshot
+                    .shares
+                    .first()
+                    .map(|share| share.id.clone())
+                    .unwrap_or_default()
+            };
+        }
         self.share_key = snapshot
             .shares
             .iter()
@@ -84,9 +105,14 @@ impl MainWindowState {
             .map(|share| share.key.clone())
             .unwrap_or_default();
         self.local_path.clone_from(&snapshot.local_folder_path);
-        self.progress_overlay = snapshot.settings.use_progress_bar;
-        let split = snapshot.settings.file_split_percent;
-        self.split_percent = crate::widgets::splitter::normalize_split_percent(split);
+        adopt(
+            &mut self.progress_overlay,
+            snapshot.settings.use_progress_bar,
+            &mut self.overlay_dirty,
+        );
+        let split =
+            crate::widgets::splitter::normalize_split_percent(snapshot.settings.file_split_percent);
+        adopt(&mut self.split_percent, split, &mut self.split_dirty);
         self.reload_trees(snapshot);
     }
 
@@ -97,6 +123,9 @@ impl MainWindowState {
             &snapshot.comparison,
             self.only_changed,
         );
+        // Checks belong to one share: share-relative paths repeat across
+        // shares, so a new share resets them instead of restoring them.
+        self.cloud_tree.set_share(&snapshot.active_share_id);
         self.cloud_tree.set_data(&cloud, true, true);
         self.local_tree.set_data(&snapshot.local_tree, false, true);
         self.apply_tree_options();
@@ -252,7 +281,7 @@ pub fn bar(
 
 #[cfg(test)]
 mod tests {
-    use super::describe_share_load_failure;
+    use super::{adopt, describe_share_load_failure};
     use eframe::egui;
     use egui_kittest::kittest::NodeT;
     use egui_kittest::{Harness, kittest::Queryable};
@@ -859,6 +888,49 @@ mod tests {
     /// The layout audit with a thousand entries in every list-heavy view:
     /// rows that scroll below the fold are fine, everything else is not.
     #[test]
+    fn stale_snapshots_do_not_overwrite_user_changes() {
+        let mut value = 50.0_f32;
+        let mut dirty = false;
+        // No local change: the snapshot drives the value.
+        adopt(&mut value, 30.0, &mut dirty);
+        assert_eq!(value, 30.0);
+        // The user moved it; a snapshot produced before that is ignored.
+        value = 70.0;
+        dirty = true;
+        adopt(&mut value, 30.0, &mut dirty);
+        assert_eq!(value, 70.0);
+        assert!(dirty);
+        // Once the snapshot catches up, it drives the value again.
+        adopt(&mut value, 70.0, &mut dirty);
+        assert!(!dirty);
+        adopt(&mut value, 40.0, &mut dirty);
+        assert_eq!(value, 40.0);
+    }
+
+    #[test]
+    fn transfers_started_event_fills_the_queue() {
+        let ctx = egui::Context::default();
+        let Ok((mut app, sink)) = test_app_with_sink(&ctx) else {
+            panic!("test app");
+        };
+        let state = crate::ui::dialogs::sync_results::SyncResultsState::new(&app);
+        app.dialogs
+            .push(crate::ui::dialogs::Dialog::SyncResults(state));
+        app.transfers_request = 1;
+        app.transfers_starting = true;
+        sink.send(AppEvent::TransfersStarted {
+            request_id: 1,
+            result: Ok(vec![sample_queue_job(0)]),
+        });
+        app.drain_events(&ctx);
+        assert!(!app.transfers_starting);
+        let Some(crate::ui::dialogs::Dialog::SyncResults(state)) = app.dialogs.first() else {
+            panic!("sync results dialog missing");
+        };
+        assert_eq!(state.queue.len(), 1);
+    }
+
+    #[test]
     fn thousand_entries_keep_every_view_usable() -> Result<(), Box<dyn std::error::Error>> {
         let only = std::env::var("CFB_AUDIT_CASE").ok();
         for (variant, zoom, size) in [
@@ -1004,10 +1076,10 @@ mod tests {
                 )))
             }
             "downloads-finished" => Some(Dialog::DownloadsFinished(
-                crate::ui::dialogs::downloads_finished::DownloadsFinishedState {
-                    directory: "C:\\Downloads".into(),
-                    message: "All downloads are finished.\nFailed: 1".into(),
-                },
+                crate::ui::dialogs::downloads_finished::DownloadsFinishedState::new(
+                    "C:\\Downloads".into(),
+                    "All downloads are finished.\nFailed: 1".into(),
+                ),
             )),
             "main-window" => None,
             "credential-password" => {
@@ -1151,9 +1223,15 @@ mod tests {
                 continue;
             }
             // The close button paints an X; "Close" is only its accessible
-            // name, not drawn text. The same holds for any icon-sized button
-            // (tree expanders): its label is a name for assistive tech.
-            if accesskit.role() == egui::accesskit::Role::Button && rect.width() <= 28.0 {
+            // name, not drawn text. The same holds for any icon-sized control
+            // (tree expanders, the pane splitter): its label is a name for
+            // assistive tech, not painted into the box.
+            if rect.width() <= 28.0
+                && matches!(
+                    accesskit.role(),
+                    egui::accesskit::Role::Button | egui::accesskit::Role::Unknown
+                )
+            {
                 continue;
             }
             let text = harness.ctx.fonts_mut(|fonts| {

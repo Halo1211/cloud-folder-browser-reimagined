@@ -96,6 +96,10 @@ fn handle_separator(
         ui.id().with("file-separator"),
         egui::Sense::click_and_drag(),
     );
+    // The splitter is focusable and mouse-only otherwise; name it for
+    // assistive tech.
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Resize panes"));
     let hovered = response.hovered() || response.dragged();
     let show_grip = hovered || response.has_focus();
     if hovered {
@@ -105,12 +109,14 @@ fn handle_separator(
     if response.dragged() {
         let delta = response.drag_delta().x / available * 100.0;
         app.main.split_percent = clamp_split_percent(app.main.split_percent + delta, available);
+        app.main.split_dirty = true;
     }
     if response.drag_stopped() {
         persist = true;
     }
     if response.double_clicked() {
         app.main.split_percent = 50.0;
+        app.main.split_dirty = true;
         persist = true;
     }
     if response.has_focus() {
@@ -147,6 +153,7 @@ fn handle_separator(
         });
         if let Some(next) = requested {
             app.main.split_percent = next;
+            app.main.split_dirty = true;
             persist = true;
         }
     }

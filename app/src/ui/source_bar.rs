@@ -315,10 +315,13 @@ fn path_input(
         text_rect,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.add_sized(
+            let response = ui.add_sized(
                 text_rect.size(),
                 TextEdit::singleline(text).frame(false).interactive(false),
             );
+            // The field cannot be focused or scrolled, so long paths are only
+            // readable from the tooltip.
+            response.on_hover_text(text.as_str());
         },
     );
 }

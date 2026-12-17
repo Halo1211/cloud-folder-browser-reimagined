@@ -15,7 +15,6 @@ pub struct App {
     pub(crate) theme_mode: ThemeMode,
     pub(crate) system_dark: bool,
     pub(crate) events_rx: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
-    pub(crate) last_event: Option<AppEvent>,
     pub(crate) service: Result<AppService, String>,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) main: MainWindowState,
@@ -28,6 +27,9 @@ pub struct App {
     /// Latest background cloud import; older results are dropped.
     pub(crate) cloud_import_request: u64,
     pub(crate) cloud_importing: bool,
+    /// Latest background transfer start; older results are dropped.
+    pub(crate) transfers_request: u64,
+    pub(crate) transfers_starting: bool,
     /// Status of every job seen in the current transfer run.
     pub(crate) run_jobs: std::collections::HashMap<String, crate::model::DownloadJobStatus>,
     pub(crate) run_finished_shown: bool,
@@ -72,7 +74,6 @@ impl App {
             theme_mode,
             system_dark: false,
             events_rx,
-            last_event: None,
             service,
             snapshot,
             main,
@@ -84,6 +85,8 @@ impl App {
             local_folder_request: 0,
             cloud_import_request: 0,
             cloud_importing: false,
+            transfers_request: 0,
+            transfers_starting: false,
             run_jobs: std::collections::HashMap::new(),
             run_finished_shown: false,
         }
@@ -139,12 +142,18 @@ impl App {
     pub fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.theme_mode = mode;
         theme::apply(ctx, mode);
+        // `set_theme`/`set_visuals_of` do not schedule a repaint themselves.
+        ctx.request_repaint();
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.theme_mode = mode;
             snapshot.settings.theme_mode = mode;
         }
-        if let Ok(service) = &self.service {
-            let _ = service.set_theme_mode(mode);
+        let saved = match &self.service {
+            Ok(service) => service.set_theme_mode(mode).map(|_| ()),
+            Err(_) => Ok(()),
+        };
+        if let Err(error) = saved {
+            self.toast(format!("Theme not saved: {error}"), true);
         }
     }
 
@@ -173,9 +182,8 @@ impl App {
         self.main.update_selected();
     }
 
-    pub(crate) fn drain_events(&mut self) {
+    pub(crate) fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
-            self.last_event = Some(event.clone());
             match event {
                 AppEvent::CredentialRequest(request) => {
                     // A new prompt replaces the old one; the old request must
@@ -201,10 +209,20 @@ impl App {
                 }
                 AppEvent::DownloadProgress(progress) => {
                     if self.main.progress_overlay {
-                        let percent = progress.percent.map_or(0.0, f32::from);
+                        // Terminal events carry no percent; keep the bar at
+                        // the last known fraction (or 100% on success)
+                        // instead of snapping back to zero.
+                        let mut percent = progress.percent.map(f32::from).or_else(|| {
+                            let total = progress.total_bytes?;
+                            (total > 0)
+                                .then(|| progress.bytes_transferred as f32 / total as f32 * 100.0)
+                        });
+                        if progress.status == "Completed" {
+                            percent = Some(100.0);
+                        }
                         self.main.set_status(
-                            format!("{}: {percent:.0}%", progress.status),
-                            Some(percent),
+                            format!("{}: {:.0}%", progress.status, percent.unwrap_or(0.0)),
+                            percent,
                         );
                     }
                     for dialog in &mut self.dialogs {
@@ -212,6 +230,10 @@ impl App {
                             results.apply_progress(&progress);
                         }
                     }
+                    // A terminal event of one job must not open the dialog
+                    // while the queue still has active rows (a run may
+                    // contain many jobs).
+                    let queue_idle = self.transfer_queue_idle();
                     if matches!(progress.status.as_str(), "Completed" | "Failed" | "Skipped")
                         && let Some(status) =
                             crate::ui::dialogs::sync_results::status_from(&progress.status)
@@ -220,6 +242,7 @@ impl App {
                             &mut self.run_finished_shown,
                             &progress.job_id,
                             status,
+                            queue_idle,
                         )
                     {
                         self.open_downloads_finished();
@@ -420,6 +443,89 @@ impl App {
                         Err(error) => self.toast(error, true),
                     }
                 }
+                AppEvent::TransfersStarted { request_id, result } => {
+                    if request_id != self.transfers_request {
+                        continue;
+                    }
+                    self.transfers_starting = false;
+                    match result {
+                        Ok(queue) => {
+                            let count = queue.len();
+                            // Seed the run tracker with the jobs that are
+                            // still active, so the "finished" dialog waits
+                            // for every one of them instead of opening on the
+                            // first terminal event.
+                            self.run_jobs.clear();
+                            self.run_finished_shown = false;
+                            for job in &queue {
+                                if matches!(
+                                    job.status,
+                                    crate::model::DownloadJobStatus::Queued
+                                        | crate::model::DownloadJobStatus::Downloading
+                                ) {
+                                    self.run_jobs.insert(job.id.clone(), job.status);
+                                }
+                            }
+                            for dialog in &mut self.dialogs {
+                                if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
+                                    results.queue = queue.clone();
+                                    results.update_progress_label();
+                                }
+                            }
+                            self.main
+                                .set_status(format!("{count} transfer(s) queued"), Some(0.0));
+                        }
+                        Err(error) => {
+                            self.toast(error, true);
+                            for dialog in &mut self.dialogs {
+                                if let crate::ui::dialogs::Dialog::SyncResults(results) = dialog {
+                                    results.progress_label = "Could not start transfers".into();
+                                }
+                            }
+                        }
+                    }
+                }
+                AppEvent::SettingsBackupExported { request_id, result } => {
+                    let toast = match self.settings_state_mut() {
+                        Some(state) if request_id == state.backup_request => {
+                            state.backup_exported(result)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(message) = toast {
+                        self.toast(message, false);
+                    }
+                }
+                AppEvent::SettingsBackupPreviewed { request_id, result } => {
+                    if let Some(state) = self.settings_state_mut()
+                        && request_id == state.backup_request
+                    {
+                        state.backup_previewed(result);
+                    }
+                }
+                AppEvent::SettingsBackupImported { request_id, result } => {
+                    let imported = match self.settings_state_mut() {
+                        Some(state) if request_id == state.backup_request => {
+                            state.backup_imported(result)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(snapshot) = imported {
+                        crate::ui::dialogs::settings::apply_imported_snapshot(ctx, self, *snapshot);
+                        let draft = self
+                            .snapshot
+                            .as_ref()
+                            .map(|snapshot| snapshot.settings.clone())
+                            .unwrap_or_default();
+                        if let Some(state) = self.settings_state_mut() {
+                            state.draft = draft;
+                        }
+                        self.toast(
+                            "Backup imported. Settings and account list are now active. Review the local folder if its location changed.",
+                            false,
+                        );
+                    }
+                }
             }
         }
     }
@@ -455,11 +561,25 @@ impl App {
         };
         self.dialogs
             .push(crate::ui::dialogs::Dialog::DownloadsFinished(
-                crate::ui::dialogs::downloads_finished::DownloadsFinishedState {
-                    directory,
-                    message,
-                },
+                crate::ui::dialogs::downloads_finished::DownloadsFinishedState::new(
+                    directory, message,
+                ),
             ));
+    }
+
+    /// True when no transfer row is queued or downloading, so the current run
+    /// really drained.
+    fn transfer_queue_idle(&self) -> bool {
+        use crate::model::DownloadJobStatus;
+        self.dialogs.iter().all(|dialog| match dialog {
+            crate::ui::dialogs::Dialog::SyncResults(results) => results.queue.iter().all(|job| {
+                !matches!(
+                    job.status,
+                    DownloadJobStatus::Queued | DownloadJobStatus::Downloading
+                )
+            }),
+            _ => true,
+        })
     }
 
     /// Destination folder of a job from the current run, if the queue still
@@ -484,6 +604,7 @@ fn track_run(
     shown: &mut bool,
     job_id: &str,
     status: crate::model::DownloadJobStatus,
+    queue_idle: bool,
 ) -> bool {
     use crate::model::DownloadJobStatus;
     let terminal = |status: DownloadJobStatus| {
@@ -497,7 +618,11 @@ fn track_run(
         *shown = false;
     }
     run_jobs.insert(job_id.to_owned(), status);
-    if !*shown && !run_jobs.is_empty() && run_jobs.values().all(|status| terminal(*status)) {
+    if !*shown
+        && queue_idle
+        && !run_jobs.is_empty()
+        && run_jobs.values().all(|status| terminal(*status))
+    {
         *shown = true;
         return true;
     }
@@ -515,7 +640,7 @@ impl eframe::App for App {
             // widgets and dialogs match the window.
             theme::apply(ctx, self.theme_mode);
         }
-        self.drain_events();
+        self.drain_events(ctx);
         let palette = self.palette();
         // Dialogs are shown before the main window so a click that opens one
         // cannot also be seen as a backdrop click by the new modal.
@@ -546,13 +671,15 @@ mod run_tests {
             &mut jobs,
             &mut shown,
             "old",
-            DownloadJobStatus::Downloading
+            DownloadJobStatus::Downloading,
+            true,
         ));
         assert!(track_run(
             &mut jobs,
             &mut shown,
             "old",
-            DownloadJobStatus::Failed
+            DownloadJobStatus::Failed,
+            true,
         ));
         assert!(shown);
         // A new run drops the retained old row and does not inherit its failure.
@@ -560,21 +687,24 @@ mod run_tests {
             &mut jobs,
             &mut shown,
             "new",
-            DownloadJobStatus::Downloading
+            DownloadJobStatus::Downloading,
+            true,
         ));
         assert_eq!(jobs.len(), 1);
         assert!(track_run(
             &mut jobs,
             &mut shown,
             "new",
-            DownloadJobStatus::Completed
+            DownloadJobStatus::Completed,
+            true,
         ));
         // ...and a duplicate terminal event does not reopen the dialog.
         assert!(!track_run(
             &mut jobs,
             &mut shown,
             "new",
-            DownloadJobStatus::Completed
+            DownloadJobStatus::Completed,
+            true,
         ));
     }
 
@@ -586,25 +716,53 @@ mod run_tests {
             &mut jobs,
             &mut shown,
             "a",
-            DownloadJobStatus::Downloading
+            DownloadJobStatus::Downloading,
+            true,
         ));
         assert!(track_run(
             &mut jobs,
             &mut shown,
             "a",
-            DownloadJobStatus::Completed
+            DownloadJobStatus::Completed,
+            true,
         ));
         assert!(!track_run(
             &mut jobs,
             &mut shown,
             "b",
-            DownloadJobStatus::Downloading
+            DownloadJobStatus::Downloading,
+            true,
         ));
         assert!(track_run(
             &mut jobs,
             &mut shown,
             "b",
-            DownloadJobStatus::Failed
+            DownloadJobStatus::Failed,
+            true,
         ));
+    }
+
+    #[test]
+    fn waits_for_the_whole_queue_before_opening() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        // One job finished, but the queue still has active rows.
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed,
+            false,
+        ));
+        assert!(!shown);
+        // The queue drained: the pending terminal event now opens it.
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed,
+            true,
+        ));
+        assert!(shown);
     }
 }

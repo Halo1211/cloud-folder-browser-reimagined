@@ -383,15 +383,23 @@ fn account_grid(
         x += width;
     }
 
-    let accounts: Vec<Account> = state.sorted_accounts().into_iter().cloned().collect();
+    // Borrow the rows instead of cloning every account each frame; the
+    // selection is read through a copy so `state` stays free for later
+    // mutations.
+    let selected_id = state.selected_id.clone();
+    let accounts = state.sorted_accounts();
     let mut clicked = None;
     let mut double_clicked = None;
     egui::ScrollArea::vertical()
         .max_height(300.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if accounts.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("No accounts yet - use Add account.").color(p.muted));
+            }
             for account in &accounts {
-                let selected = state.selected_id.as_deref() == Some(account.id.as_str());
+                let selected = selected_id.as_deref() == Some(account.id.as_str());
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 26.0),
                     egui::Sense::click(),
@@ -436,6 +444,21 @@ fn account_grid(
                         });
                     });
                     x += width;
+                }
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Other,
+                        true,
+                        account.display_name.as_str(),
+                    )
+                });
+                if response.has_focus() {
+                    ui.painter().rect_stroke(
+                        rect.shrink(1.0),
+                        0.0,
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 if response.clicked() {
                     clicked = Some(account.id.clone());
@@ -593,7 +616,10 @@ fn editor_modal(
             }
         });
     });
-    let should_close = modal.should_close();
+    // A backdrop click must not discard a typed secret; Escape, X and Cancel
+    // close the editor.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    let should_close = modal.should_close() && escape;
     let just_opened = editor.just_opened;
     editor.just_opened = false;
     if should_close && !just_opened && !editor.busy {

@@ -129,6 +129,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
             response.on_hover_text("Check files to compare");
             let painter = ui.painter();
+            // The reference keeps the accent fill, only dimmed; parity wins
+            // over the usual "disabled looks neutral" rule here.
             painter.rect_filled(rect, 6.0, lerp_color(p.accent, p.surface, 0.26));
             painter.rect_stroke(
                 rect,
@@ -146,6 +148,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     if overlay.changed() {
+        app.main.overlay_dirty = true;
         save_progress_overlay(app);
     }
     if only_changed.changed() {
