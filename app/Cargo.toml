@@ -1,6 +1,6 @@
 [package]
 name = "cfb-app"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2024"
 description = "Native egui desktop app for Cloud Folder Browser Reimagined"
 authors = ["Cloud Folder Browser contributors"]
@@ -40,6 +40,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 webdav-client = { path = "../crates/webdav-client" }
 yandex-disk = { path = "../crates/yandex-disk" }
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 egui_kittest = { version = "0.33", features = ["snapshot", "wgpu", "eframe"] }

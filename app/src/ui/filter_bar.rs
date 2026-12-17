@@ -98,16 +98,20 @@ fn date_picker(
         egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x8d, 0x8d, 0x8d)),
         egui::StrokeKind::Inside,
     );
-    // The dropdown mark at the right edge, slightly past the field like the
-    // measured reference.
-    let mark_x = rect.right() - 7.0;
-    painter.line_segment(
-        [
-            egui::pos2(mark_x, rect.top() + 4.0),
-            egui::pos2(mark_x, rect.bottom() + 2.0),
+    // The dropdown mark at the right edge: the reference shows a thin mark
+    // there, but a bare vertical line reads as a rendering artifact (and it
+    // poked past the field's bottom border), so draw the chevron the mark
+    // stands for - fully inside the field.
+    let mark = egui::pos2(rect.right() - 9.0, rect.center().y);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(mark.x - 3.5, mark.y - 2.0),
+            egui::pos2(mark.x + 3.5, mark.y - 2.0),
+            egui::pos2(mark.x, mark.y + 2.5),
         ],
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x33, 0x33, 0x33)),
-    );
+        egui::Color32::from_rgb(0x33, 0x33, 0x33),
+        egui::Stroke::NONE,
+    ));
     let inner = rect.shrink2(egui::vec2(2.0, 0.0));
     place_with_layout(
         ui,

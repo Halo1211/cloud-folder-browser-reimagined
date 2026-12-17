@@ -1,0 +1,3 @@
+// The application icon shown by Explorer and the taskbar.
+// Resource id 1 is the icon Windows picks for the executable.
+1 ICON "app.ico"

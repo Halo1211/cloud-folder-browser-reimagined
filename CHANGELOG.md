@@ -4,6 +4,8 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-17
+
 ### Changed
 
 - The desktop UI is now a native Rust egui application instead of Tauri/WebView2:
@@ -13,6 +15,34 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   window. Releases keep the MSI, NSIS installer and portable ZIP.
   Measured idle memory of the release build: ~95 MB private / ~135 MB working
   set in a single process, with no WebView2 runtime or child processes.
+- The executable now carries the application icon in Explorer and the taskbar.
+
+### Fixed
+
+- Starting transfers and encrypted settings backups run in the background, so
+  the window no longer freezes while MEGA links resolve or a backup password is
+  derived.
+- The download history, transfer queue and sync preview tables lay out only the
+  visible rows; the history filter runs once per frame.
+- Stacked dialogs of the same type no longer share widget ids, where a click
+  could act twice.
+- Checked files, expansion and selection no longer leak from one cloud share
+  into another.
+- A stale snapshot no longer reverts the share the user picked, the splitter
+  position or the progress overlay toggle.
+- The "all downloads finished" dialog waits for the whole queue instead of the
+  first terminal event.
+- Credential prompts and the share editor take keyboard focus; Enter saves the
+  share editor; clicking outside a form no longer discards typed text.
+- Progress events keep a failed job's error message, and the status percent no
+  longer snaps to zero at completion.
+- Compare-bar checkbox labels are ellipsized instead of running into the next
+  control, tree date/size cells clip to their column, and empty states plus
+  keyboard focus rings were added to the tree, accounts and proxy rules views.
+- Proxy rules and provider health grids spread over the dialog width, and the
+  sync results dialog no longer grows past the window.
+- Yandex free-space math saturates, and a failing account store surfaces as an
+  error instead of silently disabling the debrid link resolver.
 
 ## [1.0.8] - 2026-12-15
 
