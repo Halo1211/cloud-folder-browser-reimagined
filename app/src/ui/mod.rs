@@ -163,15 +163,22 @@ pub fn win_checkbox(
         CheckboxStyle::Themed => (20.0, 11.0),
         CheckboxStyle::Flat => (14.0, 19.0),
     };
-    let response = ui.interact(
+    let mut response = ui.interact(
         rect,
         ui.id().with(("bar-check", label)),
         egui::Sense::click(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, label));
     if response.clicked() {
         *checked = !*checked;
+        // Callers watch `.changed()` to persist the setting / refresh views.
+        response.mark_changed();
     }
+    // Report the real state: egui announces a Checkbox without `selected`
+    // as mixed, which would hide the difference between on and off.
+    let checked_now = *checked;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, checked_now, label)
+    });
     let box_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + box_size / 2.0, rect.center().y - 2.0),
         egui::vec2(box_size, box_size),
@@ -212,6 +219,14 @@ pub fn win_checkbox(
         egui::FontId::proportional(13.0),
         p.text,
     );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            box_rect.expand(2.0),
+            2.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Middle,
+        );
+    }
     response
 }
 
@@ -311,5 +326,24 @@ mod tests {
         assert!((cells[1].width() - 72.0).abs() < 0.01);
         assert!((cells[3].width() - 92.0).abs() < 0.01);
         assert!(cells[0].width() > 300.0);
+    }
+
+    #[test]
+    fn flex_row_keeps_the_design_when_there_is_room() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 28.0));
+        let cells = super::flex_row(rect, &[(10.0, 50.0), (5.0, 100.0)], 90.0);
+        assert_eq!(cells.len(), 3);
+        assert!((cells[0].width() - 435.0).abs() < 0.01);
+        assert!((cells[1].left() - 445.0).abs() < 0.01);
+        assert!((cells[2].left() - 500.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn flex_row_shrinks_the_fixed_run_on_narrow_rows() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 28.0));
+        let cells = super::flex_row(rect, &[(10.0, 50.0), (5.0, 100.0)], 90.0);
+        assert!((cells[0].width() - 90.0).abs() < 0.01);
+        let last = cells.last().map(|cell| cell.right()).unwrap_or(f32::MAX);
+        assert!(last <= rect.right() + 0.01);
     }
 }

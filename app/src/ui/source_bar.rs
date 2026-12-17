@@ -58,16 +58,18 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     section_title(ui, &p, "Cloud share", compact);
     ui.add_space(1.0);
 
-    let shares = app
+    let selected_name = app
         .snapshot
         .as_ref()
-        .map(|snapshot| snapshot.shares.clone())
-        .unwrap_or_default();
-    let selected_name = shares
-        .iter()
-        .find(|share| share.id == app.main.selected_share_id)
+        .and_then(|snapshot| {
+            snapshot
+                .shares
+                .iter()
+                .find(|share| share.id == app.main.selected_share_id)
+        })
         .map(|share| share.name.clone())
         .unwrap_or_default();
+    let selected_id = app.main.selected_share_id.clone();
 
     // Row 1 (reference 38 px): share combo 422x30, then Add/Edit/Delete
     // columns 72/72/92 whose buttons are 66/66/86 with a 6 px right margin.
@@ -92,77 +94,95 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     );
 
     let enabled = !app.main.share_loading;
-    crate::ui::place_with_layout(
-        ui,
-        combo_rect,
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.spacing_mut().interact_size.y = combo_height;
-            {
-                let widgets = &mut ui.style_mut().visuals.widgets;
-                for widget in [
-                    &mut widgets.inactive,
-                    &mut widgets.hovered,
-                    &mut widgets.active,
-                    &mut widgets.open,
-                ] {
-                    widget.weak_bg_fill = p.input;
-                    widget.bg_fill = p.input;
-                    widget.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    let mut picked: Option<(String, String)> = None;
+    if let Some(snapshot) = &app.snapshot {
+        crate::ui::place_with_layout(
+            ui,
+            combo_rect,
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().interact_size.y = combo_height;
+                {
+                    let widgets = &mut ui.style_mut().visuals.widgets;
+                    for widget in [
+                        &mut widgets.inactive,
+                        &mut widgets.hovered,
+                        &mut widgets.active,
+                        &mut widgets.open,
+                    ] {
+                        widget.weak_bg_fill = p.input;
+                        widget.bg_fill = p.input;
+                        widget.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+                    }
                 }
-            }
-            let combo = ui
-                .add_enabled_ui(enabled, |ui| {
-                    egui::ComboBox::from_id_salt("share-select")
-                        .width(combo_rect.width())
-                        .selected_text(RichText::new(selected_name.clone()).color(p.text))
-                        .show_ui(ui, |ui| {
-                            for share in &shares {
-                                if ui
-                                    .selectable_label(
-                                        share.id == app.main.selected_share_id,
-                                        &share.name,
-                                    )
-                                    .clicked()
-                                {
-                                    app.main.selected_share_id.clone_from(&share.id);
-                                    app.main.share_key.clone_from(&share.key);
+                let combo = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt("share-select")
+                            .width(combo_rect.width())
+                            .selected_text(RichText::new(selected_name.clone()).color(p.text))
+                            .show_ui(ui, |ui| {
+                                for share in &snapshot.shares {
+                                    if ui
+                                        .selectable_label(selected_id == share.id, &share.name)
+                                        .clicked()
+                                    {
+                                        picked = Some((share.id.clone(), share.key.clone()));
+                                    }
                                 }
-                            }
-                        })
-                })
-                .inner;
-            // WinForms highlights the selected item in a focused DropDownList.
-            if combo.response.has_focus() {
-                let text_width = crate::ui::text_width(ui, &selected_name, 13.0);
-                let selection = egui::Rect::from_min_size(
-                    egui::pos2(combo_rect.left() + 3.0, combo_rect.top() + 3.0),
-                    egui::vec2((text_width + 6.0).min(combo_rect.width() - 30.0), 23.0),
+                            })
+                    })
+                    .inner;
+                combo.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::ComboBox,
+                        enabled,
+                        format!("Cloud share: {selected_name}"),
+                    )
+                });
+                // WinForms highlights the selected item in a focused DropDownList.
+                if combo.response.has_focus() {
+                    let text_width = crate::ui::text_width(ui, &selected_name, 13.0);
+                    let selection = egui::Rect::from_min_size(
+                        egui::pos2(combo_rect.left() + 3.0, combo_rect.top() + 3.0),
+                        egui::vec2((text_width + 6.0).min(combo_rect.width() - 30.0), 23.0),
+                    );
+                    ui.painter().rect_filled(
+                        selection,
+                        0.0,
+                        egui::Color32::from_rgb(0x00, 0x78, 0xd7),
+                    );
+                    ui.painter().text(
+                        selection.left_center() + egui::vec2(3.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &selected_name,
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::WHITE,
+                    );
+                }
+                crate::ui::combo_arrow_field(
+                    ui,
+                    combo_rect,
+                    25.0,
+                    egui::Color32::from_rgb(0xf0, 0xf0, 0xf0),
+                    egui::Color32::BLACK,
                 );
-                ui.painter()
-                    .rect_filled(selection, 0.0, egui::Color32::from_rgb(0x00, 0x78, 0xd7));
-                ui.painter().text(
-                    selection.left_center() + egui::vec2(3.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &selected_name,
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
-                );
-            }
-            crate::ui::combo_arrow_field(
-                ui,
-                combo_rect,
-                25.0,
-                egui::Color32::from_rgb(0xf0, 0xf0, 0xf0),
-                egui::Color32::BLACK,
-            );
-        },
-    );
+            },
+        );
+    }
+    if let Some((id, key)) = picked {
+        app.main.selected_share_id = id;
+        app.main.share_key = key;
+    }
     if place_widget(ui, add_rect, subtle_button("Add", &p)).clicked() {
         app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
             crate::ui::dialogs::share_editor::ShareEditorState::new(None),
         ));
     }
+    let shares = app
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.shares.as_slice())
+        .unwrap_or_default();
     let edit_target = app
         .main
         .pending_share_edit
@@ -179,17 +199,50 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     } else {
         "Edit"
     };
-    if place_widget(ui, edit_rect, subtle_button(edit_label, &p)).clicked() {
+    let selected_share = shares
+        .iter()
+        .find(|share| share.id == app.main.selected_share_id)
+        .cloned();
+    let edit_clicked = crate::ui::place_with_layout(
+        ui,
+        edit_rect,
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.add_enabled_ui(edit_target.is_some(), |ui| {
+                ui.add_sized(edit_rect.size(), subtle_button(edit_label, &p))
+            })
+            .inner
+            .on_hover_text(if edit_target.is_some() {
+                "Edit the selected share"
+            } else {
+                "Select a share first"
+            })
+            .clicked()
+        },
+    );
+    if edit_clicked && let Some(target) = edit_target {
         app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
-            crate::ui::dialogs::share_editor::ShareEditorState::new(edit_target),
+            crate::ui::dialogs::share_editor::ShareEditorState::new(Some(target)),
         ));
     }
-    if place_widget(ui, delete_rect, subtle_button("Delete", &p)).clicked()
-        && let Some(share) = shares
-            .iter()
-            .find(|share| share.id == app.main.selected_share_id)
-            .cloned()
-    {
+    let delete_clicked = crate::ui::place_with_layout(
+        ui,
+        delete_rect,
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.add_enabled_ui(selected_share.is_some(), |ui| {
+                ui.add_sized(delete_rect.size(), subtle_button("Delete", &p))
+            })
+            .inner
+            .on_hover_text(if selected_share.is_some() {
+                "Delete the selected share"
+            } else {
+                "Select a share first"
+            })
+            .clicked()
+        },
+    );
+    if delete_clicked && let Some(share) = selected_share {
         app.dialogs.push(crate::ui::dialogs::Dialog::DeleteShare(
             crate::ui::dialogs::share_editor::DeleteShareState { share },
         ));

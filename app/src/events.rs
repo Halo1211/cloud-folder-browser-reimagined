@@ -73,6 +73,11 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<Vec<crate::model::Account>, String>,
     },
+    /// Result of a confirmed cloud-storage import.
+    CloudImportReady {
+        request_id: u64,
+        result: Result<crate::model::CloudImportResult, String>,
+    },
 }
 
 /// Cloneable handle used by background tasks to reach the UI.

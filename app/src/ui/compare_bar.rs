@@ -103,10 +103,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.dialogs.push(dialog);
     }
     let comparing = app.main.comparing;
-    // The reference disables Compare folders while nothing is checked and
-    // paints the accent at ~74% over the bar instead of egui's grey disabled
-    // look.
-    let can_compare = !app.main.cloud_tree.checked_file_paths().is_empty();
+    // The reference disables Compare folders while nothing is checked.
+    // `selected_files` is maintained when checks change, so the tree does not
+    // have to be walked on every frame just to know whether it is empty.
+    let can_compare = app.main.selected_files > 0;
     if can_compare && !comparing {
         if place_widget(ui, compare_cell, compare_primary("Compare folders", &p)).clicked() {
             compare_folders(app);
@@ -118,6 +118,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, false, "Compare folders")
             });
+            response.on_hover_text("Check files to compare");
             let painter = ui.painter();
             painter.rect_filled(rect, 6.0, lerp_color(p.accent, p.surface, 0.26));
             painter.rect_stroke(

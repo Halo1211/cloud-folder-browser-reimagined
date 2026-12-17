@@ -345,10 +345,18 @@ fn continue_clicked(app: &mut App, state: &mut SyncPreviewState, opened: &mut Ve
 }
 
 fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewState) {
-    egui::Grid::new("sync-preview-grid")
+    use egui_extras::{Column, TableBuilder};
+    // A comparison can have tens of thousands of rows; TableBuilder lays out
+    // only the visible ones instead of building every widget each frame.
+    TableBuilder::new(ui)
         .striped(true)
-        .spacing(egui::vec2(8.0, 4.0))
-        .show(ui, |ui| {
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::exact(110.0))
+        .column(Column::exact(220.0))
+        .column(Column::exact(200.0))
+        .column(Column::exact(100.0))
+        .column(Column::exact(180.0))
+        .header(24.0, |mut header| {
             for label in [
                 "Action",
                 "Target name",
@@ -356,37 +364,55 @@ fn table(ui: &mut egui::Ui, p: &crate::theme::Palette, state: &mut SyncPreviewSt
                 "Difference",
                 "Reason",
             ] {
-                ui.label(RichText::new(label).strong().color(p.text));
+                header.col(|ui| {
+                    ui.label(RichText::new(label).strong().color(p.text));
+                });
             }
-            ui.end_row();
-
-            for (index, row) in state.working.iter_mut().enumerate() {
-                let mut action = row.action;
-                egui::ComboBox::from_id_salt(("preview-action", index))
-                    .width(110.0)
-                    .selected_text(action_label(action))
-                    .show_ui(ui, |ui| {
-                        for value in ACTIONS {
-                            ui.selectable_value(&mut action, value, action_label(value));
-                        }
-                    });
-                row.action = action;
-
-                let _ = ui.add_sized([220.0, 22.0], TextEdit::singleline(&mut row.target_name));
-                ui.add_sized(
-                    [200.0, 22.0],
-                    egui::Label::new(RichText::new(&row.cloud_path).color(p.muted)).truncate(),
-                );
-                ui.add_sized(
-                    [100.0, 22.0],
-                    egui::Label::new(difference_label(row.difference)).truncate(),
-                );
-                ui.add_sized(
-                    [180.0, 22.0],
-                    egui::Label::new(RichText::new(&row.reason).color(p.muted)).truncate(),
-                );
-                ui.end_row();
-            }
+        })
+        .body(|body| {
+            body.rows(26.0, state.working.len(), |mut row_ui| {
+                let index = row_ui.index();
+                row_ui.col(|ui| {
+                    let entry = &mut state.working[index];
+                    let mut action = entry.action;
+                    egui::ComboBox::from_id_salt(("preview-action", index))
+                        .width(100.0)
+                        .selected_text(action_label(action))
+                        .show_ui(ui, |ui| {
+                            for value in ACTIONS {
+                                ui.selectable_value(&mut action, value, action_label(value));
+                            }
+                        });
+                    entry.action = action;
+                });
+                row_ui.col(|ui| {
+                    let entry = &mut state.working[index];
+                    let _ =
+                        ui.add_sized([210.0, 22.0], TextEdit::singleline(&mut entry.target_name));
+                });
+                row_ui.col(|ui| {
+                    let entry = &state.working[index];
+                    ui.add_sized(
+                        [190.0, 22.0],
+                        egui::Label::new(RichText::new(&entry.cloud_path).color(p.muted))
+                            .truncate(),
+                    );
+                });
+                row_ui.col(|ui| {
+                    let entry = &state.working[index];
+                    ui.add_sized(
+                        [90.0, 22.0],
+                        egui::Label::new(difference_label(entry.difference)).truncate(),
+                    );
+                });
+                row_ui.col(|ui| {
+                    let entry = &state.working[index];
+                    ui.add_sized(
+                        [ui.available_width(), 22.0],
+                        egui::Label::new(RichText::new(&entry.reason).color(p.muted)).truncate(),
+                    );
+                });
+            });
         });
 }
 

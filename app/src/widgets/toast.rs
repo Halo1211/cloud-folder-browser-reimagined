@@ -37,13 +37,25 @@ pub fn show(ctx: &egui::Context, toasts: &mut Vec<Toast>, p: &Palette) {
         .show(ctx, |ui| {
             for toast in toasts.iter() {
                 let fill = if toast.error { p.danger } else { p.success };
+                // Both dark-theme fills are light, so white text would fail
+                // contrast; pick the text colour from the fill's luminance.
+                let text_color = if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 3 * 150 {
+                    egui::Color32::from_rgb(0x10, 0x14, 0x10)
+                } else {
+                    egui::Color32::WHITE
+                };
+                // The icon keeps the meaning readable without colour.
+                let icon = if toast.error { "!" } else { "✓" };
                 egui::Frame::new()
                     .fill(fill)
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_max_width(420.0);
-                        ui.label(RichText::new(&toast.message).color(egui::Color32::WHITE));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon).strong().color(text_color));
+                            ui.label(RichText::new(&toast.message).color(text_color));
+                        });
                     });
             }
         });

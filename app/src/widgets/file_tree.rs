@@ -294,8 +294,10 @@ impl FileTree {
             ui.allocate_exact_size(egui::vec2(width, header_height), egui::Sense::hover());
         ui.painter().rect_filled(rect, 0.0, p.surface_raised);
         // Reserve the scrollbar width only when the rows actually scroll, so
-        // the header lines up with the rows in both cases.
-        let scrolling = self.rows.len() as f32 * 24.0 > (ui.available_height() - 26.0).max(0.0);
+        // the header lines up with the rows in both cases. The header itself
+        // is already allocated, so the remaining height is exactly what the
+        // ScrollArea gets.
+        let scrolling = self.rows.len() as f32 * row_height(ui) > ui.available_height();
         let inner_width = if scrolling {
             (width - ui.spacing().scroll.bar_width).max(80.0)
         } else {
@@ -375,11 +377,7 @@ impl FileTree {
         self.pending_menu = None;
         self.header(ui, p);
 
-        let row_height = if crate::ui::main_window::compact(ui) {
-            26.0
-        } else {
-            30.0
-        };
+        let row_height = row_height(ui);
         let rows = &self.rows;
         let selected = self.selected.clone();
         let checkboxes = self.checkboxes;
@@ -474,6 +472,14 @@ fn draw_row(
         egui::Stroke::new(1.0_f32, p.border.gamma_multiply(0.45)),
     );
     let columns = tree_columns(rect);
+    // Register the row target before the checkbox, expander and label: egui
+    // gives a click to the widget registered last, so a row-wide target added
+    // afterwards would swallow checkbox clicks.
+    let row_response = ui.interact(
+        columns.name,
+        ui.id().with(("tree-row", row.id.as_str())),
+        egui::Sense::click(),
+    );
 
     let mut x = columns.name.left() + 6.0 + row_indent(row.depth, columns.name.width());
     if row.kind == NodeKind::Folder && row.has_children && !flat {
@@ -482,13 +488,24 @@ fn draw_row(
             egui::vec2(14.0, 14.0),
         );
         let glyph = if row.expanded { "▾" } else { "▸" };
-        if place_widget(
+        let expander = place_widget(
             ui,
             glyph_rect,
             egui::Button::new(glyph).frame(false).small(),
-        )
-        .clicked()
-        {
+        );
+        // The glyph alone is meaningless when read out loud.
+        expander.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                if row.expanded {
+                    format!("Collapse {}", row.name)
+                } else {
+                    format!("Expand {}", row.name)
+                },
+            )
+        });
+        if expander.clicked() {
             *pending_expand = Some(row.id.clone());
         }
         x += 16.0;
@@ -525,15 +542,12 @@ fn draw_row(
             label_rect,
             egui::Label::new(RichText::new(&row.name).size(12.0).color(p.text))
                 .truncate()
-                .halign(egui::Align::LEFT),
+                .halign(egui::Align::LEFT)
+                // Text selection would steal clicks from the row target.
+                .selectable(false),
         );
     }
 
-    let row_response = ui.interact(
-        columns.name,
-        ui.id().with(("tree-row", row.id.as_str())),
-        egui::Sense::click(),
-    );
     if row_response.clicked() {
         *pending_select = Some(row.id.clone());
     }
@@ -655,7 +669,19 @@ fn checkbox(
     label: &str,
 ) -> bool {
     let response = ui.interact(rect, ui.id().with(("tree-check", id)), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, label));
+    // A Checkbox without `selected` is announced as mixed; map the tri-state
+    // so checked/unchecked are announced correctly.
+    response.widget_info(|| match state {
+        CheckState::Indeterminate => {
+            egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, true, label)
+        }
+        _ => egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            true,
+            state == CheckState::Checked,
+            label,
+        ),
+    });
     let fill = match state {
         CheckState::Checked | CheckState::Indeterminate => p.accent,
         CheckState::Unchecked => p.input,
@@ -699,6 +725,16 @@ fn checkbox(
 }
 
 // ---- data helpers ----
+
+/// Height of one tree row; shared by the header's scrollbar estimate and the
+/// ScrollArea so they cannot drift apart.
+fn row_height(ui: &egui::Ui) -> f32 {
+    if crate::ui::main_window::compact(ui) {
+        26.0
+    } else {
+        30.0
+    }
+}
 
 struct TreeColumns {
     name: egui::Rect,

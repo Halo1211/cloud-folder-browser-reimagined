@@ -427,15 +427,28 @@ mod tests {
         Ok(())
     }
 
+    /// wgpu device creation and teardown is not safe when several snapshot
+    /// harnesses run on parallel test threads (intermittent
+    /// STATUS_ACCESS_VIOLATION), so the snapshot tests take turns.
+    static SNAPSHOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn snapshot_guard() -> std::sync::MutexGuard<'static, ()> {
+        SNAPSHOT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
         snapshot_at(egui::vec2(1000.0, 625.0), "main_window", false)
     }
 
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window_large() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
         // Same client size as the WinForms reference screenshot.
         snapshot_at(egui::vec2(1462.0, 916.0), "main_window_large", false)
     }
@@ -443,6 +456,7 @@ mod tests {
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window_reference() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
         // Same state as docs/screenshots/main-window.png: a share and both
         // paths are filled in, but no folder has been loaded yet, nothing is
         // checked and both compare toggles are on. Comparing the chrome
@@ -491,16 +505,7 @@ mod tests {
         let mut harness = eframe_harness(size, app, Some(mode));
         harness.run_steps(4);
         if let Some(label) = focus {
-            let found = harness
-                .query_all_by_label_contains(label)
-                .next()
-                .is_some_and(|node| {
-                    node.focus();
-                    true
-                });
-            if !found {
-                harness.get_by_role(egui::accesskit::Role::ComboBox).focus();
-            }
+            harness.get_by_label_contains(label).focus();
             harness.run_steps(2);
         }
         harness.snapshot(name);
@@ -510,6 +515,7 @@ mod tests {
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_settings_dialog() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
         let ctx = egui::Context::default();
         let app = test_app(&ctx)?;
         let mut harness = eframe_harness(
@@ -794,8 +800,9 @@ mod tests {
                 continue;
             }
             // The close button paints an X; "Close" is only its accessible
-            // name, not drawn text.
-            if label == "Close" && rect.width() <= 24.0 {
+            // name, not drawn text. The same holds for any icon-sized button
+            // (tree expanders): its label is a name for assistive tech.
+            if accesskit.role() == egui::accesskit::Role::Button && rect.width() <= 24.0 {
                 continue;
             }
             let text = harness.ctx.fonts_mut(|fonts| {
@@ -880,7 +887,7 @@ mod tests {
         ));
         let mut harness = harness(app);
         harness.run_steps(4);
-        harness.get_by_label("✕").click();
+        harness.get_by_label("Close").click();
         harness.run_steps(4);
         assert!(harness.state().dialogs.is_empty());
         Ok(())
@@ -900,7 +907,7 @@ mod tests {
         }));
         harness.run_steps(3);
         assert!(harness.state().credential.is_some());
-        harness.get_by_label("✕").click();
+        harness.get_by_label("Close").click();
         harness.run_steps(3);
         assert!(harness.state().credential.is_none());
         Ok(())

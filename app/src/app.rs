@@ -25,6 +25,9 @@ pub struct App {
     pub(crate) share_request: u64,
     pub(crate) comparison_request: u64,
     pub(crate) local_folder_request: u64,
+    /// Latest background cloud import; older results are dropped.
+    pub(crate) cloud_import_request: u64,
+    pub(crate) cloud_importing: bool,
     /// Status of every job seen in the current transfer run.
     pub(crate) run_jobs: std::collections::HashMap<String, crate::model::DownloadJobStatus>,
     pub(crate) run_finished_shown: bool,
@@ -79,6 +82,8 @@ impl App {
             share_request: 0,
             comparison_request: 0,
             local_folder_request: 0,
+            cloud_import_request: 0,
+            cloud_importing: false,
             run_jobs: std::collections::HashMap::new(),
             run_finished_shown: false,
         }
@@ -94,6 +99,8 @@ impl App {
             Some("Preparing comparison…")
         } else if self.main.share_loading {
             Some("Loading cloud folder…")
+        } else if self.cloud_importing {
+            Some("Importing to cloud storage…")
         } else {
             None
         }
@@ -161,6 +168,9 @@ impl App {
                 .set_data(&snapshot.local_tree, false, true);
         }
         self.main.apply_tree_options();
+        // The rebuilt tree can prune checked files, so the selected totals
+        // (and the Compare button gated on them) must follow.
+        self.main.update_selected();
     }
 
     pub(crate) fn drain_events(&mut self) {
@@ -391,6 +401,23 @@ impl App {
                             self.main.set_status(format!("Local folder: {path}"), None);
                         }
                         Err(error) => self.main.set_status(error, Some(0.0)),
+                    }
+                }
+                AppEvent::CloudImportReady { request_id, result } => {
+                    if request_id != self.cloud_import_request {
+                        continue;
+                    }
+                    self.cloud_importing = false;
+                    match result {
+                        Ok(result) => {
+                            let message = if result.message.is_empty() {
+                                "Finished".to_owned()
+                            } else {
+                                result.message
+                            };
+                            self.toast(message, false);
+                        }
+                        Err(error) => self.toast(error, true),
                     }
                 }
             }

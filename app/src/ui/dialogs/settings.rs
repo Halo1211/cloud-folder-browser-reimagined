@@ -474,6 +474,7 @@ fn settings_main(
     tab_strip(ui, p, &mut state.tab);
     ui.add_space(4.0);
     egui::ScrollArea::vertical()
+        .id_salt("settings-main")
         .max_height(max_height)
         .auto_shrink([false, false])
         .show(ui, |ui| match state.tab {
@@ -1137,6 +1138,7 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
     let (mut retest, mut close) = (false, false);
     if let Some(health) = &state.health {
         egui::ScrollArea::vertical()
+            .id_salt("provider-health")
             .max_height(360.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1217,6 +1219,7 @@ fn diagnostics_view(ui: &mut egui::Ui, p: &Palette, state: &mut SettingsState) {
     if let Some(view) = &state.diagnostics {
         let mut report = view.report.clone();
         egui::ScrollArea::vertical()
+            .id_salt("network-diagnostics")
             .max_height(380.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1631,6 +1634,7 @@ fn proxy_rules_list(
     let mut clicked: Option<String> = None;
     let mut edit_request: Option<String> = None;
     egui::ScrollArea::vertical()
+        .id_salt("proxy-rules")
         .max_height(320.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {

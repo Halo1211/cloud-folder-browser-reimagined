@@ -432,7 +432,7 @@ fn account_grid(
                             } else {
                                 RichText::new(value).color(p.text)
                             };
-                            ui.add(egui::Label::new(text).truncate());
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
                         });
                     });
                     x += width;
@@ -520,7 +520,7 @@ fn editor_modal(
         ui.label(RichText::new("Account name").color(p.text));
         let _ = ui.add_sized(
             [ui.available_width(), 24.0],
-            TextEdit::singleline(&mut editor.name),
+            TextEdit::singleline(&mut editor.name).id_salt("account-name"),
         );
         if matches!(
             editor.provider,
@@ -536,14 +536,14 @@ fn editor_modal(
             );
             let _ = ui.add_sized(
                 [ui.available_width(), 24.0],
-                TextEdit::singleline(&mut editor.user),
+                TextEdit::singleline(&mut editor.user).id_salt("account-user"),
             );
         }
         if editor.provider == AccountProvider::WebDav {
             ui.label(RichText::new("Server URL").color(p.text));
             let _ = ui.add_sized(
                 [ui.available_width(), 24.0],
-                TextEdit::singleline(&mut editor.server),
+                TextEdit::singleline(&mut editor.server).id_salt("account-server"),
             );
         }
         ui.label(
@@ -551,12 +551,20 @@ fn editor_modal(
         );
         let _ = ui.add_sized(
             [ui.available_width(), 24.0],
-            TextEdit::singleline(&mut editor.secret).password(true),
+            TextEdit::singleline(&mut editor.secret)
+                .password(true)
+                .id_salt("account-secret"),
         );
         ui.add_space(6.0);
         ui.label(RichText::new(help_text(editor.provider)).color(p.muted));
         if let Some(error) = &editor.error {
             ui.colored_label(p.danger, error);
+        }
+        if editor.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Connecting to the provider…").color(p.muted));
+            });
         }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

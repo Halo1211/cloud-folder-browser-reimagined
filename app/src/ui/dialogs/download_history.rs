@@ -314,13 +314,20 @@ pub struct DownloadHistoryState {
     pub retry_in_flight: bool,
     pub refresh_in_flight: bool,
     pub clear_in_flight: bool,
+    /// Confirmation modal before the completed rows are dropped for good.
+    pub confirm_clear: bool,
+    /// Why the history could not be loaded, instead of pretending it is empty.
+    pub load_error: Option<String>,
 }
 
 impl DownloadHistoryState {
     pub fn new(app: &App) -> Self {
-        let entries = match &app.service {
-            Ok(service) => service.list_history().unwrap_or_default(),
-            Err(_) => Vec::new(),
+        let (entries, load_error) = match &app.service {
+            Ok(service) => match service.list_history() {
+                Ok(entries) => (entries, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            },
+            Err(error) => (Vec::new(), Some(error.clone())),
         };
         Self {
             entries,
@@ -330,6 +337,8 @@ impl DownloadHistoryState {
             retry_in_flight: false,
             refresh_in_flight: false,
             clear_in_flight: false,
+            confirm_clear: false,
+            load_error,
         }
     }
 
@@ -455,8 +464,14 @@ fn refresh(app: &mut App, state: &mut DownloadHistoryState) {
     };
     state.refresh_in_flight = false;
     match result {
-        Ok(entries) => state.set_entries(entries),
-        Err(error) => app.toast(error, true),
+        Ok(entries) => {
+            state.load_error = None;
+            state.set_entries(entries);
+        }
+        Err(error) => {
+            state.load_error = Some(error.clone());
+            app.toast(error, true);
+        }
     }
 }
 
@@ -605,11 +620,10 @@ pub fn show(
         });
         ui.add_space(4.0);
 
-        let visible: Vec<HistoryEntry> =
-            filter_history_entries(&state.entries, state.status, &state.query)
-                .into_iter()
-                .cloned()
-                .collect();
+        // Borrow the rows: cloning every entry (five owned strings each) on
+        // every frame is the expensive part of this dialog on long histories.
+        let visible: Vec<&HistoryEntry> =
+            filter_history_entries(&state.entries, state.status, &state.query);
         let mut row_toggle: Option<(String, bool)> = None;
         egui::ScrollArea::both()
             .max_height(grid_height)
@@ -636,14 +650,13 @@ pub fn show(
                         ui.end_row();
 
                         if visible.is_empty() {
-                            ui.label(
-                                RichText::new(if state.entries.is_empty() {
-                                    "No downloads in history yet."
-                                } else {
-                                    "No history entries match this filter."
-                                })
-                                .color(p.muted),
-                            );
+                            let (text, color) = match (&state.load_error, state.entries.is_empty())
+                            {
+                                (Some(error), true) => (error.as_str(), p.danger),
+                                (_, true) => ("No downloads in history yet.", p.muted),
+                                _ => ("No history entries match this filter.", p.muted),
+                            };
+                            ui.label(RichText::new(text).color(color));
                             ui.end_row();
                             return;
                         }
@@ -778,7 +791,7 @@ pub fn show(
                 .add_enabled(!busy, crate::ui::subtle_button("Clear completed", &p))
                 .clicked()
             {
-                clear_completed(app, state);
+                state.confirm_clear = true;
             }
             if ui
                 .add_enabled(!busy, crate::ui::subtle_button("Refresh", &p))
@@ -790,6 +803,25 @@ pub fn show(
     });
     if modal.should_close() {
         keep = false;
+    }
+    if state.confirm_clear {
+        let confirm = egui::Modal::new(egui::Id::new("clear-history-confirm")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label("Clear the completed downloads from the history?");
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(crate::ui::primary_button("Clear", &p)).clicked() {
+                    clear_completed(app, state);
+                    state.confirm_clear = false;
+                }
+                if ui.add(crate::ui::subtle_button("Cancel", &p)).clicked() {
+                    state.confirm_clear = false;
+                }
+            });
+        });
+        if confirm.should_close() {
+            state.confirm_clear = false;
+        }
     }
     keep
 }
@@ -1195,6 +1227,8 @@ mod tests {
             retry_in_flight: false,
             refresh_in_flight: false,
             clear_in_flight: false,
+            confirm_clear: false,
+            load_error: None,
         };
         let mut harness = Harness::builder()
             .with_size(eframe::egui::vec2(1180.0, 780.0))
@@ -1217,10 +1251,12 @@ mod tests {
             "Clear completed",
             "Open folder",
             "Retry (1)",
-            "Close",
         ] {
             harness.get_by_label(label);
         }
+        // Both the title-bar close glyph and the footer button are named
+        // "Close".
+        assert!(harness.query_all_by_label("Close").count() >= 2);
         Ok(())
     }
 }

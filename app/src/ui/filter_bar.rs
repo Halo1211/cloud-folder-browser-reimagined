@@ -51,16 +51,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     place_with_layout(ui, cells[1], centered, |ui| {
         ui.add(egui::Label::new(RichText::new("From").color(p.muted)));
     });
+    let mut filter_changed = search.changed();
     let mut from = date_or_today(&app.main.from_date);
-    if date_picker(ui, cells[2], &mut from).changed() {
+    if date_picker(ui, cells[2], &mut from, "from-date").changed() {
         app.main.from_date = from.format("%Y-%m-%d").to_string();
+        filter_changed = true;
     }
     place_with_layout(ui, cells[3], centered, |ui| {
         ui.add(egui::Label::new(RichText::new("To").color(p.muted)));
     });
     let mut to = date_or_today(&app.main.to_date);
-    if date_picker(ui, cells[4], &mut to).changed() {
+    if date_picker(ui, cells[4], &mut to, "to-date").changed() {
         app.main.to_date = to.format("%Y-%m-%d").to_string();
+        filter_changed = true;
     }
     let flat = win_checkbox(
         ui,
@@ -70,10 +73,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         CheckboxStyle::Flat,
         &p,
     );
+    filter_changed |= flat.clicked();
     place_with_layout(ui, cells[6], centered, |ui| {
         ui.add(egui::Label::new(RichText::new(selected).color(p.muted).size(12.0)).truncate());
     });
-    if search.changed() || flat.clicked() {
+    if filter_changed {
         app.main.apply_tree_options();
     }
 }
@@ -84,6 +88,7 @@ fn date_picker(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     date: &mut chrono::NaiveDate,
+    id_salt: &str,
 ) -> egui::Response {
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
@@ -124,7 +129,14 @@ fn date_picker(
             ui.style_mut()
                 .text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(11.0));
-            ui.add(egui_extras::DatePickerButton::new(date))
+            ui.add(
+                egui_extras::DatePickerButton::new(date)
+                    // Both pickers live in identically shaped child UIs, so
+                    // they need distinct persistent ids.
+                    .id_salt(id_salt)
+                    // The reference picker has no leading calendar icon.
+                    .show_icon(false),
+            )
         },
     )
 }

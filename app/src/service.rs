@@ -419,6 +419,20 @@ impl AppService {
         self.block_on(self.state.import_to_cloud_storage(selected_paths))
     }
 
+    /// Imports the selected files into cloud storage in the background; the
+    /// result arrives as [`AppEvent::CloudImportReady`].
+    pub fn spawn_import_to_cloud_storage(&self, selected_paths: Vec<String>, request_id: u64) {
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .import_to_cloud_storage(&selected_paths)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::CloudImportReady { request_id, result });
+        });
+    }
+
     pub fn export_jdownloader(&self) -> Result<String, AppError> {
         self.block_on(self.state.export_jdownloader())
     }

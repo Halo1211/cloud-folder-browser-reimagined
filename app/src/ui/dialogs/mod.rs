@@ -109,11 +109,12 @@ pub fn dialog_header(
     let close_rect =
         egui::Rect::from_min_max(egui::pos2(rect.right() - 28.0, rect.top()), rect.max);
     crate::ui::place(ui, close_rect, |ui| {
-        if ui
-            .add_enabled(close_enabled, crate::ui::subtle_button("✕", p))
-            .on_hover_text("Close")
-            .clicked()
-        {
+        let response = ui.add_enabled(close_enabled, crate::ui::subtle_button("✕", p));
+        // The glyph is not a usable name for a screen reader.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, close_enabled, "Close")
+        });
+        if response.on_hover_text("Close").clicked() {
             close = true;
         }
     });

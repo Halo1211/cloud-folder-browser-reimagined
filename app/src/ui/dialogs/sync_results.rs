@@ -165,6 +165,8 @@ pub struct SyncResultsState {
     pub route_id: String,
     pub progress_label: String,
     pub import_confirm: Option<(Vec<String>, CloudImportPreview)>,
+    /// Why the queue could not be loaded, instead of pretending it is empty.
+    pub queue_error: Option<String>,
 }
 
 impl SyncResultsState {
@@ -174,9 +176,12 @@ impl SyncResultsState {
             .as_ref()
             .map(|snapshot| snapshot.comparison.clone())
             .unwrap_or_default();
-        let queue = match &app.service {
-            Ok(service) => service.list_queue().unwrap_or_default(),
-            Err(_) => Vec::new(),
+        let (queue, queue_error) = match &app.service {
+            Ok(service) => match service.list_queue() {
+                Ok(queue) => (queue, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            },
+            Err(error) => (Vec::new(), Some(error.clone())),
         };
         let route_id = app
             .snapshot
@@ -193,6 +198,7 @@ impl SyncResultsState {
             route_id,
             progress_label: "No transfer started yet".into(),
             import_confirm: None,
+            queue_error,
         };
         state.update_progress_label();
         state
@@ -337,20 +343,16 @@ pub fn show(
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(crate::ui::primary_button("Yes", &p)).clicked() {
-                    let result = match &app.service {
-                        Ok(service) => service.import_to_cloud_storage(&paths),
-                        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
-                    };
-                    match result {
-                        Ok(result) => app.toast(
-                            if result.message.is_empty() {
-                                "Finished".to_owned()
-                            } else {
-                                result.message
-                            },
-                            false,
-                        ),
-                        Err(error) => app.toast(error.to_string(), true),
+                    // Network uploads must not run inside the frame; the result
+                    // arrives as AppEvent::CloudImportReady.
+                    match &app.service {
+                        Ok(service) => {
+                            let token = app.cloud_import_request + 1;
+                            service.spawn_import_to_cloud_storage(paths.clone(), token);
+                            app.cloud_import_request = token;
+                            app.cloud_importing = true;
+                        }
+                        Err(error) => app.toast(error.clone(), true),
                     }
                     confirm = None;
                 }
@@ -623,67 +625,109 @@ fn queue_panel(
             .strong()
             .color(p.text),
     );
+    if state.queue.is_empty()
+        && let Some(error) = &state.queue_error
+    {
+        ui.label(RichText::new(error).color(p.danger));
+    }
     let max_height = (height - 560.0).max(120.0);
-    egui::ScrollArea::vertical()
-        .max_height(max_height)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("results-queue")
-                .striped(true)
-                .spacing(egui::vec2(8.0, 4.0))
-                .show(ui, |ui| {
-                    for label in [
-                        "File", "Status", "Progress", "Speed", "ETA", "Route", "Segments", "",
-                    ] {
-                        ui.label(RichText::new(label).strong().color(p.text));
-                    }
-                    ui.end_row();
-                    let mut control: Option<(String, TransferAction)> = None;
-                    for job in &state.queue {
-                        ui.label(&job.file_name);
-                        ui.label(format!("{:?}", job.status));
-                        let percent = progress_percent(job.bytes_downloaded, job.total_bytes);
-                        ui.vertical(|ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(150.0, 12.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 2.0, p.surface_raised);
-                            let mut fill = rect;
-                            fill.set_width(rect.width() * (percent as f32 / 100.0));
-                            ui.painter().rect_filled(fill, 2.0, p.accent);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{percent:.1}% ({} / {})",
-                                    format_count(job.bytes_downloaded),
-                                    format_count(job.total_bytes)
-                                ))
-                                .size(11.0)
-                                .color(p.muted),
-                            );
-                        });
-                        ui.label(format_speed(job.bytes_per_second));
-                        ui.label(format_eta(job.eta_seconds));
-                        ui.label(&job.route_name);
-                        ui.label(job.segments.to_string());
-                        ui.horizontal(|ui| {
-                            for action in transfer_job_actions(job.status) {
-                                if ui.button(action.label).clicked() {
-                                    control = Some((job.id.clone(), action.action));
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    }
-                    if let Some((id, action)) = control {
-                        match &app.service {
-                            Ok(service) => match service.control_transfer(&id, action) {
-                                Ok(queue) => state.queue = queue,
-                                Err(error) => app.toast(error.to_string(), true),
-                            },
-                            Err(error) => app.toast(error.clone(), true),
-                        }
-                    }
+    let mut control: Option<(String, TransferAction)> = None;
+    // The queue is persistent and unbounded; a virtualized table keeps the
+    // dialog responsive when thousands of jobs are listed.
+    egui_extras::TableBuilder::new(ui)
+        .striped(true)
+        .max_scroll_height(max_height)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(egui_extras::Column::remainder().at_least(140.0))
+        .column(egui_extras::Column::exact(84.0))
+        .column(egui_extras::Column::exact(170.0))
+        .column(egui_extras::Column::exact(70.0))
+        .column(egui_extras::Column::exact(64.0))
+        .column(egui_extras::Column::exact(90.0))
+        .column(egui_extras::Column::exact(64.0))
+        .column(egui_extras::Column::remainder().at_least(90.0))
+        .header(22.0, |mut header| {
+            for label in [
+                "File", "Status", "Progress", "Speed", "ETA", "Route", "Segments", "",
+            ] {
+                header.col(|ui| {
+                    ui.label(RichText::new(label).strong().color(p.text));
                 });
+            }
+        })
+        .body(|body| {
+            body.rows(38.0, state.queue.len(), |mut row_ui| {
+                let index = row_ui.index();
+                let job = &state.queue[index];
+                row_ui.col(|ui| {
+                    ui.add(
+                        egui::Label::new(&job.file_name)
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+                row_ui.col(|ui| {
+                    ui.label(format!("{:?}", job.status));
+                });
+                row_ui.col(|ui| {
+                    let percent = progress_percent(job.bytes_downloaded, job.total_bytes);
+                    ui.vertical(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(150.0, 12.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, p.surface_raised);
+                        let mut fill = rect;
+                        fill.set_width(rect.width() * (percent as f32 / 100.0));
+                        ui.painter().rect_filled(fill, 2.0, p.accent);
+                        ui.label(
+                            RichText::new(format!(
+                                "{percent:.1}% ({} / {})",
+                                format_count(job.bytes_downloaded),
+                                format_count(job.total_bytes)
+                            ))
+                            .size(11.0)
+                            .color(p.muted),
+                        );
+                    });
+                });
+                row_ui.col(|ui| {
+                    ui.label(format_speed(job.bytes_per_second));
+                });
+                row_ui.col(|ui| {
+                    ui.label(format_eta(job.eta_seconds));
+                });
+                row_ui.col(|ui| {
+                    ui.add(
+                        egui::Label::new(&job.route_name)
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+                row_ui.col(|ui| {
+                    ui.label(job.segments.to_string());
+                });
+                row_ui.col(|ui| {
+                    ui.horizontal(|ui| {
+                        for action in transfer_job_actions(job.status) {
+                            if ui.button(action.label).clicked() {
+                                control = Some((job.id.clone(), action.action));
+                            }
+                        }
+                    });
+                });
+            });
         });
+    if let Some((id, action)) = control {
+        match &app.service {
+            Ok(service) => match service.control_transfer(&id, action) {
+                Ok(queue) => {
+                    state.queue = queue;
+                    state.queue_error = None;
+                }
+                Err(error) => app.toast(error.to_string(), true),
+            },
+            Err(error) => app.toast(error.clone(), true),
+        }
+    }
 }
 
 #[cfg(test)]

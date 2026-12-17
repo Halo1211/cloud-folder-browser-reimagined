@@ -97,6 +97,7 @@ fn handle_separator(
         egui::Sense::click_and_drag(),
     );
     let hovered = response.hovered() || response.dragged();
+    let show_grip = hovered || response.has_focus();
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -156,8 +157,8 @@ fn handle_separator(
     let x = rect.center().x;
     // Dotted grip, like `.panel-separator::before` in the old stylesheet;
     // at rest the reference separator is a plain strip, so only show it on
-    // hover or while dragging.
-    if hovered {
+    // hover, while dragging or when the splitter has keyboard focus.
+    if show_grip {
         let mut y = rect.center().y - 9.0;
         while y <= rect.center().y + 9.0 {
             ui.painter().circle_filled(egui::pos2(x, y), 1.0, color);

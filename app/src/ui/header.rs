@@ -153,6 +153,19 @@ fn theme_select(app: &mut App, ui: &mut egui::Ui, p: &Palette, width: f32, heigh
         egui::FontId::proportional(13.0),
         p.text,
     );
+    // The combo is hand-painted, so it must register its own accessibility
+    // node and focus ring.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Theme: {label}"))
+    });
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
     egui::Popup::menu(&response).width(width).show(|ui| {
         ui.selectable_value(&mut mode, ThemeMode::System, "System");
         ui.selectable_value(&mut mode, ThemeMode::Light, "Light");
