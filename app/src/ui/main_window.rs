@@ -601,6 +601,26 @@ mod tests {
     /// tool copies the folder to `target/gui-screenshots` for annotation.
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_date_picker_popup() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
+        let ctx = egui::Context::default();
+        let app = test_app(&ctx)?;
+        let mut harness = eframe_harness(
+            egui::vec2(1180.0, 780.0),
+            app,
+            Some(crate::model::ThemeMode::Dark),
+        );
+        harness.run_steps(3);
+        harness.get_by_label("2012-01-01").click();
+        harness.run_steps(3);
+        harness.snapshot("date_picker_popup");
+        let errors = harness.take_snapshot_results().into_inner();
+        assert!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_theme_switch_with_dialog() -> Result<(), Box<dyn std::error::Error>> {
         let _guard = snapshot_guard();
         let ctx = egui::Context::default();
@@ -627,10 +647,182 @@ mod tests {
         for case in SUB_GUI_CASES {
             for (theme, dark) in [("dark", true), ("light", false)] {
                 let name = format!("gui-{case}-{theme}");
-                let _ = audit_dialog(case, egui::vec2(1180.0, 780.0), 1.0, dark, Some(&name))?;
+                let _ = audit_dialog(
+                    case,
+                    egui::vec2(1180.0, 780.0),
+                    1.0,
+                    dark,
+                    Some(&name),
+                    false,
+                )?;
             }
         }
         Ok(())
+    }
+
+    /// A synthetic history row for the 1000-entry stress audit.
+    fn sample_history_entry(index: usize) -> crate::model::HistoryEntry {
+        use crate::model::{DownloadJobStatus, HistoryEntry};
+        let status = match index % 6 {
+            0 => DownloadJobStatus::Completed,
+            1 => DownloadJobStatus::Downloading,
+            2 => DownloadJobStatus::Paused,
+            3 => DownloadJobStatus::Queued,
+            4 => DownloadJobStatus::Failed,
+            _ => DownloadJobStatus::Skipped,
+        };
+        HistoryEntry {
+            id: format!("history-{index:04}"),
+            status,
+            provider: ["MEGA", "WebDAV", "Yandex Disk"][index % 3].into(),
+            route_name: ["Main", "Backup", "Direct"][index % 3].into(),
+            file_name: format!("holiday-video-{index:04}.mp4"),
+            save_path: format!("C:\\Downloads\\holiday-video-{index:04}.mp4"),
+            bytes_on_disk: 1_000_000 + index as u64 * 4096,
+            updated_utc: format!("2026-01-{:02}T{:02}:00:00Z", index % 28 + 1, index % 24),
+            error: if index % 6 == 4 {
+                "Connection reset by peer".into()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    /// A synthetic comparison row for the 1000-entry stress audit.
+    fn sample_comparison_row(index: usize) -> crate::model::ComparisonRow {
+        use crate::model::{ComparisonRow, SyncDifference, SyncPlanAction};
+        let action = match index % 4 {
+            0 => SyncPlanAction::Download,
+            1 => SyncPlanAction::Overwrite,
+            2 => SyncPlanAction::Skip,
+            _ => SyncPlanAction::Rename,
+        };
+        let difference = match index % 5 {
+            0 => SyncDifference::Missing,
+            1 => SyncDifference::UpToDate,
+            2 => SyncDifference::SizeMismatch,
+            3 => SyncDifference::ModifiedMismatch,
+            _ => SyncDifference::ChecksumMismatch,
+        };
+        ComparisonRow {
+            id: format!("/Photos/IMG_{index:04}.jpg"),
+            file_name: format!("IMG_{index:04}.jpg"),
+            cloud_path: format!("/Photos/IMG_{index:04}.jpg"),
+            target_name: format!("IMG_{index:04}.jpg"),
+            action,
+            difference,
+            reason: if difference == SyncDifference::Missing {
+                "Missing locally".into()
+            } else {
+                String::new()
+            },
+            size_bytes: 2_000_000 + index as u64 * 1024,
+            created_utc: "2024-05-18T09:12:00Z".into(),
+            modified_utc: "2024-05-18T09:12:00Z".into(),
+        }
+    }
+
+    /// A synthetic account row for the 1000-entry stress audit.
+    fn sample_account(index: usize) -> crate::model::Account {
+        use crate::model::AccountProvider;
+        const PROVIDERS: [(AccountProvider, &str); 4] = [
+            (AccountProvider::Mega, "MEGA"),
+            (AccountProvider::YandexDisk, "Yandex Disk"),
+            (AccountProvider::WebDav, "WebDAV"),
+            (AccountProvider::Dropbox, "Dropbox"),
+        ];
+        let (provider, provider_name) = PROVIDERS[index % PROVIDERS.len()];
+        crate::model::Account {
+            id: format!("account-{index:04}"),
+            provider,
+            provider_name: provider_name.into(),
+            display_name: format!("user{index:04}@example.net"),
+            user_name: format!("user{index:04}"),
+            server_url: if index % 4 == 2 {
+                format!("https://dav{index:04}.example.net")
+            } else {
+                String::new()
+            },
+            is_active: index.is_multiple_of(2),
+        }
+    }
+
+    /// A synthetic cloud-tree node for the 1000-entry stress audit.
+    fn sample_file_node(index: usize) -> crate::model::FileNode {
+        use crate::model::{FileNode, NodeKind};
+        FileNode {
+            id: format!("cloud-node-{index:04}"),
+            name: format!("movie-{index:04}.mkv"),
+            kind: NodeKind::File,
+            created_utc: format!("2026-02-{:02}T08:00:00Z", index % 28 + 1),
+            modified_utc: format!("2026-03-{:02}T09:30:00Z", index % 28 + 1),
+            size_bytes: 700_000_000 + index as u64 * 8192,
+            check_state: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Fills the list-heavy dialog views with a thousand entries for the
+    /// stress audit. The main window tree is injected separately, after the
+    /// backend snapshot has landed.
+    fn seed_stress_data(dialog: &mut Option<crate::ui::dialogs::Dialog>) {
+        use crate::ui::dialogs::Dialog;
+        match dialog {
+            Some(Dialog::SyncResults(state)) => {
+                state.queue = (0..1000).map(sample_queue_job).collect();
+            }
+            Some(Dialog::SyncPreview(state)) => {
+                let rows: Vec<_> = (0..1000).map(sample_comparison_row).collect();
+                state.working = rows.clone();
+                state.suggested = rows;
+            }
+            Some(Dialog::DownloadHistory(state)) => {
+                state.entries = (0..1000).map(sample_history_entry).collect();
+            }
+            Some(Dialog::Accounts(state)) => {
+                state.accounts = (0..1000).map(sample_account).collect();
+            }
+            Some(Dialog::Settings(state)) => state.stress_fill(),
+            _ => {}
+        }
+    }
+
+    /// A synthetic transfer-queue row for the populated-table screenshot.
+    fn sample_queue_job(index: usize) -> crate::model::TransferJob {
+        use crate::model::{DownloadJobStatus, TransferJob};
+        let total = 1_000_000 + index as u64 * 37_000;
+        let done = total * (index as u64 % 10) / 10;
+        let status = match index % 5 {
+            0 => DownloadJobStatus::Downloading,
+            1 => DownloadJobStatus::Queued,
+            2 => DownloadJobStatus::Paused,
+            3 => DownloadJobStatus::Completed,
+            _ => DownloadJobStatus::Failed,
+        };
+        TransferJob {
+            id: format!("job-{index}"),
+            file_name: format!("holiday-video-{index:03}.mp4"),
+            cloud_path: format!("/Videos/holiday-video-{index:03}.mp4"),
+            save_path: format!("C:\\Downloads\\holiday-video-{index:03}.mp4"),
+            status,
+            bytes_downloaded: done,
+            total_bytes: total,
+            bytes_per_second: 5_200_000 + index as u64 * 1000,
+            eta_seconds: 42 + index as u64,
+            route_id: "route-main".into(),
+            route_name: if index.is_multiple_of(2) {
+                "Main"
+            } else {
+                "Backup"
+            }
+            .into(),
+            segments: (index % 8 + 1) as u32,
+            error: if index % 5 == 4 {
+                "Connection reset by peer".into()
+            } else {
+                String::new()
+            },
+        }
     }
 
     #[test]
@@ -648,7 +840,7 @@ mod tests {
                 if only.as_deref().is_some_and(|only| only != case) {
                     continue;
                 }
-                let problems = audit_dialog(case, size, zoom, dark, None)?;
+                let problems = audit_dialog(case, size, zoom, dark, None, false)?;
                 if problems.is_empty() {
                     eprintln!("audit {case} [{variant}] at {}x{}: OK", size.x, size.y);
                 }
@@ -664,14 +856,48 @@ mod tests {
         Ok(())
     }
 
+    /// The layout audit with a thousand entries in every list-heavy view:
+    /// rows that scroll below the fold are fine, everything else is not.
+    #[test]
+    fn thousand_entries_keep_every_view_usable() -> Result<(), Box<dyn std::error::Error>> {
+        let only = std::env::var("CFB_AUDIT_CASE").ok();
+        for (variant, zoom, size) in [
+            ("light", 1.0_f32, egui::vec2(1180.0, 780.0)),
+            ("zoom150", 1.5, egui::vec2(1350.0, 840.0)),
+        ] {
+            for case in [
+                "main-window",
+                "download-history",
+                "sync-preview",
+                "sync-results",
+                "accounts",
+                "settings-proxy-rules",
+            ] {
+                if only.as_deref().is_some_and(|only| only != case) {
+                    continue;
+                }
+                let problems = audit_dialog(case, size, zoom, false, None, true)?;
+                assert!(
+                    problems.is_empty(),
+                    "layout problems with 1000 entries in '{case}' [{variant}]:\n{}",
+                    problems.join("\n")
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Opens one dialog at `size` and reports widgets that fall outside the
-    /// window or their parent, clipped text and misaligned rows.
+    /// window or their parent, clipped text and misaligned rows. With
+    /// `stress` the list-heavy views are filled with a thousand entries and
+    /// content scrolled below the fold is allowed.
     fn audit_dialog(
         case: &str,
         size: egui::Vec2,
         zoom: f32,
         dark: bool,
         snapshot: Option<&str>,
+        stress: bool,
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::ui::dialogs::{
             Dialog, accounts, download_history, fog_link, settings, share_editor, sync_preview,
@@ -680,7 +906,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = test_app(&ctx)?;
         let mut clicks: Vec<&str> = Vec::new();
-        let dialog = match case {
+        let mut dialog = match case {
             "settings" => Some(Dialog::Settings(settings::SettingsState::new(&app))),
             "settings-dns" => {
                 clicks.push("DNS and proxy");
@@ -808,6 +1034,9 @@ mod tests {
             }
             other => return Err(format!("unknown dialog {other}").into()),
         };
+        if stress {
+            seed_stress_data(&mut dialog);
+        }
         if let Some(dialog) = dialog {
             app.dialogs.push(dialog);
         }
@@ -820,6 +1049,30 @@ mod tests {
         };
         let mut harness = eframe_harness_at_scale(size, app, Some(mode), zoom);
         harness.run_steps(5);
+        if stress && case == "main-window" {
+            // The backend snapshot event replaces any seeded snapshot on the
+            // first frames, so inject the thousand nodes into the live state.
+            // "Only changed files" would filter them out (they are not in the
+            // comparison).
+            {
+                let state = harness.state_mut();
+                state.main.only_changed = false;
+                if let Some(snapshot) = state.snapshot.as_mut() {
+                    snapshot.cloud_tree = (0..1000).map(sample_file_node).collect();
+                }
+            }
+            if let Some(snapshot) = harness.state().snapshot.clone() {
+                harness.state_mut().main.reload_trees(&snapshot);
+            }
+            harness.run_steps(2);
+            // The tree is virtualized, so the dump alone cannot prove the
+            // thousand nodes arrived; check the model behind it.
+            assert_eq!(
+                harness.state().main.cloud_tree.row_count(),
+                1000,
+                "stress tree did not load"
+            );
+        }
         if !clicks.is_empty() {
             for label in clicks {
                 harness.get_by_label(label).click();
@@ -827,6 +1080,15 @@ mod tests {
             }
         }
         if let Some(name) = snapshot {
+            // Simulated data for the annotation screenshots: a transfer queue
+            // with a hundred entries shows what the table looks like full.
+            if case == "sync-results"
+                && let Some(crate::ui::dialogs::Dialog::SyncResults(state)) =
+                    harness.state_mut().dialogs.first_mut()
+            {
+                state.queue = (0..100).map(sample_queue_job).collect();
+                harness.run_steps(2);
+            }
             harness.snapshot(name);
             // Each harness owns one SnapshotResults; handle it before the
             // harness is dropped so pending results never pile up.
@@ -839,8 +1101,9 @@ mod tests {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size * zoom);
         // At the minimum window size dialog bodies scroll, so content below
         // the window is expected; there we still require the visible chrome
-        // (footer buttons) to fit and audit everything inside the window.
-        let strict_window = (size.y >= 625.0 && zoom == 1.0) || case == "main-window";
+        // (footer buttons) to fit and audit everything inside the window. The
+        // stress run always expects scrolling: a thousand entries never fit.
+        let strict_window = !stress && ((size.y >= 625.0 && zoom == 1.0) || case == "main-window");
         let mut problems = Vec::new();
         for node in harness.get_all_by_label_contains("") {
             let accesskit = node.accesskit_node();
@@ -947,7 +1210,10 @@ mod tests {
                 }
             }
         }
-        if !strict_window {
+        // A partially visible row at the bottom of a scrolling table is
+        // legitimate and reported with its full rect; the stress run audits
+        // the data tables' own geometry instead of the fixed chrome.
+        if !strict_window && !stress {
             // The modal chrome must still fit even when the body scrolls.
             for label in [
                 "Done", "Cancel", "Close", "Continue", "Save", "Export", "Open", "Yes", "No",

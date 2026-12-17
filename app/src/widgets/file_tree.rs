@@ -120,6 +120,11 @@ impl FileTree {
         &self.options
     }
 
+    /// Number of rows currently laid out (after filtering).
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Height the tree wants for its current rows: header plus every row.
     pub fn preferred_height(&self, ui: &egui::Ui) -> f32 {
         let header = if crate::ui::main_window::compact(ui) {
@@ -127,7 +132,7 @@ impl FileTree {
         } else {
             31.0
         };
-        header + self.rows.len() as f32 * row_height(ui)
+        header + self.row_count() as f32 * row_height(ui)
     }
 
     /// Replaces the tree data. `preserve_checks` keeps user check state by

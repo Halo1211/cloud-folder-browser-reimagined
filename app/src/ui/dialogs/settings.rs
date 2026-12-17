@@ -382,6 +382,31 @@ impl SettingsState {
         Self::from_settings(draft)
     }
 
+    /// Test-only: fill the open sub-view with a thousand rows so the layout
+    /// audit can prove it scales.
+    #[cfg(test)]
+    pub(crate) fn stress_fill(&mut self) {
+        if let Some(rules) = self.proxy_rules.as_mut() {
+            rules.drafts = (0..1000)
+                .map(|index| ProxyRuleDraft {
+                    route_key: format!("route-{index:04}"),
+                    route_name: format!("Provider {index:04}"),
+                    mode: if index % 3 == 0 { 0 } else { 2 },
+                    proxy_url: format!("http://proxy-{index:04}.example.net:8080"),
+                    username: if index % 2 == 0 {
+                        "user".into()
+                    } else {
+                        String::new()
+                    },
+                    has_password: index % 2 == 0,
+                    bypass_local: index % 2 == 0,
+                    password: None,
+                })
+                .collect();
+            rules.selected = Some("route-0000".into());
+        }
+    }
+
     fn from_settings(draft: Settings) -> Self {
         Self {
             draft,
@@ -1137,6 +1162,7 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
     ui.add_space(6.0);
     let (mut retest, mut close) = (false, false);
     if let Some(health) = &state.health {
+        let available = ui.available_width();
         egui::ScrollArea::vertical()
             .id_salt("provider-health")
             .max_height(360.0)
@@ -1145,6 +1171,9 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
                 egui::Grid::new("provider-health-grid")
                     .striped(true)
                     .spacing(egui::vec2(8.0, 4.0))
+                    // Spread the columns over the dialog width instead of
+                    // leaving the right half empty.
+                    .min_col_width((available - 5.0 * 8.0) / 6.0)
                     .show(ui, |ui| {
                         for label in ["Provider", "State", "Latency", "HTTP", "Route", "Detail"] {
                             ui.label(RichText::new(label).strong().color(p.text));
@@ -1161,7 +1190,7 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
                                     .map_or_else(|| "—".to_owned(), |code| code.to_string()),
                             );
                             ui.label(result.route.as_str());
-                            ui.label(result.detail.as_str())
+                            ui.add(egui::Label::new(result.detail.as_str()).truncate())
                                 .on_hover_text(&result.detail);
                             ui.end_row();
                         }
@@ -1638,9 +1667,12 @@ fn proxy_rules_list(
         .max_height(320.0)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            let available = ui.available_width();
             egui::Grid::new("proxy-rules-grid")
                 .striped(true)
                 .spacing(egui::vec2(8.0, 4.0))
+                // Spread the columns over the dialog width.
+                .min_col_width((available - 3.0 * 8.0) / 4.0)
                 .show(ui, |ui| {
                     for label in ["Provider", "Mode", "Proxy", "Auth"] {
                         ui.label(RichText::new(label).strong().color(p.text));

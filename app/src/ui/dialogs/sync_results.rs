@@ -281,6 +281,10 @@ pub fn show(
     let mut confirm = state.import_confirm.take();
     let modal = egui::Modal::new(egui::Id::new("sync-results")).show(ctx, |ui| {
         ui.set_width(width);
+        // Never grow past the window: the queue table below takes only what
+        // is left after the workspace, so its rows can never be clipped by
+        // the window edge.
+        ui.set_max_height((ctx.available_rect().height() - 24.0).max(240.0));
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Sync results")
@@ -614,6 +618,27 @@ fn pause_all(app: &mut App, state: &mut SyncResultsState) {
     }
 }
 
+/// Excel-like cell border: the right and bottom grid lines of the cell.
+fn excel_border(ui: &egui::Ui) {
+    let rect = ui.max_rect();
+    let stroke = egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - 0.5, rect.top()),
+            egui::pos2(rect.right() - 0.5, rect.bottom()),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom() - 0.5),
+        ],
+        stroke,
+    );
+}
+
 fn queue_panel(
     ui: &mut egui::Ui,
     app: &mut App,
@@ -631,7 +656,9 @@ fn queue_panel(
     {
         ui.label(RichText::new(error).color(p.danger));
     }
-    let max_height = (ui.ctx().available_rect().height() * 0.3).max(80.0);
+    // The modal caps its own height; the queue scrolls inside what remains,
+    // leaving a margin so the last row never touches the window edge.
+    let max_height = (ui.available_height() - 22.0).max(80.0);
     let mut control: Option<(String, TransferAction)> = None;
     // The queue is persistent and unbounded; a virtualized table keeps the
     // dialog responsive when thousands of jobs are listed.
@@ -653,6 +680,7 @@ fn queue_panel(
                 "File", "Status", "Progress", "Speed", "ETA", "Route", "Segments", "",
             ] {
                 header.col(|ui| {
+                    excel_border(ui);
                     ui.label(RichText::new(label).strong().color(p.text));
                 });
             }
@@ -662,6 +690,7 @@ fn queue_panel(
                 let index = row_ui.index();
                 let job = &state.queue[index];
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.add(
                         egui::Label::new(&job.file_name)
                             .truncate()
@@ -669,9 +698,11 @@ fn queue_panel(
                     );
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.label(format!("{:?}", job.status));
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     let percent = progress_percent(job.bytes_downloaded, job.total_bytes);
                     ui.vertical(|ui| {
                         let (rect, _) =
@@ -692,12 +723,15 @@ fn queue_panel(
                     });
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.label(format_speed(job.bytes_per_second));
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.label(format_eta(job.eta_seconds));
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.add(
                         egui::Label::new(&job.route_name)
                             .truncate()
@@ -705,9 +739,11 @@ fn queue_panel(
                     );
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.label(job.segments.to_string());
                 });
                 row_ui.col(|ui| {
+                    excel_border(ui);
                     ui.horizontal(|ui| {
                         for action in transfer_job_actions(job.status) {
                             if ui.button(action.label).clicked() {

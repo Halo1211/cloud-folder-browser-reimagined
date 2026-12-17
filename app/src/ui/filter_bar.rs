@@ -116,7 +116,12 @@ fn date_picker(
         |ui| {
             // The theme forces a text colour on every widget; the picker is a
             // white native-style field, so it needs dark text of its own.
+            // The popup inherits this scope style, so its frame is made light
+            // too - otherwise black text would sit on a dark popup.
             ui.visuals_mut().override_text_color = Some(egui::Color32::BLACK);
+            ui.visuals_mut().window_fill = egui::Color32::WHITE;
+            ui.visuals_mut().panel_fill = egui::Color32::WHITE;
+            ui.visuals_mut().extreme_bg_color = egui::Color32::WHITE;
             let widgets = &mut ui.style_mut().visuals.widgets;
             for visuals in [
                 &mut widgets.inactive,
