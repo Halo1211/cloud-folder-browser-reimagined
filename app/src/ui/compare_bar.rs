@@ -71,7 +71,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let compare_cell = cell(design[6] * scale);
 
     let centered = egui::Layout::left_to_right(egui::Align::Center);
-    place_with_layout(ui, status.shrink2(egui::vec2(7.0, 0.0)), centered, |ui| {
+    // A little breathing room before the checkbox: the status line truncates
+    // with an ellipsis and must not touch the next control.
+    let status_text = egui::Rect::from_min_max(
+        status.min + egui::vec2(7.0, 0.0),
+        status.max - egui::vec2(10.0, 0.0),
+    );
+    place_with_layout(ui, status_text, centered, |ui| {
         ui.add(egui::Label::new(RichText::new(&app.main.status).color(p.muted)).truncate());
     });
     let overlay = crate::ui::win_checkbox(

@@ -476,7 +476,7 @@ fn settings_main(
     egui::ScrollArea::vertical()
         .id_salt("settings-main")
         .max_height(max_height)
-        .auto_shrink([false, false])
+        .auto_shrink([false, true])
         .show(ui, |ui| match state.tab {
             SettingsTab::Downloads => downloads_tab(ui, p, app, state),
             SettingsTab::Network => network_tab(ui, p, app, state),
@@ -1140,7 +1140,7 @@ fn provider_health_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &m
         egui::ScrollArea::vertical()
             .id_salt("provider-health")
             .max_height(360.0)
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Grid::new("provider-health-grid")
                     .striped(true)
@@ -1221,7 +1221,7 @@ fn diagnostics_view(ui: &mut egui::Ui, p: &Palette, state: &mut SettingsState) {
         egui::ScrollArea::vertical()
             .id_salt("network-diagnostics")
             .max_height(380.0)
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 let _ = ui.add(
                     TextEdit::multiline(&mut report)
@@ -1636,7 +1636,7 @@ fn proxy_rules_list(
     egui::ScrollArea::vertical()
         .id_salt("proxy-rules")
         .max_height(320.0)
-        .auto_shrink([false, false])
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             egui::Grid::new("proxy-rules-grid")
                 .striped(true)

@@ -627,7 +627,7 @@ pub fn show(
         let mut row_toggle: Option<(String, bool)> = None;
         egui::ScrollArea::both()
             .max_height(grid_height)
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Grid::new("download-history-grid")
                     .striped(true)

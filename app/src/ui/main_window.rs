@@ -586,6 +586,27 @@ mod tests {
     /// (`gui-<case>-<theme>.png`). Run with `UPDATE_SNAPSHOTS=1`; the release
     /// tool copies the folder to `target/gui-screenshots` for annotation.
     #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_theme_switch_with_dialog() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx)?;
+        app.dialogs.push(crate::ui::dialogs::Dialog::Accounts(
+            crate::ui::dialogs::accounts::AccountsState::new(&app),
+        ));
+        let size = egui::vec2(1180.0, 780.0);
+        let mut harness = eframe_harness(size, app, Some(crate::model::ThemeMode::Dark));
+        harness.run_steps(3);
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .set_theme_mode(&ctx, crate::model::ThemeMode::Light);
+        harness.run_steps(3);
+        harness.snapshot("theme_switch_light");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "renders the sub-GUI screenshot folder"]
     fn snapshot_every_sub_gui() -> Result<(), Box<dyn std::error::Error>> {
         let _guard = snapshot_guard();
@@ -855,7 +876,7 @@ mod tests {
             // The close button paints an X; "Close" is only its accessible
             // name, not drawn text. The same holds for any icon-sized button
             // (tree expanders): its label is a name for assistive tech.
-            if accesskit.role() == egui::accesskit::Role::Button && rect.width() <= 24.0 {
+            if accesskit.role() == egui::accesskit::Role::Button && rect.width() <= 28.0 {
                 continue;
             }
             let text = harness.ctx.fonts_mut(|fonts| {

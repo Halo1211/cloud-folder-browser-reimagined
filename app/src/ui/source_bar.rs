@@ -133,11 +133,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     })
                     .inner;
                 combo.response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::ComboBox,
-                        enabled,
-                        "Share selector",
-                    )
+                    egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, enabled, "Share selector")
                 });
                 // WinForms highlights the selected item in a focused DropDownList.
                 if combo.response.has_focus() {

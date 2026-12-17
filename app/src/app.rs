@@ -507,6 +507,14 @@ fn track_run(
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.system_dark = ctx.style().visuals.dark_mode;
+        let dark = self.theme_mode == crate::model::ThemeMode::Dark
+            || (self.theme_mode == crate::model::ThemeMode::System && self.system_dark);
+        if ctx.style().visuals.dark_mode != dark {
+            // The egui visuals can lag behind the app palette (for example
+            // right after a runtime theme switch); reinstall them so native
+            // widgets and dialogs match the window.
+            theme::apply(ctx, self.theme_mode);
+        }
         self.drain_events();
         let palette = self.palette();
         // Dialogs are shown before the main window so a click that opens one
