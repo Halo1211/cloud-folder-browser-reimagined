@@ -601,8 +601,8 @@ fn resume_retry(app: &mut App, state: &mut DownloadHistoryState) -> bool {
 fn history_columns(available: f32) -> [f32; 8] {
     // Provider, Route, File, Local path, Bytes, Updated, Error, Action.
     const DESIGN: [f32; 8] = [90.0, 125.0, 190.0, 240.0, 105.0, 145.0, 210.0, 150.0];
-    // Checkbox and status columns size themselves; ~9 cell gaps of 8 px.
-    let reserved = 18.0 + 70.0 + 9.0 * 8.0;
+    // Checkbox (24) and status badge (84) are fixed; ~9 cell gaps of 8 px.
+    let reserved = 24.0 + 84.0 + 9.0 * 8.0;
     let total: f32 = DESIGN.iter().sum();
     let scale = ((available - reserved) / total).clamp(0.35, 1.25);
     DESIGN.map(|width| width * scale)
@@ -660,149 +660,147 @@ pub fn show(
         ui.add_space(4.0);
 
         let mut row_toggle: Option<(String, bool)> = None;
-        egui::ScrollArea::both()
-            .max_height(grid_height)
+        // The history is persistent and unbounded; TableBuilder lays out only
+        // the visible rows, so thousands of entries stay cheap per frame.
+        let columns = history_columns(ui.available_width());
+        egui_extras::TableBuilder::new(ui)
+            .striped(true)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                // Size the columns from the real viewport, not the window: the
-                // modal frame and the scroll bar take their share.
-                let columns = history_columns(ui.available_width());
-                egui::Grid::new("download-history-grid")
-                    .striped(true)
-                    .spacing(egui::vec2(8.0, 4.0))
-                    .show(ui, |ui| {
-                        for (label, width) in [
-                            ("", None),
-                            ("Status", None),
-                            ("Provider", Some(columns[0])),
-                            ("Route", Some(columns[1])),
-                            ("File", Some(columns[2])),
-                            ("Local path", Some(columns[3])),
-                            ("Bytes", Some(columns[4])),
-                            ("Updated", Some(columns[5])),
-                            ("Error", Some(columns[6])),
-                            ("Action", Some(columns[7])),
-                        ] {
-                            let text = RichText::new(label).strong().color(p.text);
-                            match width {
-                                Some(width) => {
-                                    ui.add_sized([width, 18.0], egui::Label::new(text).truncate());
-                                }
-                                None => {
-                                    ui.label(text);
-                                }
-                            }
-                        }
-                        ui.end_row();
-
-                        if visible.is_empty() {
-                            let (text, color) = match (&state.load_error, state.entries.is_empty())
-                            {
-                                (Some(error), true) => (error.as_str(), p.danger),
-                                (_, true) => ("No downloads in history yet.", p.muted),
-                                _ => ("No history entries match this filter.", p.muted),
-                            };
-                            ui.label(RichText::new(text).color(color));
-                            ui.end_row();
-                            return;
-                        }
-
-                        for index in &visible {
-                            let entry = &state.entries[*index];
-                            let mut checked = state.selected.contains(&entry.id);
-                            let checkbox = ui.checkbox(&mut checked, "");
-                            // The box has no visible text; give it the row's
-                            // name so it is announced meaningfully.
-                            checkbox.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::WidgetType::Checkbox,
-                                    true,
-                                    checked,
-                                    &entry.file_name,
-                                )
-                            });
-                            if checkbox.changed() {
-                                row_toggle = Some((entry.id.clone(), checked));
-                            }
-                            if status_badge(ui, entry.status, &p) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell(ui, columns[0], &entry.provider, p.text) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell(ui, columns[1], &entry.route_name, p.text) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell_with_hint(
-                                ui,
-                                columns[2],
-                                &entry.file_name,
-                                p.text,
-                                &entry.file_name,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell_with_hint(
-                                ui,
-                                columns[3],
-                                &entry.save_path,
-                                p.muted,
-                                &entry.save_path,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell(
-                                ui,
-                                columns[4],
-                                &format_count(entry.bytes_on_disk),
-                                p.text,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell(
-                                ui,
-                                columns[5],
-                                &format_date_time(&entry.updated_utc),
-                                p.text,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            if clickable_cell_with_hint(
-                                ui,
-                                columns[6],
-                                &entry.error,
-                                p.danger,
-                                &entry.error,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            let action = history_entry_action(entry);
-                            let action_color = if action.kind == HistoryActionKind::None {
-                                p.muted
-                            } else {
-                                p.text
-                            };
-                            if clickable_cell_with_hint(
-                                ui,
-                                columns[7],
-                                action.label,
-                                action_color,
-                                &action.hint,
-                            ) {
-                                row_toggle =
-                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
-                            }
-                            ui.end_row();
+            .max_scroll_height(grid_height)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(egui_extras::Column::exact(24.0))
+            .column(egui_extras::Column::exact(84.0))
+            .column(egui_extras::Column::exact(columns[0]))
+            .column(egui_extras::Column::exact(columns[1]))
+            .column(egui_extras::Column::exact(columns[2]))
+            .column(egui_extras::Column::exact(columns[3]))
+            .column(egui_extras::Column::exact(columns[4]))
+            .column(egui_extras::Column::exact(columns[5]))
+            .column(egui_extras::Column::exact(columns[6]))
+            .column(egui_extras::Column::exact(columns[7]))
+            .header(20.0, |mut header| {
+                for label in [
+                    "",
+                    "Status",
+                    "Provider",
+                    "Route",
+                    "File",
+                    "Local path",
+                    "Bytes",
+                    "Updated",
+                    "Error",
+                    "Action",
+                ] {
+                    header.col(|ui| {
+                        let text = RichText::new(label).strong().color(p.text);
+                        if matches!(label, "" | "Status") {
+                            ui.label(text);
+                        } else {
+                            ui.add(egui::Label::new(text).truncate());
                         }
                     });
+                }
+            })
+            .body(|mut body| {
+                if visible.is_empty() {
+                    let (text, color) = match (&state.load_error, state.entries.is_empty()) {
+                        (Some(error), true) => (error.as_str(), p.danger),
+                        (_, true) => ("No downloads in history yet.", p.muted),
+                        _ => ("No history entries match this filter.", p.muted),
+                    };
+                    body.row(24.0, |mut row| {
+                        row.col(|ui| {
+                            ui.label(RichText::new(text).color(color));
+                        });
+                    });
+                    return;
+                }
+                body.rows(24.0, visible.len(), |mut row_ui| {
+                    let entry = &state.entries[visible[row_ui.index()]];
+                    row_ui.col(|ui| {
+                        let mut checked = state.selected.contains(&entry.id);
+                        let checkbox = ui.checkbox(&mut checked, "");
+                        // The box has no visible text; give it the row's
+                        // name so it is announced meaningfully.
+                        checkbox.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                true,
+                                checked,
+                                &entry.file_name,
+                            )
+                        });
+                        if checkbox.changed() {
+                            row_toggle = Some((entry.id.clone(), checked));
+                        }
+                    });
+                    row_ui.col(|ui| {
+                        if status_badge(ui, entry.status, &p) {
+                            row_toggle =
+                                Some((entry.id.clone(), !state.selected.contains(&entry.id)));
+                        }
+                    });
+                    for (cell_index, width) in columns.iter().enumerate() {
+                        row_ui.col(|ui| {
+                            let clicked = match cell_index {
+                                0 => clickable_cell(ui, *width, &entry.provider, p.text),
+                                1 => clickable_cell(ui, *width, &entry.route_name, p.text),
+                                2 => clickable_cell_with_hint(
+                                    ui,
+                                    *width,
+                                    &entry.file_name,
+                                    p.text,
+                                    &entry.file_name,
+                                ),
+                                3 => clickable_cell_with_hint(
+                                    ui,
+                                    *width,
+                                    &entry.save_path,
+                                    p.muted,
+                                    &entry.save_path,
+                                ),
+                                4 => clickable_cell(
+                                    ui,
+                                    *width,
+                                    &format_count(entry.bytes_on_disk),
+                                    p.text,
+                                ),
+                                5 => clickable_cell(
+                                    ui,
+                                    *width,
+                                    &format_date_time(&entry.updated_utc),
+                                    p.text,
+                                ),
+                                6 => clickable_cell_with_hint(
+                                    ui,
+                                    *width,
+                                    &entry.error,
+                                    p.danger,
+                                    &entry.error,
+                                ),
+                                _ => {
+                                    let action = history_entry_action(entry);
+                                    let action_color = if action.kind == HistoryActionKind::None {
+                                        p.muted
+                                    } else {
+                                        p.text
+                                    };
+                                    clickable_cell_with_hint(
+                                        ui,
+                                        *width,
+                                        action.label,
+                                        action_color,
+                                        &action.hint,
+                                    )
+                                }
+                            };
+                            if clicked {
+                                row_toggle =
+                                    Some((entry.id.clone(), !state.selected.contains(&entry.id)));
+                            }
+                        });
+                    }
+                });
             });
         if let Some((id, checked)) = row_toggle {
             set_selected(&mut state.selected, &id, checked);

@@ -888,6 +888,35 @@ mod tests {
     /// The layout audit with a thousand entries in every list-heavy view:
     /// rows that scroll below the fold are fine, everything else is not.
     #[test]
+    fn a_user_picked_share_survives_a_snapshot() {
+        let ctx = egui::Context::default();
+        let Ok(app) = test_app(&ctx) else {
+            panic!("test app");
+        };
+        let Some(snapshot) = app.snapshot.clone() else {
+            panic!("fixture snapshot");
+        };
+        let other = snapshot
+            .shares
+            .iter()
+            .find(|share| share.id != snapshot.active_share_id)
+            .map(|share| share.id.clone());
+        let Some(other) = other else {
+            panic!("fixture needs two shares");
+        };
+        let mut state = super::MainWindowState::new(Some(&snapshot));
+        state.selected_share_id = other.clone();
+        // A snapshot produced before the user picked another share must not
+        // reset the combo.
+        state.sync_from(&snapshot);
+        assert_eq!(state.selected_share_id, other);
+        // A share that no longer exists falls back to the active one.
+        state.selected_share_id = "deleted-share".into();
+        state.sync_from(&snapshot);
+        assert_eq!(state.selected_share_id, snapshot.active_share_id);
+    }
+
+    #[test]
     fn stale_snapshots_do_not_overwrite_user_changes() {
         let mut value = 50.0_f32;
         let mut dirty = false;
