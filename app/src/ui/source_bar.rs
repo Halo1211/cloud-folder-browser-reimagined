@@ -136,7 +136,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     egui::WidgetInfo::labeled(
                         egui::WidgetType::ComboBox,
                         enabled,
-                        format!("Cloud share: {selected_name}"),
+                        "Share selector",
                     )
                 });
                 // WinForms highlights the selected item in a focused DropDownList.

@@ -476,7 +476,7 @@ mod tests {
             egui::vec2(1440.0, 900.0),
             "main_window_reference",
             true,
-            Some("MEGA / Family"),
+            Some("Share selector"),
         )
     }
 
@@ -514,6 +514,31 @@ mod tests {
 
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
+    fn snapshot_glyph_sheet() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
+        // Segoe UI only covers WGL4. This sheet shows which UI glyphs render
+        // and which fall back to the missing-glyph box.
+        let sheet = [
+            "x", "×", "✕", "▾", "▸", "▼", "▶", "▲", "◀", "✓", "√", "●", "•", "…", "—", "−", "‹",
+            "›", "«", "»", "⏵", "⏷",
+        ]
+        .join("  ");
+        let mut harness: Harness<'static, ()> = Harness::builder()
+            .with_size(egui::vec2(560.0, 80.0))
+            .build_ui_state(
+                move |ui, _: &mut ()| {
+                    ui.label(egui::RichText::new(&sheet).size(20.0));
+                },
+                (),
+            );
+        crate::theme::fonts::install_fonts(&harness.ctx);
+        harness.run_steps(2);
+        harness.snapshot("glyph_sheet");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_settings_dialog() -> Result<(), Box<dyn std::error::Error>> {
         let _guard = snapshot_guard();
         let ctx = egui::Context::default();
@@ -530,6 +555,49 @@ mod tests {
         Ok(())
     }
 
+    /// Every sub-GUI opened by the audit and rendered into the screenshot
+    /// folder (`snapshot_every_sub_gui`).
+    const SUB_GUI_CASES: [&str; 22] = [
+        "main-window",
+        "settings",
+        "settings-dns",
+        "settings-advanced",
+        "settings-proxy-rules",
+        "settings-provider-health",
+        "settings-export-backup",
+        "accounts",
+        "accounts-editor-add",
+        "accounts-editor-edit",
+        "accounts-remove-confirm",
+        "foglink",
+        "download-history",
+        "sync-results",
+        "sync-results-import-confirm",
+        "share-editor-add",
+        "share-editor-edit",
+        "delete-share",
+        "sync-preview",
+        "downloads-finished",
+        "credential-password",
+        "credential-login",
+    ];
+
+    /// Renders one PNG per sub-GUI and theme into `app/tests/snapshots`
+    /// (`gui-<case>-<theme>.png`). Run with `UPDATE_SNAPSHOTS=1`; the release
+    /// tool copies the folder to `target/gui-screenshots` for annotation.
+    #[test]
+    #[ignore = "renders the sub-GUI screenshot folder"]
+    fn snapshot_every_sub_gui() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = snapshot_guard();
+        for case in SUB_GUI_CASES {
+            for (theme, dark) in [("dark", true), ("light", false)] {
+                let name = format!("gui-{case}-{theme}");
+                let _ = audit_dialog(case, egui::vec2(1180.0, 780.0), 1.0, dark, Some(&name))?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn dialogs_fit_the_window_without_clipped_text() -> Result<(), Box<dyn std::error::Error>> {
         let only = std::env::var("CFB_AUDIT_CASE").ok();
@@ -541,34 +609,11 @@ mod tests {
             ("zoom150-default", 1.5, false, egui::vec2(1500.0, 937.5)),
         ];
         for (variant, zoom, dark, size) in variants {
-            for case in [
-                "main-window",
-                "settings",
-                "settings-dns",
-                "settings-advanced",
-                "settings-proxy-rules",
-                "settings-provider-health",
-                "settings-export-backup",
-                "accounts",
-                "accounts-editor-add",
-                "accounts-editor-edit",
-                "accounts-remove-confirm",
-                "foglink",
-                "download-history",
-                "sync-results",
-                "sync-results-import-confirm",
-                "share-editor-add",
-                "share-editor-edit",
-                "delete-share",
-                "sync-preview",
-                "downloads-finished",
-                "credential-password",
-                "credential-login",
-            ] {
+            for case in SUB_GUI_CASES {
                 if only.as_deref().is_some_and(|only| only != case) {
                     continue;
                 }
-                let problems = audit_dialog(case, size, zoom, dark)?;
+                let problems = audit_dialog(case, size, zoom, dark, None)?;
                 if problems.is_empty() {
                     eprintln!("audit {case} [{variant}] at {}x{}: OK", size.x, size.y);
                 }
@@ -591,6 +636,7 @@ mod tests {
         size: egui::Vec2,
         zoom: f32,
         dark: bool,
+        snapshot: Option<&str>,
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::ui::dialogs::{
             Dialog, accounts, download_history, fog_link, settings, share_editor, sync_preview,
@@ -747,6 +793,13 @@ mod tests {
                 harness.get_by_label(label).click();
                 harness.run_steps(4);
             }
+        }
+        if let Some(name) = snapshot {
+            harness.snapshot(name);
+            // Each harness owns one SnapshotResults; handle it before the
+            // harness is dropped so pending results never pile up.
+            let errors = harness.take_snapshot_results().into_inner();
+            assert!(errors.is_empty(), "{errors:?}");
         }
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         // At the minimum window size dialog bodies scroll, so content below
