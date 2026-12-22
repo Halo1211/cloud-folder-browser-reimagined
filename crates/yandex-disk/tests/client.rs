@@ -92,6 +92,24 @@ async fn api_error_body_is_preserved_in_typed_error() -> Result<(), Box<dyn std:
 }
 
 #[tokio::test]
+async fn delete_resource_accepts_a_no_content_response() -> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/v1/disk/resources"))
+        .and(query_param("path", "disk:/gone"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+
+    let client = RestClient::with_base_url("token", server.uri())?;
+    let link = client.delete_resource("disk:/gone", false, None).await?;
+
+    assert_eq!(link.href, None);
+    assert_eq!(link.method, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn disk_request_supports_fields_query() -> Result<(), Box<dyn std::error::Error>> {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

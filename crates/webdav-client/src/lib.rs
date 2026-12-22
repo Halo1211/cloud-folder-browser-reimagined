@@ -464,6 +464,11 @@ impl Client {
         start: u64,
         end: u64,
     ) -> Result<bool, WebDavError> {
+        if content.is_empty() {
+            return Err(WebDavError::InvalidInput(
+                "partial upload content must not be empty".to_owned(),
+            ));
+        }
         if start.checked_add(content.len() as u64) != Some(end) {
             return Err(WebDavError::InvalidInput(
                 "content length plus start must equal end".to_owned(),
@@ -474,7 +479,8 @@ impl Client {
         let mut headers = self.custom_headers.clone();
         headers.insert(
             reqwest::header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/*"))
+            // Content-Range is inclusive of the last byte; `end` is exclusive.
+            HeaderValue::from_str(&format!("bytes {start}-{}/*", end - 1))
                 .map_err(|error| WebDavError::InvalidInput(error.to_string()))?,
         );
         let response = self
@@ -805,8 +811,16 @@ async fn status_error(response: Response, message: &str, conflict: bool) -> WebD
 fn read_property(item: &mut Item, property: roxmltree::Node<'_, '_>) {
     let value = property.text().unwrap_or_default();
     match property.tag_name().name().to_ascii_lowercase().as_str() {
-        "creationdate" => item.creation_date = parse_date(value),
-        "getlastmodified" => item.last_modified = parse_date(value),
+        "creationdate" => {
+            if let Some(date) = parse_date(value) {
+                item.creation_date = Some(date);
+            }
+        }
+        "getlastmodified" => {
+            if let Some(date) = parse_date(value) {
+                item.last_modified = Some(date);
+            }
+        }
         "displayname" if !value.is_empty() => item.display_name = Some(value.to_owned()),
         "getcontentlength" => {
             if let Ok(length) = value.trim().parse::<u64>() {

@@ -191,6 +191,32 @@ fn parser_treats_timezone_free_dates_as_utc() {
 }
 
 #[test]
+fn parser_keeps_valid_date_when_a_later_duplicate_is_malformed() {
+    let xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response><d:href>/file</d:href>
+        <d:propstat><d:prop>
+          <d:creationdate>2024-01-02T03:04:05Z</d:creationdate>
+          <d:getlastmodified>2024-01-02T03:04:05Z</d:getlastmodified>
+        </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+        <d:propstat><d:prop>
+          <d:creationdate>garbage</d:creationdate>
+          <d:getlastmodified>also garbage</d:getlastmodified>
+        </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+      </d:response>
+    </d:multistatus>"#;
+
+    let items = must(parse_multistatus(xml), "duplicate date properties parse");
+    assert_eq!(
+        items[0].creation_date.map(|date| date.to_rfc3339()),
+        Some("2024-01-02T03:04:05+00:00".to_owned())
+    );
+    assert_eq!(
+        items[0].last_modified.map(|date| date.to_rfc3339()),
+        Some("2024-01-02T03:04:05+00:00".to_owned())
+    );
+}
+
+#[test]
 fn parser_skips_response_without_href_independently() {
     let xml = r#"<d:multistatus xmlns:d="DAV:">
       <d:response><d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength></d:prop></d:propstat></d:response>
@@ -570,6 +596,37 @@ async fn non_shared_listing_excludes_the_requested_parent_collection() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].href, "/dav/folder/child/");
     let _ = must(requests.await, "mock server exits");
+}
+
+#[tokio::test]
+async fn partial_upload_sends_an_inclusive_content_range_for_the_body() {
+    let (server, requests) = must(
+        mock_server(vec![(207, ROOT_RESPONSE), (201, "")]).await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+
+    let uploaded = client
+        .upload_partial("folder", b"hello", "f.bin", 0, 5)
+        .await
+        .unwrap_or_else(|error| panic!("partial upload succeeds: {error}"));
+    assert!(uploaded);
+
+    let requests = must(requests.await, "mock server exits");
+    assert_eq!(requests[1].line, "PUT /dav/folder/f.bin HTTP/1.1");
+    assert_eq!(
+        requests[1].headers.get("content-range").map(String::as_str),
+        Some("bytes 0-4/*")
+    );
+    assert_eq!(
+        requests[1]
+            .headers
+            .get("content-length")
+            .map(String::as_str),
+        Some("5")
+    );
 }
 
 #[tokio::test]

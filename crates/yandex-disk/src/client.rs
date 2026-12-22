@@ -534,6 +534,12 @@ async fn decode_response<T: DeserializeOwned>(response: Response) -> Result<T, C
         }
         return Err(ClientError::Api(error));
     }
+    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        // Bodyless successes (204 No Content on DELETE, for example) are not
+        // JSON errors: the C# model constructors simply read nothing and keep
+        // their defaults.
+        return serde_json::from_slice(b"{}").map_err(ClientError::Json);
+    }
     serde_json::from_slice(&body).map_err(ClientError::Json)
 }
 
