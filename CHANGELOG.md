@@ -4,6 +4,34 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Yandex Disk deletes and other bodyless successes no longer report a JSON
+  error, and WebDAV listings keep a valid date when a later duplicate property
+  is malformed.
+- WebDAV partial uploads announce the correct inclusive `Content-Range` and
+  reject empty content.
+- The MEGA meta-MAC is compared in constant time.
+- Segment cleanup tolerates a missing output directory, and the resume
+  validator sidecar is written only after the partial file was opened, so a
+  failed open cannot make the next retry mix two remote representations.
+- MEGA public-link loading honours per-provider proxy rules, and debrid
+  account checks and link resolution use the app's configured HTTP client.
+- FogLink timestamps without an offset are read as local time, like the C#
+  app and the folder model.
+- Credentials no longer print the share password in `Debug` output.
+- The Settings dialog no longer closes (discarding the draft) on a backdrop
+  click, and backup import/export cannot be started twice or report success
+  after cancellation.
+- "Only changed files" now reaches the comparison (`skipMatchingFiles`) and
+  the tree filter keys on up-to-date rows, so it can actually hide them.
+- Checking or unchecking a folder also updates files hidden by the
+  only-changed filter, so stale checks do not reappear.
+- Compare folders is disabled while a share is loading, and the sync-results
+  import button is disabled while an import runs.
+- Sizes no longer render as `1024.00 KiB`, the queue summary spells out
+  `0 B`, and the folder date filter matches the WinForms behaviour.
+
 ## [1.0.9] - 2026-12-17
 
 ### Changed
