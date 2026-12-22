@@ -370,6 +370,7 @@ impl CloudFolderProviderV2 for MegaPublicFolderProvider {
             if let Some(report) = &progress {
                 report(0);
             }
+            let routed = crate::contracts::routed_network(context);
             let loader = context
                 .mega_public_link_source()
                 .cloned()
@@ -377,7 +378,7 @@ impl CloudFolderProviderV2 for MegaPublicFolderProvider {
                 .unwrap_or_else(|| {
                     Arc::new(NativeMegaSource::new(
                         context.mega_session().cloned(),
-                        context.network(),
+                        &routed,
                         cancellation.clone(),
                     ))
                 });

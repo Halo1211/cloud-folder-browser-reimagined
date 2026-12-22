@@ -591,6 +591,19 @@ impl CloudProviderRegistry {
         })
     }
 
+    /// Refreshes the HTTP client of every registered provider that accepts
+    /// one, so debrid account checks and link resolution honour the app's
+    /// configured proxy/DNS settings instead of a bare default client.
+    pub fn set_http_client(&self, client: reqwest::Client) {
+        if let Ok(entries) = self.providers.read() {
+            for entry in entries.iter() {
+                if let Some(api) = &entry.api_v2 {
+                    api.set_http_client(client.clone());
+                }
+            }
+        }
+    }
+
     pub fn get_health_definitions(&self) -> Vec<CloudProviderHealthDefinition> {
         let Ok(providers) = self.providers.read() else {
             return Vec::new();
@@ -753,7 +766,7 @@ struct DebridCloudProvider {
     id: &'static str,
     name: &'static str,
     health: Option<CloudProviderHealthDefinition>,
-    http: reqwest::Client,
+    http: RwLock<reqwest::Client>,
 }
 
 impl DebridCloudProvider {
@@ -777,7 +790,7 @@ impl DebridCloudProvider {
             account,
             id,
             name,
-            http,
+            http: RwLock::new(http),
             health: crate::contracts::health(
                 match account {
                     CloudAccountProvider::ALL_DEBRID => "AllDebrid",
@@ -799,6 +812,12 @@ impl DebridCloudProvider {
             CloudAccountProvider::PREMIUMIZE => DebridProvider::Premiumize,
             _ => DebridProvider::TorBox,
         }
+    }
+    fn http(&self) -> reqwest::Client {
+        self.http
+            .read()
+            .map(|client| client.clone())
+            .unwrap_or_else(|_| reqwest::Client::new())
     }
 }
 impl CloudProviderDescriptor for DebridCloudProvider {
@@ -840,13 +859,9 @@ impl CloudProviderV2 for DebridCloudProvider {
         if profile.secret.trim().is_empty() {
             return None;
         }
-        DebridLinkResolver::official(
-            self.debrid_provider(),
-            profile.secret.clone(),
-            self.http.clone(),
-        )
-        .ok()
-        .map(|resolver| Box::new(resolver) as Box<dyn DownloadLinkResolver>)
+        DebridLinkResolver::official(self.debrid_provider(), profile.secret.clone(), self.http())
+            .ok()
+            .map(|resolver| Box::new(resolver) as Box<dyn DownloadLinkResolver>)
     }
     fn validate_account<'a>(
         &'a self,
@@ -870,7 +885,7 @@ impl CloudProviderV2 for DebridCloudProvider {
             let resolver = DebridLinkResolver::official(
                 self.debrid_provider(),
                 profile.secret.clone(),
-                self.http.clone(),
+                self.http(),
             )
             .map_err(|error| ProviderError::Request(error.to_string()))?;
             if cancellation.is_cancelled() {
@@ -881,5 +896,10 @@ impl CloudProviderV2 for DebridCloudProvider {
                 .await
                 .map_err(|error| ProviderError::Request(error.to_string()))
         })
+    }
+    fn set_http_client(&self, client: reqwest::Client) {
+        if let Ok(mut http) = self.http.write() {
+            *http = client;
+        }
     }
 }

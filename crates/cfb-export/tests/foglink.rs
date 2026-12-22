@@ -18,6 +18,20 @@ fn utc(year: i32, month: u32, day: u32) -> Result<DateTime<Utc>, Box<dyn Error>>
     Ok(DateTime::from_naive_utc_and_offset(naive, Utc))
 }
 
+/// Naïve FogLink timestamps are local time (Json.NET `Unspecified` + C#
+/// `ToUniversalTime`), so expectations must use the machine's zone.
+fn local_utc(year: i32, month: u32, day: u32) -> Result<DateTime<Utc>, Box<dyn Error>> {
+    use chrono::TimeZone as _;
+    let naive = chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .ok_or("invalid fixture date")?;
+    let local = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .ok_or("fixture date does not exist in the local zone")?;
+    Ok(local.with_timezone(&Utc))
+}
+
 fn node(id: &str, parent_id: &str, name: &str, is_file: bool, size: Option<i64>) -> FogLinkNode {
     FogLinkNode {
         id: id.to_owned(),
@@ -247,7 +261,7 @@ fn foglink_parses_pascal_case_decode_payload() -> Result<(), Box<dyn Error>> {
     let nodes = parse_decoded_nodes(payload)?;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].name, "root");
-    assert_eq!(nodes[0].created, Some(utc(2020, 1, 1)?));
+    assert_eq!(nodes[0].created, Some(local_utc(2020, 1, 1)?));
     assert_eq!(nodes[0].modified, Some(utc(2025, 1, 1)?));
     assert_eq!(nodes[0].encrypted_link, "https://fog.example.com/root");
     assert_eq!(nodes[0].node_type(), FogLinkNodeType::Directory);

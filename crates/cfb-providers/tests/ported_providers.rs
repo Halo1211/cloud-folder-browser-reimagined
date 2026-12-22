@@ -2123,6 +2123,18 @@ fn health_definition_new_panics_on_invalid_endpoint() {
 }
 
 #[test]
+fn credentials_debug_redacts_the_password() {
+    let credentials = Credentials {
+        username: "user".to_owned(),
+        password: "do-not-print".to_owned(),
+        remember: true,
+    };
+    let rendered = format!("{credentials:?}");
+    assert!(!rendered.contains("do-not-print"), "{rendered}");
+    assert!(rendered.contains("user"), "{rendered}");
+}
+
+#[test]
 fn debrid_resolver_requires_a_secret() {
     let registry = CloudProviderRegistry::create_default();
     let empty_secret = CloudAccountProfile {

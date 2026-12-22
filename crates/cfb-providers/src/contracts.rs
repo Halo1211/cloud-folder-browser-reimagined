@@ -107,12 +107,23 @@ pub struct CredentialPrompt {
     pub saved_credential_rejected: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Credentials {
     pub username: String,
     pub password: String,
     pub remember: bool,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("remember", &self.remember)
+            .finish()
+    }
 }
 
 pub trait CredentialBroker: Send + Sync {
@@ -325,6 +336,11 @@ pub trait CloudProviderV2: CloudProviderDescriptor {
     ) -> Option<Box<dyn DownloadLinkResolver>> {
         None
     }
+
+    /// Refreshes the HTTP client used by out-of-band account checks and link
+    /// resolution. Debrid providers are registered before the app's network
+    /// settings are loaded, so their client starts as a plain default.
+    fn set_http_client(&self, _client: reqwest::Client) {}
 }
 
 /// Original v1 folder loading contract.
@@ -470,7 +486,7 @@ pub(crate) fn build_blocking_client(
     builder.build()
 }
 
-fn routed_network(context: &CloudProviderLoadContext) -> NetworkConfiguration {
+pub(crate) fn routed_network(context: &CloudProviderLoadContext) -> NetworkConfiguration {
     let network = context.network();
     context.route_key.as_deref().map_or_else(
         || network.clone(),

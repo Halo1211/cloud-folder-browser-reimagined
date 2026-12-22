@@ -176,11 +176,23 @@ fn parse_datetime(text: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%d %H:%M:%S",
     ] {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(text, format) {
-            return Some(DateTime::from_naive_utc_and_offset(naive, Utc));
+            return Some(naive_as_local(naive));
         }
     }
     chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
         .ok()
         .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|naive| DateTime::from_naive_utc_and_offset(naive, Utc))
+        .map(naive_as_local)
+}
+
+/// Json.NET writes naïve timestamps for `DateTimeKind.Unspecified`, and C#
+/// converts those with `ToUniversalTime()`, i.e. as local time - the same
+/// rule `cfb-model` applies to folder timestamps.
+fn naive_as_local(naive: chrono::NaiveDateTime) -> DateTime<Utc> {
+    use chrono::TimeZone as _;
+    match chrono::Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(local) => local.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
+        chrono::LocalResult::None => DateTime::from_naive_utc_and_offset(naive, Utc),
+    }
 }
