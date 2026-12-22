@@ -934,7 +934,12 @@ async fn remove_segment_artifacts(output: &Path) -> Result<(), std::io::Error> {
         return Ok(());
     };
     let prefix = format!("{}.segment.", file_name.to_string_lossy());
-    let mut entries = fs::read_dir(directory).await?;
+    let mut entries = match fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        // The C# enumerator treats a missing directory as empty.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
             remove_if_present(&entry.path()).await?;
@@ -956,7 +961,11 @@ async fn remove_unexpected_segment_artifacts(
         .iter()
         .map(|segment| segment.path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    let mut entries = fs::read_dir(directory).await?;
+    let mut entries = match fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with(&prefix) {
@@ -1201,6 +1210,18 @@ mod tests {
         );
         assert_eq!(prepared.sha256.get(1), Some(&None));
         let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn removing_segment_artifacts_tolerates_a_missing_directory() {
+        let root = test_directory("missing-segment-dir");
+        let output = root.join("absent").join("file.part");
+        assert!(remove_segment_artifacts(&output).await.is_ok());
+        assert!(
+            remove_unexpected_segment_artifacts(&output, &[])
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

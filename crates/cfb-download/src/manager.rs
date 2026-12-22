@@ -2022,7 +2022,6 @@ async fn transfer_http(
         saved_validator.as_ref(),
         response_checksum.as_ref(),
     );
-    write_validator_sidecar(&validator_path, &validator).await?;
     let mut destination = OpenOptions::new()
         .create(true)
         .write(true)
@@ -2030,6 +2029,10 @@ async fn transfer_http(
         .truncate(!append)
         .open(partial)
         .await?;
+    // Persist the validator only after the partial was opened/truncated: if
+    // the open fails, a sidecar describing the new response would make the
+    // next retry resume on top of the old representation's bytes.
+    write_validator_sidecar(&validator_path, &validator).await?;
     let resume_base = if append { existing } else { 0 };
     let mut transferred = resume_base;
     let started = Instant::now();
@@ -2229,7 +2232,7 @@ fn decrypt_mega_file_streaming(
         file_mac[10] ^ file_mac[14],
         file_mac[11] ^ file_mac[15],
     ];
-    if actual_meta_mac != expected_meta_mac {
+    if !meta_mac_matches(&actual_meta_mac, expected_meta_mac) {
         return Err(DownloadError::Mega(
             "MEGA file checksum validation failed".to_owned(),
         ));
@@ -2237,6 +2240,17 @@ fn decrypt_mega_file_streaming(
     output.flush()?;
     output.sync_all()?;
     Ok(())
+}
+
+/// Compares the MEGA meta-MAC without short-circuiting on the first
+/// differing byte; the ciphertext is server-controlled.
+fn meta_mac_matches(actual: &[u8; 8], expected: &[u8]) -> bool {
+    actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .fold(0_u8, |acc, (left, right)| acc | (left ^ right))
+            == 0
 }
 
 fn update_mega_file_mac(
@@ -3145,6 +3159,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn meta_mac_comparison_accepts_only_identical_bytes() {
+        let mac = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+        assert!(meta_mac_matches(&mac, &mac));
+        let mut last_differs = mac;
+        last_differs[7] = 9;
+        assert!(!meta_mac_matches(&mac, &last_differs));
+        let mut first_differs = mac;
+        first_differs[0] = 0;
+        assert!(!meta_mac_matches(&mac, &first_differs));
+        assert!(!meta_mac_matches(&mac, &mac[..7]));
+    }
+
     #[tokio::test]
     async fn server_ignoring_range_with_200_replaces_partial_with_full_body() {
         // The server ignores `Range: bytes=5-` and returns the full
@@ -3238,6 +3265,14 @@ mod tests {
             b"ORIGINAL"
         );
         assert!(partial.is_dir());
+        // A failed open must not leave a sidecar describing bytes the partial
+        // does not contain: the next retry would trust it.
+        assert!(
+            !directory
+                .path()
+                .join("disk-failure.bin.part.validator.json")
+                .exists()
+        );
         server.verify().await;
     }
 
