@@ -65,7 +65,7 @@ pub struct FileTree {
     checkboxes: bool,
     data: Vec<FileNode>,
     expanded: HashSet<String>,
-    remembered_checks: HashMap<String, CheckState>,
+    remembered_checks: HashMap<String, (CheckState, Vec<String>)>,
     sizes: HashMap<String, u64>,
     rows: Vec<TreeRow>,
     sort_key: Option<SortKey>,
@@ -196,7 +196,7 @@ impl FileTree {
         if preserve_checks {
             let remembered = self.remembered_checks.clone();
             walk_mut(&mut self.data, &mut |node| {
-                if let Some(state) = remembered.get(&node.id) {
+                if let Some((state, _)) = remembered.get(&node.id) {
                     node.check_state = Some(*state);
                 }
             });
@@ -253,29 +253,57 @@ impl FileTree {
     }
 
     fn remember_checks(&mut self) {
-        let mut remembered = std::mem::take(&mut self.remembered_checks);
-        walk(&self.data, &mut |node| {
-            if node.kind == NodeKind::File {
-                remembered.insert(
-                    node.id.clone(),
-                    node.check_state.unwrap_or(CheckState::Unchecked),
-                );
+        fn collect(
+            nodes: &[FileNode],
+            ancestors: &mut Vec<String>,
+            remembered: &mut HashMap<String, (CheckState, Vec<String>)>,
+        ) {
+            for node in nodes {
+                if node.kind == NodeKind::Folder {
+                    ancestors.push(node.id.clone());
+                    collect(&node.children, ancestors, remembered);
+                    ancestors.pop();
+                } else {
+                    remembered.insert(
+                        node.id.clone(),
+                        (
+                            node.check_state.unwrap_or(CheckState::Unchecked),
+                            ancestors.clone(),
+                        ),
+                    );
+                }
             }
-        });
+        }
+        let mut remembered = std::mem::take(&mut self.remembered_checks);
+        collect(&self.data, &mut Vec::new(), &mut remembered);
         self.remembered_checks = remembered;
     }
 
     fn apply_check(&mut self, id: &str, state: CheckState) {
+        let is_folder = find(&self.data, id).is_some_and(|node| node.kind == NodeKind::Folder);
         if let Some(node) = find_mut(&mut self.data, id) {
             set_check(node, state);
         }
         refresh_all_checks(&mut self.data);
         self.remember_checks();
+        if is_folder {
+            // Files hidden by the only-changed filter are not in `data`, but
+            // their remembered state must follow the folder they belong to;
+            // otherwise they reappear with the old check.
+            for (remembered, ancestors) in self.remembered_checks.values_mut() {
+                if ancestors.iter().any(|ancestor| ancestor == id) {
+                    *remembered = state;
+                }
+            }
+        }
     }
 
     fn set_all_checked(&mut self, state: CheckState) {
         for node in &mut self.data {
             set_check(node, state);
+        }
+        for (remembered, _) in self.remembered_checks.values_mut() {
+            *remembered = state;
         }
         self.remember_checks();
     }
@@ -942,6 +970,18 @@ fn refresh_all_checks(nodes: &mut [FileNode]) {
     }
 }
 
+fn find<'a>(nodes: &'a [FileNode], id: &str) -> Option<&'a FileNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn find_mut<'a>(nodes: &'a mut [FileNode], id: &str) -> Option<&'a mut FileNode> {
     for node in nodes {
         if node.id == id {
@@ -981,12 +1021,17 @@ fn date_in_range(iso: &str, from_date: &str, to_date: &str) -> bool {
 fn node_visible(node: &FileNode, filter: &str, from_date: &str, to_date: &str) -> bool {
     let self_matches = date_in_range(&node.modified_utc, from_date, to_date);
     let name_matches = filter.is_empty() || node.name.to_lowercase().contains(filter);
+    // The reference applies the date range to the folder itself as well as
+    // to its name/descendants, so an out-of-range folder hides its subtree.
+    if !self_matches {
+        return false;
+    }
     if node.kind == NodeKind::File {
-        return self_matches && name_matches;
+        return name_matches;
     }
     // A folder stays when it matches by itself or when any descendant is
-    // visible; the date range applies to folders too.
-    if name_matches && self_matches {
+    // visible.
+    if name_matches {
         return true;
     }
     node.children
@@ -1130,6 +1175,25 @@ mod tests {
     }
 
     #[test]
+    fn date_range_hides_a_folder_whose_own_date_is_out_of_range() {
+        let mut tree = FileTree::new(true);
+        let mut old_folder = node(
+            "folder-old",
+            "Old",
+            NodeKind::Folder,
+            vec![node("file-new", "new.txt", NodeKind::File, vec![])],
+        );
+        old_folder.modified_utc = "2020-01-01T00:00:00Z".into();
+        tree.set_data(&[old_folder], false, false);
+        tree.set_options(FileTreeOptions {
+            from_date: "2024-01-01".into(),
+            ..FileTreeOptions::default()
+        });
+        // The reference hides the folder (and therefore its matching child).
+        assert!(tree.visible_rows().is_empty());
+    }
+
+    #[test]
     fn checking_a_folder_checks_its_descendants() {
         let mut tree = FileTree::new(true);
         tree.set_data(&sample(), false, false);
@@ -1154,6 +1218,22 @@ mod tests {
             .find(|node| node.id == "folder-a")
             .map(|node| node.check_state);
         assert_eq!(folder, Some(Some(CheckState::Indeterminate)));
+    }
+
+    #[test]
+    fn unchecking_a_folder_also_clears_checks_hidden_by_a_filter() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(&sample(), false, false);
+        tree.apply_check("folder-a", CheckState::Checked);
+
+        // The only-changed filter hands the tree a pruned copy: file-2 is gone.
+        let mut pruned = sample();
+        pruned[0].children.retain(|child| child.id == "file-1");
+        tree.set_data(&pruned, true, true);
+        tree.apply_check("folder-a", CheckState::Unchecked);
+
+        tree.set_data(&sample(), true, true);
+        assert!(tree.checked_file_paths().is_empty());
     }
 
     #[test]

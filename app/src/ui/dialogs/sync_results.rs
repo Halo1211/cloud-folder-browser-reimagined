@@ -267,8 +267,8 @@ impl SyncResultsState {
         format!(
             "{} job(s), {active} active — {} of {} transferred",
             self.queue.len(),
-            format_size(done),
-            format_size(total)
+            summary_size(done),
+            summary_size(total)
         )
     }
 
@@ -421,7 +421,10 @@ pub fn show(
                 ));
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(crate::ui::primary_button("Yes", &p)).clicked() {
+                    if ui
+                        .add_enabled(!app.cloud_importing, crate::ui::primary_button("Yes", &p))
+                        .clicked()
+                    {
                         // Network uploads must not run inside the frame; the result
                         // arrives as AppEvent::CloudImportReady.
                         match &app.service {
@@ -447,6 +450,17 @@ pub fn show(
     }
     state.import_confirm = confirm.or(opened_confirm);
     keep
+}
+
+/// `format_size` renders zero as an empty tree cell; inside a sentence that
+/// would read "of  transferred", so the summary spells zero out.
+fn summary_size(bytes: u64) -> String {
+    let text = format_size(bytes);
+    if text.is_empty() {
+        "0 B".to_owned()
+    } else {
+        text
+    }
 }
 
 fn files_panel(ui: &mut egui::Ui, state: &mut SyncResultsState, p: &crate::theme::Palette) {
@@ -536,13 +550,16 @@ fn actions_panel(
             Err(error) => app.toast(error.clone(), true),
         }
     }
-    if ui
-        .add_sized(
-            [ui.available_width(), 26.0],
-            crate::ui::subtle_button("Import to cloud storage", &p),
-        )
-        .clicked()
-    {
+    let importing = app.cloud_importing;
+    let import_cloud = ui
+        .add_enabled_ui(!importing, |ui| {
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                crate::ui::subtle_button("Import to cloud storage", &p),
+            )
+        })
+        .inner;
+    if import_cloud.clicked() {
         import_to_cloud(app, state, opened);
     }
     let starting = app.transfers_starting;
@@ -599,6 +616,9 @@ fn actions_panel(
 }
 
 fn import_to_cloud(app: &mut App, state: &mut SyncResultsState, opened: &mut Vec<Dialog>) {
+    if app.cloud_importing {
+        return;
+    }
     let rows = app
         .snapshot
         .as_ref()
@@ -848,8 +868,14 @@ fn queue_panel(
 
 #[cfg(test)]
 mod tests {
-    use super::{pausable_job_ids, transfer_job_actions, transfer_tree};
+    use super::{pausable_job_ids, summary_size, transfer_job_actions, transfer_tree};
     use crate::model::{DownloadJobStatus, TransferAction, TransferJob};
+
+    #[test]
+    fn summary_sizes_spell_out_zero_instead_of_leaving_a_gap() {
+        assert_eq!(summary_size(0), "0 B");
+        assert_eq!(summary_size(1536), "1.50 KiB");
+    }
 
     #[test]
     fn transfer_tree_nests_folders_and_keeps_row_order() {

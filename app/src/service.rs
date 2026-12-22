@@ -96,12 +96,12 @@ impl AppService {
 
     /// Compares the selected cloud paths in the background; the result
     /// arrives as [`AppEvent::ComparisonReady`].
-    pub fn spawn_compare_folders(&self, paths: Vec<String>, request_id: u64) {
+    pub fn spawn_compare_folders(&self, paths: Vec<String>, only_changed: bool, request_id: u64) {
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
             let result = state
-                .compare_folders(&paths)
+                .compare_folders(&paths, only_changed)
                 .await
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::ComparisonReady { request_id, result });
@@ -265,8 +265,9 @@ impl AppService {
     pub fn compare_folders(
         &self,
         selected_paths: &[String],
+        only_changed: bool,
     ) -> Result<Vec<ComparisonRow>, AppError> {
-        self.block_on(self.state.compare_folders(selected_paths))
+        self.block_on(self.state.compare_folders(selected_paths, only_changed))
     }
 
     pub fn save_comparison(

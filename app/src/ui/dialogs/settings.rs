@@ -448,12 +448,13 @@ impl SettingsState {
                         set_backup_error(self, format!("Could not write the backup: {error}"));
                         None
                     }
-                    // No destination means the dialog was dismissed meanwhile.
-                    _ => {
+                    Some(Ok(())) => {
                         self.backup = None;
                         self.view = SettingsView::Main;
                         Some("Encrypted backup exported successfully.".into())
                     }
+                    // No destination means the dialog was dismissed meanwhile.
+                    None => None,
                 }
             }
             Err(error) => {
@@ -471,8 +472,8 @@ impl SettingsState {
                 if let Some(backup) = &mut self.backup {
                     backup.preview = Some(preview);
                     backup.error = None;
+                    self.view = SettingsView::ImportConfirm;
                 }
-                self.view = SettingsView::ImportConfirm;
             }
             Err(error) => set_backup_error(self, error),
         }
@@ -531,7 +532,10 @@ pub fn show(
             SettingsView::ImportConfirm => import_confirm_view(ui, &p, app, state),
         }
     });
-    if modal.should_close() && !state.busy {
+    // A backdrop click must not throw away edited settings; Escape, X and
+    // Cancel close the dialog.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if modal.should_close() && escape && !state.busy {
         match state.view {
             SettingsView::Main => keep = false,
             _ => state.view = SettingsView::Main,
@@ -1465,6 +1469,8 @@ fn backup_password_view(
         }
     }
     if cancel {
+        // A running export/preview must not report back into a closed view.
+        state.backup_request += 1;
         state.backup = None;
         state.view = SettingsView::Main;
     }
@@ -1564,10 +1570,10 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
     let (mut import, mut cancel) = (false, false);
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(crate::ui::primary_button("Import backup", p))
-                .clicked()
-            {
+            let import_clicked = ui
+                .add_enabled(!state.busy, crate::ui::primary_button("Import backup", p))
+                .clicked();
+            if import_clicked {
                 import = true;
             }
             if ui.add(crate::ui::subtle_button("Cancel", p)).clicked() {
@@ -1579,12 +1585,18 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
         confirm_import(app, state);
     }
     if cancel {
+        // Drop any import already running: its late result must not be
+        // applied on top of the dialog the user just dismissed.
+        state.backup_request += 1;
         state.backup = None;
         state.view = SettingsView::Main;
     }
 }
 
 fn confirm_import(app: &mut App, state: &mut SettingsState) {
+    if state.busy {
+        return;
+    }
     let (data, password) = match &state.backup {
         Some(backup) => (backup.data.clone(), backup.password.clone()),
         None => return,

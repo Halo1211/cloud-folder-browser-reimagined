@@ -12,7 +12,9 @@ pub fn format_size(bytes: u64) -> String {
     let units = ["KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64 / 1024.0;
     let mut unit = 0;
-    while value >= 1024.0 && unit < units.len() - 1 {
+    // Promote when the rounded display would read 1024.00, not only when the
+    // raw value reaches 1024 (1024 * 1024 - 1 bytes is "1.00 MiB").
+    while value >= 1023.995 && unit < units.len() - 1 {
         value /= 1024.0;
         unit += 1;
     }
@@ -212,6 +214,14 @@ mod tests {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1536), "1.50 KiB");
         assert_eq!(format_size(5_872_025), "5.60 MiB");
+    }
+
+    #[test]
+    fn size_rounding_never_prints_1024_of_a_smaller_unit() {
+        assert_eq!(format_size(1024 * 1024 - 1), "1.00 MiB");
+        assert_eq!(format_size(1024 * 1024 * 1024 - 1), "1.00 GiB");
+        // Just below the rounding boundary the smaller unit is still right.
+        assert_eq!(format_size(1023 * 1024), "1023.00 KiB");
     }
 
     #[test]

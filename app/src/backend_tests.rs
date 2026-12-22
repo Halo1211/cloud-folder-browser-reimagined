@@ -209,7 +209,7 @@ async fn changing_the_active_share_clears_loaded_remote_and_comparison_state()
     state
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
-    state.compare_folders(&["/old.txt".into()]).await?;
+    state.compare_folders(&["/old.txt".into()], true).await?;
     state
         .save_share(Share {
             id: "new-share".into(),
@@ -255,7 +255,7 @@ async fn importing_backup_clears_the_previous_remote_folder_and_plan()
     target
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
-    target.compare_folders(&["/old.txt".into()]).await?;
+    target.compare_folders(&["/old.txt".into()], true).await?;
 
     let snapshot = target
         .import_settings_backup(&backup, "backup-password")
@@ -318,9 +318,9 @@ async fn empty_comparison_selection_preserves_the_existing_plan()
     state
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
-    state.compare_folders(&["/report.bin".into()]).await?;
+    state.compare_folders(&["/report.bin".into()], true).await?;
 
-    let result = state.compare_folders(&[]).await?;
+    let result = state.compare_folders(&[], true).await?;
 
     assert!(result.is_empty());
     assert_eq!(state.snapshot().await?.comparison.len(), 1);
@@ -343,8 +343,8 @@ async fn stale_comparison_preview_cannot_replace_a_newer_plan()
     state
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
-    let stale = state.compare_folders(&["/report.bin".into()]).await?;
-    state.compare_folders(&["/report.bin".into()]).await?;
+    let stale = state.compare_folders(&["/report.bin".into()], true).await?;
+    state.compare_folders(&["/report.bin".into()], true).await?;
 
     let result = state.save_comparison(stale).await;
 
@@ -648,12 +648,40 @@ async fn compare_reads_live_filesystem_when_local_tree_cache_is_stale()
 
     let cached = state.snapshot().await?;
     assert!(cached.local_tree[0].children.is_empty());
-    let comparison = state.compare_folders(&["/report.bin".into()]).await?;
+    let comparison = state.compare_folders(&["/report.bin".into()], true).await?;
 
     assert!(
         comparison.is_empty(),
         "a file created since the display snapshot is already current on disk"
     );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn compare_without_only_changed_reports_up_to_date_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("compare-include-unchanged")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let mut file = CloudFile::new("report.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/report.bin".into();
+    remote.files.push(file);
+    state.set_remote_folder_for_test(remote).await;
+    std::fs::write(local.join("report.bin"), [0_u8; 5])?;
+
+    let comparison = state
+        .compare_folders(&["/report.bin".into()], false)
+        .await?;
+
+    assert_eq!(comparison.len(), 1);
+    assert_eq!(comparison[0].difference, SyncDifference::UpToDate);
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }
@@ -673,7 +701,7 @@ async fn explicit_local_refresh_invalidates_comparison_preview()
     state
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
-    let stale_preview = state.compare_folders(&["/report.bin".into()]).await?;
+    let stale_preview = state.compare_folders(&["/report.bin".into()], true).await?;
     assert_eq!(stale_preview.len(), 1);
 
     std::fs::write(local.join("report.bin"), [0_u8; 5])?;
@@ -704,7 +732,7 @@ async fn comparison_command_builds_a_download_plan_for_missing_remote_file()
         .select_local_folder(local.to_string_lossy().as_ref())
         .await?;
 
-    let plan = state.compare_folders(&["/report.bin".into()]).await?;
+    let plan = state.compare_folders(&["/report.bin".into()], true).await?;
 
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].difference, SyncDifference::Missing);

@@ -669,6 +669,7 @@ impl AppState {
     pub async fn compare_folders(
         &self,
         selected_paths: &[String],
+        only_changed: bool,
     ) -> Result<Vec<ComparisonRow>, AppError> {
         if selected_paths.is_empty() {
             return Ok(Vec::new());
@@ -706,7 +707,7 @@ impl AppState {
                 &[],
                 &[selected_folder],
                 &local_path,
-                true,
+                only_changed,
                 settings.verify_sha256,
                 SyncPlanBuilder {
                     checksum_store: settings.verify_sha256.then_some(&checksum_store),
@@ -860,6 +861,7 @@ impl AppState {
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network.clone())?;
+            self.providers.set_http_client(client.clone());
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&settings.preferred_debrid_route_id)? {
                     Some(resolver) => manager.with_link_resolver(resolver),
@@ -1035,9 +1037,10 @@ impl AppState {
             ));
             let manager = DownloadManager::new(config, Some(checksum_store))
                 .with_global_limits(self.global_limits())
-                .with_http_client(client)
+                .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network)?;
+            self.providers.set_http_client(client);
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&job.requested_route_id)? {
                     Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
@@ -1243,6 +1246,11 @@ impl AppState {
                 }
             }
             _ => {
+                // Debrid providers are registered before settings load, so
+                // hand them the configured client before validating.
+                let settings = self.get_settings().await;
+                let client = self.configured_http_client(&settings).await?;
+                self.providers.set_http_client(client);
                 self.providers
                     .validate_account(profile, &CancellationToken::new())
                     .await

@@ -112,10 +112,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.dialogs.push(dialog);
     }
     let comparing = app.main.comparing;
-    // The reference disables Compare folders while nothing is checked.
+    // The reference disables Compare folders while nothing is checked and
+    // while a share is still loading (the old tree is still on screen, so a
+    // comparison could run against the previous share).
     // `selected_files` is maintained when checks change, so the tree does not
     // have to be walked on every frame just to know whether it is empty.
-    let can_compare = app.main.selected_files > 0;
+    let can_compare = app.main.selected_files > 0 && !app.main.share_loading;
     if can_compare && !comparing {
         if place_widget(ui, compare_cell, compare_primary("Compare folders", &p)).clicked() {
             compare_folders(app);
@@ -180,7 +182,7 @@ fn compare_folders(app: &mut App) {
     let token = app.comparison_request + 1;
     let error = match &app.service {
         Ok(service) => {
-            service.spawn_compare_folders(paths, token);
+            service.spawn_compare_folders(paths, app.main.only_changed, token);
             None
         }
         Err(error) => Some(error.clone()),

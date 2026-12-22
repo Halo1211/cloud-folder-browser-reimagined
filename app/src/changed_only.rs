@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{ComparisonRow, FileNode, NodeKind, SyncPlanAction};
+use crate::model::{ComparisonRow, FileNode, NodeKind, SyncDifference};
 
 /// Windows paths compare case-insensitively and may mix separators.
 fn normalize_path(value: &str) -> String {
@@ -42,7 +42,7 @@ pub fn changed_only_tree(
     }
     let unchanged: HashSet<String> = comparison
         .iter()
-        .filter(|row| row.action == SyncPlanAction::Skip)
+        .filter(|row| row.difference == SyncDifference::UpToDate)
         .map(|row| normalize_path(&row.cloud_path))
         .collect();
     if unchanged.is_empty() {
@@ -90,7 +90,7 @@ fn prune(
 #[cfg(test)]
 mod tests {
     use super::changed_only_tree;
-    use crate::model::{ComparisonRow, FileNode, NodeKind, SyncPlanAction};
+    use crate::model::{ComparisonRow, FileNode, NodeKind, SyncDifference, SyncPlanAction};
 
     fn file(id: &str, name: &str) -> FileNode {
         FileNode {
@@ -118,14 +118,18 @@ mod tests {
         }
     }
 
-    fn plan_row(cloud_path: &str, action: SyncPlanAction) -> ComparisonRow {
+    fn plan_row(
+        cloud_path: &str,
+        action: SyncPlanAction,
+        difference: SyncDifference,
+    ) -> ComparisonRow {
         ComparisonRow {
             id: format!("plan:{cloud_path}"),
             file_name: cloud_path.rsplit('/').next().unwrap_or(cloud_path).into(),
             cloud_path: cloud_path.into(),
             target_name: cloud_path.rsplit('/').next().unwrap_or(cloud_path).into(),
             action,
-            difference: crate::model::SyncDifference::UpToDate,
+            difference,
             reason: String::new(),
             size_bytes: 1,
             created_utc: String::new(),
@@ -153,7 +157,11 @@ mod tests {
         ];
         let result = changed_only_tree(
             &nodes,
-            &[plan_row("/A/report.pdf", SyncPlanAction::Skip)],
+            &[plan_row(
+                "/A/report.pdf",
+                SyncPlanAction::Overwrite,
+                SyncDifference::UpToDate,
+            )],
             true,
         );
         assert_eq!(ids(&result), ["/B/report.pdf"]);
@@ -175,7 +183,11 @@ mod tests {
         )];
         let result = changed_only_tree(
             &nodes,
-            &[plan_row("/Photos/IMG_2041.jpg", SyncPlanAction::Skip)],
+            &[plan_row(
+                "/Photos/IMG_2041.jpg",
+                SyncPlanAction::Overwrite,
+                SyncDifference::UpToDate,
+            )],
             true,
         );
         assert_eq!(
@@ -200,7 +212,11 @@ mod tests {
         )];
         let result = changed_only_tree(
             &nodes,
-            &[plan_row("/photos/IMG_2041.JPG", SyncPlanAction::Skip)],
+            &[plan_row(
+                "/photos/IMG_2041.JPG",
+                SyncPlanAction::Overwrite,
+                SyncDifference::UpToDate,
+            )],
             true,
         );
         assert_eq!(ids(&result), ["cloud-root", "cloud-photos", "cloud-other"]);
@@ -222,7 +238,11 @@ mod tests {
         )];
         let result = changed_only_tree(
             &nodes,
-            &[plan_row("/Photos/IMG_2041.jpg", SyncPlanAction::Skip)],
+            &[plan_row(
+                "/Photos/IMG_2041.jpg",
+                SyncPlanAction::Overwrite,
+                SyncDifference::UpToDate,
+            )],
             true,
         );
         assert_eq!(ids(&result), ["cloud-root", "cloud-empty"]);
@@ -231,9 +251,28 @@ mod tests {
     #[test]
     fn returns_the_tree_untouched_when_only_changed_is_off_or_nothing_is_skipped() {
         let nodes = [file("/A/report.pdf", "report.pdf")];
-        let skipped = [plan_row("/A/report.pdf", SyncPlanAction::Skip)];
+        let skipped = [plan_row(
+            "/A/report.pdf",
+            SyncPlanAction::Overwrite,
+            SyncDifference::UpToDate,
+        )];
         assert_eq!(changed_only_tree(&nodes, &skipped, false), nodes.to_vec());
-        let downloaded = [plan_row("/A/report.pdf", SyncPlanAction::Download)];
+        let downloaded = [plan_row(
+            "/A/report.pdf",
+            SyncPlanAction::Download,
+            SyncDifference::Missing,
+        )];
         assert_eq!(changed_only_tree(&nodes, &downloaded, true), nodes.to_vec());
+    }
+
+    #[test]
+    fn keeps_rows_that_are_not_confirmed_up_to_date() {
+        let nodes = [file("/A/report.pdf", "report.pdf")];
+        let unverified = [plan_row(
+            "/A/report.pdf",
+            SyncPlanAction::Overwrite,
+            SyncDifference::Unverified,
+        )];
+        assert_eq!(changed_only_tree(&nodes, &unverified, true), nodes.to_vec());
     }
 }
