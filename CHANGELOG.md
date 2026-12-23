@@ -31,6 +31,29 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   import button is disabled while an import runs.
 - Sizes no longer render as `1024.00 KiB`, the queue summary spells out
   `0 B`, and the folder date filter matches the WinForms behaviour.
+- WebDAV paths under a base path containing escaped characters are no longer
+  double-encoded, range downloads reject a body shorter than the requested
+  range, and per-call headers replace configured duplicates.
+- A `null` MEGA API response is retried like the C# client instead of failing.
+- Web-index providers respect a quoted `>` in anchor attributes, ignore
+  non-anchor tags such as `<abbr>`, decode names exactly once, and keep The
+  Trove's `Created` timestamp at the minimum.
+- A blank public-file URL name falls back to the provider's download name.
+- Sync results only transfer the files checked in its tree, and cancelling a
+  backup operation clears the busy state instead of trapping the dialog.
+- UDP network diagnostics use the selected resolver preset instead of the
+  disabled custom-server field.
+- Add, Edit and Delete are disabled while a share loads, and a superseded
+  load no longer reports a bogus failure.
+- Retrying the same history id reopens the downloads-finished dialog.
+- Saved splitter and progress-overlay positions clear their dirty flag.
+- Folder sizes keep their aggregate when the tree is filtered, and Segoe UI no
+  longer heads the monospace family.
+- Segment sidecars are validated case-insensitively, archive-password writes
+  are cancellation-aware, probe range anomalies fall back to a single stream,
+  host semaphores are not evicted while in use, proxy rules round-trip through
+  serde, retry backoff releases the global slot, and unexpected segment
+  cleanup matches by file name.
 
 ## [1.0.9] - 2026-12-17
 
