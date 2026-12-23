@@ -28,7 +28,18 @@
 
         <!-- reinstall all files; rewrite all registry entries; reinstall all shortcuts -->
         <Property Id="REINSTALLMODE" Value="amus" />
-        <MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes" />
+        <!-- The per-user NSIS build shares the product name; installing both
+             would leave two copies and two Apps & Features entries. -->
+        <Property Id="NSISINSTALL">
+            <RegistrySearch Id="NsisUninstallKey" Root="HKCU"
+                Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cloud Folder Browser Reimagined"
+                Name="DisplayName" Type="raw" />
+        </Property>
+        <Condition Message="Cloud Folder Browser Reimagined is already installed for this user. Uninstall it first, or keep using that installation.">
+            NOT NSISINSTALL
+        </Condition>
+        <MajorUpgrade Schedule="afterInstallInitialize"
+                      DowngradeErrorMessage="A newer version of Cloud Folder Browser Reimagined is already installed." />
         <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
 
         <Icon Id="ProductIcon" SourceFile="$(var.IconPath)"/>
@@ -61,7 +72,7 @@
                         <File Id="ApplicationExe" Source="$(var.ExePath)" KeyPath="yes" Checksum="yes"/>
                     </Component>
                     <Component Id="RegistryEntries" Guid="*">
-                        <RegistryKey Root="HKCU" Key="Software\halo1211\Cloud Folder Browser Reimagined">
+                        <RegistryKey Root="HKLM" Key="Software\halo1211\Cloud Folder Browser Reimagined">
                             <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
                         </RegistryKey>
                     </Component>

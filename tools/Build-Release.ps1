@@ -72,7 +72,7 @@ Invoke-External 'light' {
 }
 
 Invoke-External 'makensis' {
-    & $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" (Join-Path $PSScriptRoot 'installer/installer.nsi')
+    & $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" "/DICON=$icon" (Join-Path $PSScriptRoot 'installer/installer.nsi')
 }
 
 & (Join-Path $PSScriptRoot 'make-portable.ps1') -Version $version -Exe $exe -Output $zip

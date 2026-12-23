@@ -6,6 +6,11 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
+!ifdef ICON
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
+!endif
+
 !ifndef VERSION
     !error "VERSION is required (/DVERSION=...)"
 !endif
@@ -38,17 +43,38 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; This installer is per-user; the MSI installs the same product per-machine.
+; Refuse to lay down a second copy when the MSI version is already present.
+Function .onInit
+    SetRegView 64
+    StrCpy $0 0
+    msi_loop:
+        EnumRegKey $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall" $0
+        StrCmp $1 "" msi_end
+        ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
+        StrCmp $2 "${PRODUCTNAME}" msi_found
+        IntOp $0 $0 + 1
+        Goto msi_loop
+    msi_found:
+        MessageBox MB_OK|MB_ICONSTOP "${PRODUCTNAME} is already installed for all users. Uninstall it first (Apps & Features), or keep using that installation."
+        Abort
+    msi_end:
+FunctionEnd
+
 Section "Install"
     SetOutPath "$INSTDIR"
     File "${EXE}"
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
     WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-    WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ; The default install directory contains spaces: the shell parses these
+    ; values as command lines, so the paths must be quoted.
+    WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
     WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
     WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
-    WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$INSTDIR\uninstall.exe"
+    WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+    WriteRegStr HKCU "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
     WriteRegStr HKCU "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
     WriteRegStr HKCU "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
     WriteRegStr HKCU "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
