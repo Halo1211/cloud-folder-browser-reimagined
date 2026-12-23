@@ -100,6 +100,28 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   the background, a cancelled transfer no longer blocks the next
   downloads-finished dialog, and a failed checksum-manifest write is reported
   in the history entry instead of being dropped.
+- MEGA request errors no longer include the request URL (which carries the
+  session id), and unknown MEGA node types are skipped instead of failing the
+  whole share.
+- Legacy DPAPI account secrets are refused when exporting a settings backup,
+  like the other legacy secrets.
+- WinHTTP per-protocol proxy lists without the requested scheme fall back to
+  direct, and empty SOCKS entries are ignored.
+- Saved-folder caches accept missing collections and a missing name like the
+  C# constructor, and local folder paths use the platform separator.
+- A DoT endpoint's `tls://` scheme is accepted in any case.
+- Direct and MEGA-native routes no longer attach the automatic debrid
+  resolver, the app's HTTP clients honour "Bypass proxy for local addresses",
+  and the blocking MEGA client honours the configured DNS resolver.
+- A superseded share load no longer reports a failure, the new-files folder
+  uses the local day, and a preferred route whose account was removed resets
+  to Automatic.
+- Background results are routed to the dialog instance that owns the request
+  id, and date columns sort by instant instead of ISO text.
+- Installer fixes: quoted NSIS uninstall/display-icon paths, an NSIS icon,
+  HKLM key paths for the per-machine MSI registry component, no MSI
+  downgrades, and guards that stop the MSI and NSIS builds from being
+  installed side by side.
 
 ## [1.0.9] - 2026-12-17
 
