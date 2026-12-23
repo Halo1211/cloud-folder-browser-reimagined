@@ -20,6 +20,11 @@ const ROOT_RESPONSE_WITHOUT_TRAILING_SLASH: &str = r#"<d:multistatus xmlns:d="DA
     <d:resourcetype><d:collection /></d:resourcetype>
   </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
 </d:multistatus>"#;
+const ROOT_RESPONSE_WITH_SPACE: &str = r#"<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/My%20Share/</d:href><d:propstat><d:prop>
+    <d:resourcetype><d:collection /></d:resourcetype>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
     match result {
@@ -314,6 +319,50 @@ async fn shared_listing_excludes_the_requested_parent_collection() {
 
     assert_eq!(items.len(), 1);
     assert!(items[0].href.ends_with("/child/"));
+    let _ = must(requests.await, "mock server exits");
+}
+
+#[tokio::test]
+async fn listing_a_relative_path_under_an_escaped_base_path_encodes_once() {
+    let (server, requests) = must(
+        mock_server(vec![
+            (207, ROOT_RESPONSE_WITH_SPACE),
+            (207, EMPTY_MULTISTATUS),
+        ])
+        .await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/My Share/");
+
+    let items = client
+        .list("sub", Some(1))
+        .await
+        .unwrap_or_else(|error| panic!("listing succeeds: {error}"));
+
+    assert!(items.is_empty());
+    let requests = must(requests.await, "mock server exits");
+    // The base path's escape must not become %2520.
+    assert_eq!(requests[1].line, "PROPFIND /dav/My%20Share/sub/ HTTP/1.1");
+}
+
+#[tokio::test]
+async fn partial_download_rejects_a_body_shorter_than_the_requested_range() {
+    let (server, requests) = must(
+        mock_server(vec![(207, ROOT_RESPONSE), (206, "ab")]).await,
+        "mock server starts",
+    );
+    let client = Client::new(server)
+        .unwrap_or_else(|error| panic!("valid server URL: {error}"))
+        .with_base_path("/dav/");
+
+    let result = client.download_partial("file.bin", 0, 2).await;
+
+    assert!(
+        matches!(result, Err(WebDavError::InvalidResponse(_))),
+        "{result:?}"
+    );
     let _ = must(requests.await, "mock server exits");
 }
 

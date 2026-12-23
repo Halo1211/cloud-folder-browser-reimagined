@@ -359,6 +359,16 @@ impl<T: MegaTransport> MegaClient<T> {
                     )));
                 }
             };
+            // A JSON `null` body is a transient API hiccup (the C# client maps
+            // it to RequestFailedRetry), not invalid data.
+            if value.is_null() {
+                if attempt + 1 < RETRY_ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 3 / 2).min(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                return Err(MegaError::new("MEGA API response was empty"));
+            }
             // MEGA sometimes answers with a bare integer result code.
             if let Some(code) = value.as_i64() {
                 if code == -3 && attempt + 1 < RETRY_ATTEMPTS {

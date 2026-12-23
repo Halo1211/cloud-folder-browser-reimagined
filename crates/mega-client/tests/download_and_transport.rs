@@ -189,6 +189,18 @@ fn logout_sends_the_session_request_and_clears_the_token() {
 }
 
 #[test]
+fn a_null_api_response_is_retried() {
+    let transport = FakeTransport::new(["null".to_owned(), r#"[0]"#.to_owned()], []);
+    let mut client = MegaClient::new(transport);
+    must(client.login_with_session_token(must(SessionToken::new("offline-session", vec![0; 16]))));
+
+    must(client.logout());
+
+    assert!(!client.is_logged_in());
+    assert_eq!(client.transport().request_bodies.borrow().len(), 2);
+}
+
+#[test]
 fn a_failed_logout_still_clears_the_local_session() {
     let transport = FakeTransport::new([r#"[-18]"#.to_owned()], []);
     let mut client = MegaClient::new(transport);

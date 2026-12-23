@@ -40,6 +40,8 @@ pub enum WebDavError {
     HttpStatus { status: u16, message: String },
     #[error("WebDAV conflict (HTTP status {status}): {message}")]
     Conflict { status: u16, message: String },
+    #[error("invalid WebDAV response: {0}")]
+    InvalidResponse(String),
     #[error("invalid WebDAV request: {0}")]
     InvalidInput(String),
     #[error("WebDAV download was cancelled")]
@@ -58,6 +60,7 @@ impl WebDavError {
             | Self::Request(_)
             | Self::InvalidXml(_)
             | Self::MissingItem
+            | Self::InvalidResponse(_)
             | Self::InvalidInput(_)
             | Self::Cancelled
             | Self::Io(_) => None,
@@ -239,12 +242,13 @@ impl Client {
             return Ok(root);
         }
 
+        let base_path = percent_decode(root.path().trim_end_matches('/'));
         let target_path = if path_starts_with_base(path, root.path()) {
             path.to_owned()
         } else {
             format!(
                 "{}/{}",
-                root.path().trim_end_matches('/'),
+                base_path.trim_end_matches('/'),
                 path.trim_start_matches('/')
             )
         };
@@ -334,8 +338,17 @@ impl Client {
         headers.insert(reqwest::header::RANGE, range);
         // A range request must be answered with 206: a 200 would be the whole
         // file and would silently corrupt the assembled download.
-        self.download_with_headers(path, Some(headers), &[StatusCode::PARTIAL_CONTENT])
-            .await
+        let bytes = self
+            .download_with_headers(path, Some(headers), &[StatusCode::PARTIAL_CONTENT])
+            .await?;
+        let expected = end - start + 1;
+        if bytes.len() as u64 != expected {
+            return Err(WebDavError::InvalidResponse(format!(
+                "requested {expected} bytes for range {start}-{end}, received {}",
+                bytes.len()
+            )));
+        }
+        Ok(bytes)
     }
 
     /// Downloads a file or inclusive byte range directly into an async writer.
@@ -360,12 +373,11 @@ impl Client {
             return Err(WebDavError::Cancelled);
         }
 
-        let mut headers = HeaderMap::new();
+        let mut headers = merge_headers(&self.custom_headers, None);
         headers.insert(
             HeaderName::from_static("translate"),
             HeaderValue::from_static("f"),
         );
-        headers.extend(self.custom_headers.clone());
         if let Some((start, end)) = range {
             if end < start {
                 return Err(WebDavError::InvalidInput(
@@ -425,6 +437,14 @@ impl Client {
             biased;
             _ = cancellation.cancelled() => return Err(WebDavError::Cancelled),
             result = writer.flush() => result?,
+        }
+        if let Some((start, end)) = range {
+            let expected = end - start + 1;
+            if downloaded != expected {
+                return Err(WebDavError::InvalidResponse(format!(
+                    "requested {expected} bytes for range {start}-{end}, received {downloaded}"
+                )));
+            }
         }
         Ok(())
     }
@@ -597,15 +617,11 @@ impl Client {
         allowed: &[StatusCode],
     ) -> Result<Vec<u8>, WebDavError> {
         let url = self.get_server_url(path, false).await?;
-        let mut headers = HeaderMap::new();
+        let mut headers = merge_headers(&self.custom_headers, additional_headers);
         headers.insert(
             HeaderName::from_static("translate"),
             HeaderValue::from_static("f"),
         );
-        headers.extend(self.custom_headers.clone());
-        if let Some(extra) = additional_headers {
-            headers.extend(extra);
-        }
         let response = self.send(Method::GET, url, headers, None).await?;
         let response = ensure_allowed(response, allowed, "Failed retrieving file.").await?;
         Ok(response.bytes().await?.to_vec())
@@ -917,8 +933,10 @@ fn child<'a, 'input>(
 }
 
 fn path_starts_with_base(path: &str, base_path: &str) -> bool {
-    let path = path.trim_start_matches('/').to_ascii_lowercase();
-    let base = base_path.trim_matches('/').to_ascii_lowercase();
+    // The base comes from a URL (percent-escaped) while caller paths are plain
+    // text, so compare the decoded forms.
+    let path = percent_decode(path.trim_start_matches('/')).to_ascii_lowercase();
+    let base = percent_decode(base_path.trim_matches('/')).to_ascii_lowercase();
     if base.is_empty() {
         return true;
     }
@@ -991,6 +1009,19 @@ fn encode_path_with(path: &str, keep_escapes: bool) -> String {
     encoded
 }
 
+/// Merges configured headers with per-call ones. Per-call values replace a
+/// configured value instead of appending a second header line (`Range` must
+/// not be sent twice).
+fn merge_headers(configured: &HeaderMap, per_call: Option<HeaderMap>) -> HeaderMap {
+    let mut headers = configured.clone();
+    if let Some(extra) = per_call {
+        for (name, value) in extra.iter() {
+            headers.insert(name.clone(), value.clone());
+        }
+    }
+    headers
+}
+
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -1015,7 +1046,25 @@ fn percent_decode(value: &str) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{DEFAULT_REQUEST_TIMEOUT, parse_date, same_origin};
+    use super::{DEFAULT_REQUEST_TIMEOUT, merge_headers, parse_date, same_origin};
+
+    #[test]
+    fn per_call_headers_replace_configured_ones() {
+        use reqwest::header::{HeaderMap, HeaderValue, RANGE};
+
+        let mut configured = HeaderMap::new();
+        configured.insert(RANGE, HeaderValue::from_static("bytes=0-9"));
+        let mut per_call = HeaderMap::new();
+        per_call.insert(RANGE, HeaderValue::from_static("bytes=5-7"));
+
+        let merged = merge_headers(&configured, Some(per_call));
+
+        assert_eq!(merged.get_all(RANGE).iter().count(), 1);
+        assert_eq!(
+            merged.get(RANGE).and_then(|value| value.to_str().ok()),
+            Some("bytes=5-7")
+        );
+    }
 
     #[test]
     fn credentials_are_scoped_to_the_configured_origin() {
