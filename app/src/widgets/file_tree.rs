@@ -1060,6 +1060,16 @@ fn visit(
     let mut sorted: Vec<&FileNode> = nodes.iter().collect();
     if let Some(key) = sort {
         sorted.sort_by(|a, b| {
+            // The WinForms sorter always puts folders first, in both
+            // directions, before applying the column key.
+            let kind = match (a.kind, b.kind) {
+                (NodeKind::Folder, NodeKind::File) => std::cmp::Ordering::Less,
+                (NodeKind::File, NodeKind::Folder) => std::cmp::Ordering::Greater,
+                _ => std::cmp::Ordering::Equal,
+            };
+            if kind != std::cmp::Ordering::Equal {
+                return kind;
+            }
             let ordering = match key {
                 SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SortKey::Created => {
@@ -1256,6 +1266,27 @@ mod tests {
             .find(|node| node.id == "folder-a")
             .map(|node| node.check_state);
         assert_eq!(folder, Some(Some(CheckState::Indeterminate)));
+    }
+
+    #[test]
+    fn sorting_keeps_folders_before_files_in_both_directions() {
+        let mut tree = FileTree::new(true);
+        tree.set_data(
+            &[
+                node("file", "a-file", NodeKind::File, vec![]),
+                node("folder", "z-folder", NodeKind::Folder, vec![]),
+            ],
+            false,
+            false,
+        );
+        tree.sort_key = Some(super::SortKey::Name);
+        tree.sort_ascending = true;
+        tree.rebuild_rows();
+        assert_eq!(tree.rows[0].id, "folder");
+
+        tree.sort_ascending = false;
+        tree.rebuild_rows();
+        assert_eq!(tree.rows[0].id, "folder");
     }
 
     #[test]

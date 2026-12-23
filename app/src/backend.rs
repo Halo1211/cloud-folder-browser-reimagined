@@ -1419,16 +1419,56 @@ impl AppState {
         // resolver": the download would fail later with a generic error.
         let profiles = self.accounts.get_all().map_err(backend_error)?;
         let requested_id = route_ids::account_id_from_route_id(route_id);
+        if requested_id.is_none() && route_id.eq_ignore_ascii_case(route_ids::AUTOMATIC) {
+            // The C# automatic resolver tries every usable active account,
+            // not just the newest one.
+            let usable: Vec<_> = profiles
+                .iter()
+                .filter(|profile| {
+                    is_debrid_provider(profile.provider)
+                        && profile.is_active
+                        && !profile.secret.trim().is_empty()
+                })
+                .collect();
+            if usable.is_empty() {
+                return Ok(None);
+            }
+            let route_key = usable
+                .first()
+                .and_then(|profile| debrid_route_key(profile.provider));
+            let resolver_network = apply_provider_route(network.clone(), route_key);
+            let resolver_client = http_client_for_network(&resolver_network, None)?;
+            self.providers.set_http_client(resolver_client);
+            let resolvers: Vec<(String, String, Arc<dyn DownloadLinkResolver>)> = usable
+                .iter()
+                .filter_map(|profile| {
+                    self.providers
+                        .create_link_resolver(profile)
+                        .map(|resolver| {
+                            (
+                                route_ids::for_account(&profile.id.to_string()),
+                                format!(
+                                    "{} — {}",
+                                    profile.provider.provider_name(),
+                                    profile.display_name
+                                ),
+                                Arc::from(resolver),
+                            )
+                        })
+                })
+                .collect();
+            if resolvers.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(Arc::new(
+                cfb_net::AutomaticDownloadLinkResolver::with_resolvers(resolvers),
+            )));
+        }
         let profile = match requested_id {
             Some(id) => profiles.iter().find(|profile| {
                 is_debrid_provider(profile.provider) && profile.id.to_string() == id
             }),
-            // Only the Automatic route falls back to the active account;
             // Direct and MEGA native use no debrid resolver at all.
-            None if route_id.eq_ignore_ascii_case(route_ids::AUTOMATIC) => profiles
-                .iter()
-                .filter(|profile| is_debrid_provider(profile.provider) && profile.is_active)
-                .max_by(|left, right| left.updated_utc.cmp(&right.updated_utc)),
             None => None,
         };
         let Some(profile) = profile else {
@@ -3466,12 +3506,7 @@ fn history_entry(entry: &DownloadHistoryEntry) -> HistoryEntry {
     HistoryEntry {
         id: entry.id.clone(),
         status: map_status(entry.status),
-        provider: match entry.cloud_service {
-            1 => "MEGA".into(),
-            0 => "Yandex Disk".into(),
-            2 => "WebDAV".into(),
-            _ => "HTTP".into(),
-        },
+        provider: history_provider_name(entry.cloud_service),
         route_name: if entry.effective_route_name.is_empty() {
             entry.requested_route_id.clone()
         } else {
@@ -3878,6 +3913,24 @@ fn percent_byte(percent: f64) -> Option<u8> {
     percent
         .is_finite()
         .then(|| percent.clamp(0.0, 100.0).round() as u8)
+}
+
+/// C# displays the `CloudServiceType` member name (or the number for an
+/// unknown value), so the history grid must use the same catalog.
+fn history_provider_name(service: i32) -> String {
+    match service {
+        0 => "Yadisk".to_owned(),
+        1 => "Mega".to_owned(),
+        2 => "h5ai".to_owned(),
+        3 => "Allsync".to_owned(),
+        4 => "QCloud".to_owned(),
+        5 => "TheTrove".to_owned(),
+        6 => "Other".to_owned(),
+        7 => "Dropbox".to_owned(),
+        8 => "GoogleDrive".to_owned(),
+        9 => "TeraBox".to_owned(),
+        other => other.to_string(),
+    }
 }
 
 fn route_key_for_cloud_service(service: i32) -> Option<&'static str> {

@@ -91,10 +91,12 @@ pub fn format_eta(total_seconds: u64) -> String {
 
 /// Bytes/second -> "5.60 MB/s" style speed readout.
 pub fn format_speed(bytes_per_second: u64) -> String {
-    if bytes_per_second == 0 {
-        return "—".into();
+    // C# `FormatRate`: one decimal for MB/s, whole KB/s below that.
+    if bytes_per_second >= 1024 * 1024 {
+        format!("{:.1} MB/s", bytes_per_second as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB/s", bytes_per_second / 1024)
     }
-    format!("{}/s", format_size(bytes_per_second))
 }
 
 pub fn progress_percent(downloaded: u64, total: u64) -> f64 {
