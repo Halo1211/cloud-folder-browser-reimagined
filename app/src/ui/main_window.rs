@@ -357,12 +357,16 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut snapshot: Snapshot =
             serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
-        let Some(first) = snapshot.shares.first().map(|share| share.id.clone()) else {
-            return Ok(());
-        };
-        let Some(second) = snapshot.shares.get(1).map(|share| share.id.clone()) else {
-            return Ok(());
-        };
+        let first = snapshot
+            .shares
+            .first()
+            .map(|share| share.id.clone())
+            .unwrap_or_else(|| panic!("fixture needs a share"));
+        let second = snapshot
+            .shares
+            .get(1)
+            .map(|share| share.id.clone())
+            .unwrap_or_else(|| panic!("fixture needs two shares"));
         snapshot.active_share_id = first.clone();
         let mut state = MainWindowState::new(Some(&snapshot));
         assert_eq!(state.selected_share_id, first);
@@ -518,6 +522,13 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// A snapshot that mismatched must fail the test, not be silently
+    /// collected and dropped.
+    fn assert_snapshots<State>(harness: &mut Harness<'static, State>) {
+        let errors = harness.take_snapshot_results().into_inner();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
     #[test]
     #[ignore = "renders a PNG snapshot for visual comparison"]
     fn snapshot_main_window() -> Result<(), Box<dyn std::error::Error>> {
@@ -589,6 +600,7 @@ mod tests {
             harness.run_steps(2);
         }
         harness.snapshot(name);
+        assert_snapshots(&mut harness);
         Ok(())
     }
 
@@ -614,6 +626,7 @@ mod tests {
         crate::theme::fonts::install_fonts(&harness.ctx);
         harness.run_steps(2);
         harness.snapshot("glyph_sheet");
+        assert_snapshots(&mut harness);
         Ok(())
     }
 
@@ -632,6 +645,7 @@ mod tests {
         harness.get_by_label("Settings").click();
         harness.run_steps(5);
         harness.snapshot("settings_dialog");
+        assert_snapshots(&mut harness);
         Ok(())
     }
 
@@ -703,6 +717,7 @@ mod tests {
             .set_theme_mode(&ctx, crate::model::ThemeMode::Light);
         harness.run_steps(3);
         harness.snapshot("theme_switch_light");
+        assert_snapshots(&mut harness);
         Ok(())
     }
 

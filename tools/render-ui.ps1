@@ -14,9 +14,13 @@ Push-Location $root
 try {
     $env:UPDATE_SNAPSHOTS = '1'
     $ErrorActionPreference = 'Continue'
-    cargo test -p cfb-app $filter -- --ignored 2>&1 |
-        Where-Object { $_ -match 'Updated snapshot|test result' }
+    $output = cargo test -p cfb-app $filter -- --ignored 2>&1
     $code = $LASTEXITCODE
+    $output | Where-Object { $_ -match 'Updated snapshot|test result' }
+    $passed = ($output |
+        Select-String -Pattern 'test result: ok\. (\d+) passed' |
+        ForEach-Object { [int]$_.Matches[0].Groups[1].Value } |
+        Measure-Object -Sum).Sum
     $ErrorActionPreference = 'Stop'
 } finally {
     Remove-Item Env:UPDATE_SNAPSHOTS -ErrorAction SilentlyContinue
@@ -24,6 +28,9 @@ try {
 }
 if ($code -ne 0) {
     throw "Snapshot rendering failed (exit $code)."
+}
+if (-not $passed) {
+    throw "No snapshot tests matched '$filter'."
 }
 Get-ChildItem (Join-Path $root 'app/tests/snapshots') -Filter *.png |
     ForEach-Object { $_.FullName }

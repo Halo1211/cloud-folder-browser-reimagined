@@ -4,6 +4,7 @@ members = ["crates/*", "app"]
 
 [workspace.package]
 edition = "2024"
+rust-version = "1.85"
 license = "GPL-3.0-only"
 version = "0.1.0"
 

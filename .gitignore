@@ -54,7 +54,5 @@ app/tests/snapshots/
 # AI agent / tooling config (local only)
 .opencode/
 opencode.json
-AGENTS.md
 CLAUDE.md
 .claude/
-docs/superpowers/
