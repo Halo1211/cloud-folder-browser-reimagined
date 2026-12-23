@@ -115,8 +115,8 @@ fn reject_unsupported_types(value: &Value) -> Result<(), ModelError> {
 fn validate_folder(value: &Value) -> Result<(), ModelError> {
     let object = value.as_object().ok_or(ModelError::InvalidSavedFolder)?;
 
-    // Name may be empty (C# only rejects null) but must be a string.
-    if !object.get("Name").is_some_and(|name| name.is_string()) {
+    // Name may be empty (C# only rejects null) but must be a string when present.
+    if object.get("Name").is_some_and(|name| !name.is_string()) {
         return Err(ModelError::InvalidSavedFolder);
     }
     if object
@@ -136,32 +136,43 @@ fn validate_folder(value: &Value) -> Result<(), ModelError> {
         }
     }
 
-    let subfolders = object
-        .get("Subfolders")
-        .and_then(Value::as_array)
-        .ok_or(ModelError::InvalidSavedFolder)?;
-    for child in subfolders {
-        validate_folder(child)?;
+    // Missing collections are empty (the C# JSON constructor initializes
+    // them); an explicit null or wrong type is rejected.
+    match object.get("Subfolders") {
+        None => {}
+        Some(Value::Array(subfolders)) => {
+            for child in subfolders {
+                validate_folder(child)?;
+            }
+        }
+        Some(_) => return Err(ModelError::InvalidSavedFolder),
     }
 
-    let files = object
-        .get("Files")
-        .and_then(Value::as_array)
-        .ok_or(ModelError::InvalidSavedFolder)?;
-    for file in files {
-        let file_object = file.as_object().ok_or(ModelError::InvalidSavedFolder)?;
-        let name_ok = file_object
-            .get("Name")
-            .and_then(Value::as_str)
-            .is_some_and(|name| !name.trim().is_empty());
-        let path_ok = file_object
-            .get("Path")
-            .and_then(Value::as_str)
-            .is_some_and(|path| !path.trim().is_empty());
-        let size_ok = file_object.get("Size").is_none_or(is_non_negative_integer);
-        if !name_ok || !path_ok || !size_ok {
-            return Err(ModelError::InvalidSavedFolder);
+    match object.get("Files") {
+        None => {}
+        Some(Value::Array(files)) => {
+            for file in files {
+                validate_file(file)?;
+            }
         }
+        Some(_) => return Err(ModelError::InvalidSavedFolder),
+    }
+    Ok(())
+}
+
+fn validate_file(file: &Value) -> Result<(), ModelError> {
+    let file_object = file.as_object().ok_or(ModelError::InvalidSavedFolder)?;
+    let name_ok = file_object
+        .get("Name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty());
+    let path_ok = file_object
+        .get("Path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    let size_ok = file_object.get("Size").is_none_or(is_non_negative_integer);
+    if !name_ok || !path_ok || !size_ok {
+        return Err(ModelError::InvalidSavedFolder);
     }
     Ok(())
 }

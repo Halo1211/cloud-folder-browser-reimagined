@@ -528,11 +528,18 @@ impl SettingsBackupService {
             })
             .collect();
 
+        let accounts = accounts.get_all()?;
+        if accounts.iter().any(|account| account.legacy_dpapi_secret) {
+            // Same rule as the legacy proxy/archive secrets: fail explicitly
+            // instead of capturing an empty account secret.
+            return Err(SettingsBackupError::Secret(SecretError::LegacyDpapiSecret));
+        }
+
         Ok(SettingsBackupDocument {
             schema_version: 1,
             created_utc: Utc::now(),
             settings: snapshot,
-            accounts: accounts.get_all()?,
+            accounts,
             provider_proxy_rules,
         })
     }

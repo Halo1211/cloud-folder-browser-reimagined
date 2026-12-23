@@ -262,9 +262,22 @@ pub struct DnsTlsEndpoint {
     pub server_name: String,
 }
 
+/// Strips a leading `tls://` regardless of case, like the C# parser.
+pub(crate) fn strip_tls_scheme(value: &str) -> &str {
+    let value = value.trim();
+    if value
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("tls://"))
+    {
+        value.get(6..).unwrap_or_default()
+    } else {
+        value
+    }
+}
+
 impl DnsTlsEndpoint {
     pub fn parse(value: &str) -> Result<Self, NetworkConfigurationError> {
-        let value = value.trim().strip_prefix("tls://").unwrap_or(value.trim());
+        let value = strip_tls_scheme(value);
         let uri = Url::parse(&format!("tls://{value}"))
             .map_err(|_| NetworkConfigurationError::InvalidDns)?;
         let host = uri
@@ -842,6 +855,14 @@ fn utc_date_clock(time: SystemTime) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_endpoint_scheme_is_case_insensitive() {
+        let endpoint = DnsTlsEndpoint::parse("TLS://resolver.example")
+            .unwrap_or_else(|error| panic!("uppercase tls scheme should parse: {error}"));
+        assert_eq!(endpoint.host, "resolver.example");
+        assert_eq!(endpoint.port, 853);
+    }
 
     #[test]
     fn idle_host_semaphores_are_pruned_from_the_cache() {

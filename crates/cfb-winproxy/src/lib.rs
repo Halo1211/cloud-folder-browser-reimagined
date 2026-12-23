@@ -69,10 +69,9 @@ fn proxy_for_scheme(
     });
     let socks_route = entries.iter().find_map(|entry| {
         let (entry_scheme, address) = entry.split_once('=')?;
-        entry_scheme
-            .trim()
-            .eq_ignore_ascii_case("socks")
-            .then(|| format!("SOCKS5 {}", address.trim()))
+        let address = address.trim();
+        (entry_scheme.trim().eq_ignore_ascii_case("socks") && !address.is_empty())
+            .then(|| format!("SOCKS5 {address}"))
     });
     let selected = scheme_route.or(socks_route).or_else(|| {
         entries
@@ -81,13 +80,17 @@ fn proxy_for_scheme(
             .map(|entry| (*entry).to_owned())
     });
     let Some(selected) = selected else {
+        // WinINET treats a per-protocol list without this scheme as direct.
+        if entries.iter().any(|entry| entry.contains('=')) {
+            return Ok(None);
+        }
         return Err(ProxyResolutionError::new(
             "system proxy result has no route for this URL scheme",
         ));
     };
 
     let selected = selected.trim();
-    if selected.eq_ignore_ascii_case("DIRECT") {
+    if selected.is_empty() || selected.eq_ignore_ascii_case("DIRECT") {
         return Ok(None);
     }
     let (forced_scheme, address) = if let Some((kind, address)) = selected.split_once(' ') {
@@ -452,8 +455,14 @@ mod tests {
 
     #[test]
     fn missing_route_and_invalid_output_are_errors() {
-        assert!(proxy_for_scheme("https", "http=plain.proxy:8080").is_err());
+        // A per-protocol list without this scheme means direct, like WinINET.
+        assert_eq!(proxy_for_scheme("https", "http=plain.proxy:8080"), Ok(None));
         assert!(proxy_for_scheme("https", " ").is_err());
         assert!(proxy_for_scheme("https", "UNKNOWN proxy.example:8080").is_err());
+    }
+
+    #[test]
+    fn an_empty_socks_entry_is_not_a_proxy_host() {
+        assert_eq!(proxy_for_scheme("https", "socks="), Ok(None));
     }
 }

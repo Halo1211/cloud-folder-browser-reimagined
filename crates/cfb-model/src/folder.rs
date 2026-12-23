@@ -286,11 +286,13 @@ pub struct CloudFolder {
     #[serde(default)]
     pub files_number: i64,
 
-    #[serde(deserialize_with = "crate::folder::deserialize_folder_name")]
+    #[serde(default, deserialize_with = "crate::folder::deserialize_folder_name")]
     pub name: String,
     pub path: String,
 
+    #[serde(default)]
     pub subfolders: Vec<CloudFolder>,
+    #[serde(default)]
     pub files: Vec<CloudFile>,
 
     #[serde(default)]
@@ -623,10 +625,10 @@ impl LocalFolder {
             ..Self::new()
         };
         folder.name = normalize_folder_name(&folder.name);
-        // C# stores FullName + "\".
+        // C# stores FullName + "\" (the platform's directory separator).
         let mut display = path.to_string_lossy().into_owned();
         if !display.ends_with(['\\', '/']) {
-            display.push('\\');
+            display.push(std::path::MAIN_SEPARATOR);
         }
         folder.path = display;
 

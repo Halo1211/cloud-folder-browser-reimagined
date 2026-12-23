@@ -91,7 +91,7 @@ pub struct DnsTlsEndpoint {
 
 impl DnsTlsEndpoint {
     pub fn parse(value: &str) -> Result<Self, DnsError> {
-        let value = value.trim().strip_prefix("tls://").unwrap_or(value.trim());
+        let value = crate::config::strip_tls_scheme(value);
         let parsed =
             Url::parse(&format!("tls://{value}")).map_err(|_| DnsError::InvalidTlsEndpoint)?;
         let host = parsed

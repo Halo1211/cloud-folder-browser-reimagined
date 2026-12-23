@@ -78,6 +78,19 @@ fn saved_folder_cache_rejects_injected_local_folder_subtype() -> Result<(), Box<
 }
 
 #[test]
+fn saved_cache_accepts_missing_collections_like_the_csharp_constructor()
+-> Result<(), Box<dyn Error>> {
+    let loaded = saved_cache::deserialize(r#"{"Path":"/"}"#)?.ok_or("expected a folder")?;
+    assert!(loaded.files.is_empty());
+    assert!(loaded.subfolders.is_empty());
+    assert!(loaded.name.is_empty());
+    // An explicit null is still rejected (the C# post-check).
+    assert!(saved_cache::deserialize(r#"{"Path":"/","Files":null}"#).is_err());
+    assert!(saved_cache::deserialize(r#"{"Path":"/","Subfolders":null}"#).is_err());
+    Ok(())
+}
+
+#[test]
 fn saved_cache_rejects_invalid_tree_metadata() {
     for json in [
         r#"{"Name":"root","Path":null}"#,
