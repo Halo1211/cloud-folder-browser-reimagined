@@ -766,15 +766,21 @@ impl AppState {
 
     pub async fn start_transfers(
         self: &Arc<Self>,
+        selected_paths: Vec<String>,
         sink: EventSink,
     ) -> Result<Vec<TransferJob>, AppError> {
         let (plan, settings, mega_nodes, cloudflare_session, local_folder) = {
             let mut state = self.backend.lock().await;
             prune_transfer_queue(&mut state.queue);
+            let selected: std::collections::HashSet<&str> =
+                selected_paths.iter().map(String::as_str).collect();
             let plan: Vec<_> = state
                 .plan
                 .iter()
-                .filter(|item| item.action != SyncPlanAction::Skip)
+                .filter(|item| {
+                    item.action != SyncPlanAction::Skip
+                        && selected.contains(item.file.path.as_str())
+                })
                 .cloned()
                 .collect();
             let new_jobs = planned_new_transfer_count(&plan, &state.queue);
@@ -3470,6 +3476,14 @@ async fn system_lookup_addresses(host: &str) -> Result<Vec<std::net::IpAddr>, Ap
 
 /// DNS step of `AppHttpClientFactory.TestAsync`: configured resolver first,
 /// system fallback when enabled (reported in the diagnostic result).
+pub(crate) fn diagnostics_udp_endpoint(
+    network: &NetworkConfiguration,
+) -> Result<DnsServerEndpoint, AppError> {
+    // Use the selected provider's server; `custom_dns_server` is empty unless
+    // the provider is Custom.
+    DnsServerEndpoint::parse(network.dns_server()).map_err(backend_error)
+}
+
 async fn resolve_diagnostics_addresses(
     network: &NetworkConfiguration,
 ) -> Result<(Vec<std::net::IpAddr>, bool), AppError> {
@@ -3480,8 +3494,7 @@ async fn resolve_diagnostics_addresses(
     }
     let resolved = match network.dns_transport {
         DnsTransport::Udp => {
-            let endpoint =
-                DnsServerEndpoint::parse(&network.custom_dns_server).map_err(backend_error)?;
+            let endpoint = diagnostics_udp_endpoint(network)?;
             CustomDnsResolver::new(endpoint, network.connect_timeout)
                 .resolve("example.com", network.prefer_ipv6, None)
                 .await

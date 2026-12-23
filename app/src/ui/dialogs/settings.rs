@@ -1471,6 +1471,7 @@ fn backup_password_view(
     if cancel {
         // A running export/preview must not report back into a closed view.
         state.backup_request += 1;
+        state.busy = false;
         state.backup = None;
         state.view = SettingsView::Main;
     }
@@ -1588,6 +1589,7 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
         // Drop any import already running: its late result must not be
         // applied on top of the dialog the user just dismissed.
         state.backup_request += 1;
+        state.busy = false;
         state.backup = None;
         state.view = SettingsView::Main;
     }

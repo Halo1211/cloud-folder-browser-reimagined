@@ -169,7 +169,14 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         app.main.selected_share_id = id;
         app.main.share_key = key;
     }
-    if place_widget(ui, add_rect, subtle_button("Add", &p)).clicked() {
+    let share_loading = app.main.share_loading;
+    let add_clicked = ui
+        .add_enabled_ui(!share_loading, |ui| {
+            place_widget(ui, add_rect, subtle_button("Add", &p))
+        })
+        .inner
+        .clicked();
+    if add_clicked {
         app.dialogs.push(crate::ui::dialogs::Dialog::ShareEditor(
             crate::ui::dialogs::share_editor::ShareEditorState::new(None),
         ));
@@ -204,7 +211,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         edit_rect,
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-            ui.add_enabled_ui(edit_target.is_some(), |ui| {
+            ui.add_enabled_ui(!share_loading && edit_target.is_some(), |ui| {
                 ui.add_sized(edit_rect.size(), subtle_button(edit_label, &p))
             })
             .inner
@@ -226,7 +233,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         delete_rect,
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-            ui.add_enabled_ui(selected_share.is_some(), |ui| {
+            ui.add_enabled_ui(!share_loading && selected_share.is_some(), |ui| {
                 ui.add_sized(delete_rect.size(), subtle_button("Delete", &p))
             })
             .inner

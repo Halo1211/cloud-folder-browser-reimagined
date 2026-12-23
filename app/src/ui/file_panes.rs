@@ -185,7 +185,10 @@ fn save_split(app: &mut App) {
         Err(_) => return,
     };
     match result {
-        Ok(saved) => snapshot.settings = saved,
+        Ok(saved) => {
+            snapshot.settings = saved;
+            app.main.split_dirty = false;
+        }
         Err(error) => app.toast(error.to_string(), true),
     }
 }

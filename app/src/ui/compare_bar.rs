@@ -208,7 +208,10 @@ fn save_progress_overlay(app: &mut App) {
         Err(error) => Err(crate::error::AppError::Validation(error.clone())),
     };
     match result {
-        Ok(settings) => snapshot.settings = settings,
+        Ok(settings) => {
+            snapshot.settings = settings;
+            app.main.overlay_dirty = false;
+        }
         Err(error) => app
             .main
             .set_status(format!("Could not save the setting: {error}"), Some(0.0)),

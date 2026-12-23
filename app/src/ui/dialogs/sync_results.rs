@@ -655,10 +655,23 @@ fn import_to_cloud(app: &mut App, state: &mut SyncResultsState, opened: &mut Vec
     }
 }
 
+fn selected_cloud_paths(checked: &[String], rows: &[ComparisonRow]) -> Vec<String> {
+    let checked: std::collections::HashSet<&str> = checked.iter().map(String::as_str).collect();
+    rows.iter()
+        .filter(|row| checked.contains(row.id.as_str()))
+        .map(|row| row.cloud_path.clone())
+        .collect()
+}
+
 fn start_transfers(app: &mut App, state: &mut SyncResultsState) {
     let Some(snapshot) = &mut app.snapshot else {
         return;
     };
+    let selected = selected_cloud_paths(&state.tree.checked_file_paths(), &snapshot.comparison);
+    if selected.is_empty() {
+        app.toast("No files checked!", true);
+        return;
+    }
     let mut settings = snapshot.settings.clone();
     settings
         .preferred_debrid_route_id
@@ -678,7 +691,7 @@ fn start_transfers(app: &mut App, state: &mut SyncResultsState) {
             let token = app.transfers_request + 1;
             app.transfers_request = token;
             app.transfers_starting = true;
-            service.spawn_start_transfers(token);
+            service.spawn_start_transfers(selected, token);
             state.progress_label = "Starting transfers…".into();
         }
         Err(error) => app.toast(error.to_string(), true),
@@ -868,13 +881,36 @@ fn queue_panel(
 
 #[cfg(test)]
 mod tests {
-    use super::{pausable_job_ids, summary_size, transfer_job_actions, transfer_tree};
+    use super::{
+        pausable_job_ids, selected_cloud_paths, summary_size, transfer_job_actions, transfer_tree,
+    };
     use crate::model::{DownloadJobStatus, TransferAction, TransferJob};
 
     #[test]
     fn summary_sizes_spell_out_zero_instead_of_leaving_a_gap() {
         assert_eq!(summary_size(0), "0 B");
         assert_eq!(summary_size(1536), "1.50 KiB");
+    }
+
+    #[test]
+    fn selected_transfer_paths_follow_the_tree_checks() {
+        use crate::model::{ComparisonRow, SyncDifference, SyncPlanAction};
+        let row = |id: &str, path: &str| ComparisonRow {
+            id: id.into(),
+            file_name: format!("{id}.jpg"),
+            cloud_path: path.into(),
+            target_name: String::new(),
+            action: SyncPlanAction::Download,
+            difference: SyncDifference::Missing,
+            reason: String::new(),
+            size_bytes: 1,
+            created_utc: String::new(),
+            modified_utc: String::new(),
+        };
+        let rows = vec![row("a", "/A/a.jpg"), row("b", "/B/b.jpg")];
+
+        assert_eq!(selected_cloud_paths(&["b".to_owned()], &rows), ["/B/b.jpg"]);
+        assert!(selected_cloud_paths(&[], &rows).is_empty());
     }
 
     #[test]

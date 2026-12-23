@@ -280,12 +280,12 @@ impl AppService {
     /// Builds the transfer queue in the background: resolving MEGA links is a
     /// network round-trip per file and must not run inside the frame. The
     /// result arrives as [`crate::events::AppEvent::TransfersStarted`].
-    pub fn spawn_start_transfers(&self, request_id: u64) {
+    pub fn spawn_start_transfers(&self, selected_paths: Vec<String>, request_id: u64) {
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
             let result = state
-                .start_transfers(sink.clone())
+                .start_transfers(selected_paths, sink.clone())
                 .await
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::TransfersStarted { request_id, result });

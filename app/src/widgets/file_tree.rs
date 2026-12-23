@@ -932,10 +932,14 @@ fn measure(node: &FileNode, sizes: &mut HashMap<String, u64>) -> u64 {
     let total = if node.kind == NodeKind::File {
         node.size_bytes
     } else {
-        node.children
+        // A pruned tree (only-changed) loses children but keeps the folder's
+        // aggregate; never shrink the folder below it.
+        let children_total = node
+            .children
             .iter()
             .map(|child| measure(child, sizes))
-            .fold(0, u64::saturating_add)
+            .fold(0, u64::saturating_add);
+        children_total.max(node.size_bytes)
     };
     sizes.insert(node.id.clone(), total);
     total
@@ -1218,6 +1222,37 @@ mod tests {
             .find(|node| node.id == "folder-a")
             .map(|node| node.check_state);
         assert_eq!(folder, Some(Some(CheckState::Indeterminate)));
+    }
+
+    #[test]
+    fn folder_size_keeps_its_aggregate_when_children_are_filtered() {
+        let mut first = node("a", "a.bin", NodeKind::File, vec![]);
+        first.size_bytes = 10;
+        let mut second = node("b", "b.bin", NodeKind::File, vec![]);
+        second.size_bytes = 20;
+        let mut folder = node("f", "Folder", NodeKind::Folder, vec![first, second]);
+        folder.size_bytes = 30;
+
+        let mut tree = FileTree::new(true);
+        tree.set_data(&[folder.clone()], false, false);
+        assert_eq!(
+            tree.rows
+                .iter()
+                .find(|row| row.id == "f")
+                .map(|row| row.size),
+            Some(30)
+        );
+
+        // The only-changed filter drops a child but keeps the folder total.
+        folder.children.retain(|child| child.id == "a");
+        tree.set_data(&[folder], true, true);
+        assert_eq!(
+            tree.rows
+                .iter()
+                .find(|row| row.id == "f")
+                .map(|row| row.size),
+            Some(30)
+        );
     }
 
     #[test]

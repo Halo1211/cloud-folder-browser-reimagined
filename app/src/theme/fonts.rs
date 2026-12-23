@@ -20,11 +20,7 @@ pub fn install_fonts(ctx: &egui::Context) {
             "segoe-ui".to_owned(),
             Arc::new(egui::FontData::from_owned(bytes)),
         );
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            if let Some(list) = fonts.families.get_mut(&family) {
-                list.insert(0, "segoe-ui".to_owned());
-            }
-        }
+        bind_segoe_ui(&mut fonts);
     }
     // WinForms uses Segoe UI Semibold for titles and the compare buttons. The
     // family is always bound so named-family text never hits an unbound font;
@@ -52,4 +48,38 @@ fn read_font(name: &str) -> Option<Vec<u8>> {
     let windows = std::env::var_os("WINDIR")?;
     let path = std::path::Path::new(&windows).join("Fonts").join(name);
     std::fs::read(path).ok()
+}
+
+/// Segoe UI is the shell font, but it is proportional: it may only fill
+/// missing glyphs in the monospace family, never head it.
+fn bind_segoe_ui(fonts: &mut egui::FontDefinitions) {
+    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        list.insert(0, "segoe-ui".to_owned());
+    }
+    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        list.push("segoe-ui".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_segoe_ui;
+
+    #[test]
+    fn segoe_ui_does_not_replace_the_monospace_face() {
+        let mut fonts = egui::FontDefinitions::default();
+        bind_segoe_ui(&mut fonts);
+        assert_ne!(
+            fonts.families[&egui::FontFamily::Monospace]
+                .first()
+                .map(String::as_str),
+            Some("segoe-ui")
+        );
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Proportional]
+                .first()
+                .map(String::as_str),
+            Some("segoe-ui")
+        );
+    }
 }

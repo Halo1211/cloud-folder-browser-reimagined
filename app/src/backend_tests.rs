@@ -1066,6 +1066,18 @@ async fn network_diagnostics_reject_an_invalid_custom_proxy_before_any_probe()
     Ok(())
 }
 
+#[test]
+fn udp_diagnostics_use_the_selected_provider_endpoint() {
+    let network = cfb_net::NetworkConfiguration {
+        dns_provider: cfb_net::DnsProviderMode::Cloudflare,
+        dns_transport: cfb_net::DnsTransport::Udp,
+        ..cfb_net::NetworkConfiguration::default()
+    };
+    let endpoint = crate::backend::diagnostics_udp_endpoint(&network)
+        .unwrap_or_else(|error| panic!("preset resolver endpoint: {error}"));
+    assert_eq!(endpoint.socket_addr().to_string(), "1.1.1.1:53");
+}
+
 fn progress_event(bytes_transferred: u64) -> DownloadEvent {
     DownloadEvent::Progress {
         id: "job-1".into(),

@@ -271,6 +271,9 @@ impl App {
                             self.main
                                 .set_status(format!("Connected to {name}"), Some(100.0));
                         }
+                        // The user saved or deleted the share while it was
+                        // loading; the cancelled load is not a failure.
+                        Err(error) if error == "Share loading was superseded." => {}
                         Err(error) => {
                             self.main.pending_share_edit = Some(share_id.clone());
                             let attempted = self
@@ -621,7 +624,13 @@ fn track_run(
             DownloadJobStatus::Completed | DownloadJobStatus::Skipped | DownloadJobStatus::Failed
         )
     };
-    if !run_jobs.contains_key(job_id) && run_jobs.values().all(|status| terminal(*status)) {
+    let is_new_run = match run_jobs.get(job_id) {
+        // A never-seen id starts a run once the previous one is terminal.
+        None => run_jobs.values().all(|status| terminal(*status)),
+        // The same id going active again is a retry: a fresh run.
+        Some(previous) => terminal(*previous) && !terminal(status),
+    };
+    if is_new_run {
         run_jobs.clear();
         *shown = false;
     }
@@ -670,6 +679,41 @@ mod run_tests {
     use super::track_run;
     use crate::model::DownloadJobStatus;
     use std::collections::HashMap;
+
+    #[test]
+    fn retrying_the_same_job_starts_a_fresh_run() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Downloading,
+            true,
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed,
+            true,
+        ));
+        // The same history id is retried: it must reopen the finished dialog.
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Downloading,
+            true,
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed,
+            true,
+        ));
+    }
 
     #[test]
     fn opens_once_when_the_run_drains_and_ignores_old_rows() {
