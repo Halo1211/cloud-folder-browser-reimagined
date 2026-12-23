@@ -905,6 +905,14 @@ fn tree_columns(rect: egui::Rect) -> TreeColumns {
 }
 
 /// Indentation capped so a deep tree cannot push the name out of its column.
+/// Sorts timestamps by instant, not by the raw ISO text (offsets differ).
+fn date_sort_key(value: &str) -> (i64, &str) {
+    match chrono::DateTime::parse_from_rfc3339(value) {
+        Ok(parsed) => (parsed.timestamp(), value),
+        Err(_) => (i64::MIN, value),
+    }
+}
+
 fn row_indent(depth: usize, name_width: f32) -> f32 {
     (depth as f32 * 18.0).min((name_width - 120.0).max(0.0))
 }
@@ -1052,8 +1060,12 @@ fn visit(
         sorted.sort_by(|a, b| {
             let ordering = match key {
                 SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SortKey::Created => a.created_utc.cmp(&b.created_utc),
-                SortKey::Modified => a.modified_utc.cmp(&b.modified_utc),
+                SortKey::Created => {
+                    date_sort_key(&a.created_utc).cmp(&date_sort_key(&b.created_utc))
+                }
+                SortKey::Modified => {
+                    date_sort_key(&a.modified_utc).cmp(&date_sort_key(&b.modified_utc))
+                }
                 SortKey::Size => sizes
                     .get(&a.id)
                     .unwrap_or(&a.size_bytes)
@@ -1219,6 +1231,22 @@ mod tests {
             .find(|node| node.id == "folder-a")
             .map(|node| node.check_state);
         assert_eq!(folder, Some(Some(CheckState::Indeterminate)));
+    }
+
+    #[test]
+    fn date_sort_compares_instants_not_iso_text() {
+        let mut with_offset = node("a", "a.bin", NodeKind::File, vec![]);
+        with_offset.modified_utc = "2024-01-01T10:00:00+07:00".into();
+        let mut utc = node("b", "b.bin", NodeKind::File, vec![]);
+        utc.modified_utc = "2024-01-01T05:00:00Z".into();
+        let mut tree = FileTree::new(true);
+        tree.set_data(&[with_offset, utc], false, false);
+        tree.sort_key = Some(super::SortKey::Modified);
+        tree.sort_ascending = true;
+        tree.rebuild_rows();
+
+        // 10:00+07:00 is 03:00Z, earlier than 05:00Z, despite the text order.
+        assert_eq!(tree.rows[0].id, "a");
     }
 
     #[test]

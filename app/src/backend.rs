@@ -884,11 +884,11 @@ impl AppState {
             ));
         }
         let config = download_configuration(&settings);
-        let network = self.network_configuration(&settings).await;
+        let global_network = self.network_configuration(&settings).await;
         let route_key = source_url
             .as_deref()
             .and_then(|url| self.providers.route_key_for_url(url));
-        let network = apply_provider_route(network, route_key.as_deref());
+        let network = apply_provider_route(global_network.clone(), route_key.as_deref());
         let client = http_client_for_network(&network, None)?;
         // Phase 1: prepare every job (network, destinations, managers)
         // without holding the enqueue lock - resolving MEGA links is a
@@ -905,7 +905,8 @@ impl AppState {
                 .get_target_local_path_for(item.action, &file_name)
                 .map_err(backend_error)?;
             if settings.folder_new_files {
-                let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                // C# uses the local date (DateTime.Now), not the UTC day.
+                let day = dated_folder_name(chrono::Local::now().fixed_offset());
                 let root = local_folder
                     .as_deref()
                     .unwrap_or_else(|| destination.parent().unwrap_or_else(|| Path::new(".")));
@@ -954,9 +955,8 @@ impl AppState {
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network.clone())?;
-            self.providers.set_http_client(client.clone());
             let manager = if job.requires_link_resolver {
-                match self.link_resolver(&settings.preferred_debrid_route_id)? {
+                match self.link_resolver(&settings.preferred_debrid_route_id, &global_network)? {
                     Some(resolver) => manager.with_link_resolver(resolver),
                     None => manager,
                 }
@@ -1128,12 +1128,12 @@ impl AppState {
                 }
             }
             let config = download_configuration(&settings);
-            let network = self.network_configuration(&settings).await;
+            let global_network = self.network_configuration(&settings).await;
             let route_key = self
                 .providers
                 .route_key_for_url(job.source_url())
                 .or_else(|| route_key_for_cloud_service(job.cloud_service).map(str::to_owned));
-            let network = apply_provider_route(network, route_key.as_deref());
+            let network = apply_provider_route(global_network.clone(), route_key.as_deref());
             let client = http_client_for_network(&network, None)?;
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
@@ -1143,9 +1143,8 @@ impl AppState {
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network)?;
-            self.providers.set_http_client(client);
             let manager = if job.requires_link_resolver {
-                match self.link_resolver(&job.requested_route_id)? {
+                match self.link_resolver(&job.requested_route_id, &global_network)? {
                     Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
                     None => Arc::new(manager),
                 }
@@ -1414,6 +1413,7 @@ impl AppState {
     fn link_resolver(
         &self,
         route_id: &str,
+        network: &NetworkConfiguration,
     ) -> Result<Option<Arc<dyn DownloadLinkResolver>>, AppError> {
         // A failing account store must not silently degrade into "no
         // resolver": the download would fail later with a generic error.
@@ -1423,16 +1423,23 @@ impl AppState {
             Some(id) => profiles.iter().find(|profile| {
                 is_debrid_provider(profile.provider) && profile.id.to_string() == id
             }),
-            // The Automatic route: the most recently activated account wins,
-            // not whichever happens to come first in the file.
-            None => profiles
+            // Only the Automatic route falls back to the active account;
+            // Direct and MEGA native use no debrid resolver at all.
+            None if route_id.eq_ignore_ascii_case(route_ids::AUTOMATIC) => profiles
                 .iter()
                 .filter(|profile| is_debrid_provider(profile.provider) && profile.is_active)
                 .max_by(|left, right| left.updated_utc.cmp(&right.updated_utc)),
+            None => None,
         };
         let Some(profile) = profile else {
             return Ok(None);
         };
+        // The debrid API is its own hop: use the debrid provider's proxy rule,
+        // not the share provider's.
+        let resolver_network =
+            apply_provider_route(network.clone(), debrid_route_key(profile.provider));
+        let resolver_client = http_client_for_network(&resolver_network, None)?;
+        self.providers.set_http_client(resolver_client);
         Ok(self.providers.create_link_resolver(profile).map(Arc::from))
     }
 
@@ -3173,6 +3180,42 @@ fn configure_download_manager(
         .with_sensitive_http_client(sensitive_client))
 }
 
+/// The custom proxy for `network`, honouring "Bypass proxy for local
+/// addresses" like the C# `WebProxy(BypassProxyForLocal)`.
+fn network_proxy(network: &NetworkConfiguration) -> Result<Option<reqwest::Proxy>, AppError> {
+    if network.proxy_mode != ProxyMode::Custom {
+        return Ok(None);
+    }
+    let mut proxy_url =
+        NetworkConfiguration::custom_proxy(&network.proxy_url).map_err(backend_error)?;
+    let bypass_local = network.bypass_proxy_for_local;
+    let username = network.proxy_username.trim().to_owned();
+    let password = network.proxy_password.clone();
+    // reqwest only applies basic_auth to HTTP proxies; SOCKS authenticates
+    // from the proxy URI's userinfo.
+    let socks = matches!(proxy_url.scheme(), "socks4" | "socks4a" | "socks5");
+    if socks && !username.is_empty() {
+        proxy_url
+            .set_username(&username)
+            .map_err(|()| backend_error("invalid proxy username"))?;
+        proxy_url
+            .set_password(Some(&password))
+            .map_err(|()| backend_error("invalid proxy password"))?;
+    }
+    let proxy_uri = proxy_url.to_string();
+    let mut proxy = reqwest::Proxy::custom(move |target| {
+        if bypass_local && cfb_net::is_local_target(target) {
+            None
+        } else {
+            Some(proxy_uri.clone())
+        }
+    });
+    if !socks && !username.is_empty() {
+        proxy = proxy.basic_auth(&username, &password);
+    }
+    Ok(Some(proxy))
+}
+
 fn http_client_for_network(
     network: &NetworkConfiguration,
     timeout: Option<Duration>,
@@ -3199,13 +3242,9 @@ fn http_client_for_network_with_redirects(
         ProxyMode::Direct => builder = builder.no_proxy(),
         ProxyMode::System => builder = cfb_net::apply_system_proxy(builder),
         ProxyMode::Custom => {
-            let proxy_url =
-                NetworkConfiguration::custom_proxy(&network.proxy_url).map_err(backend_error)?;
-            let mut proxy = reqwest::Proxy::all(proxy_url).map_err(backend_error)?;
-            if !network.proxy_username.trim().is_empty() {
-                proxy = proxy.basic_auth(&network.proxy_username, &network.proxy_password);
+            if let Some(proxy) = network_proxy(network)? {
+                builder = builder.proxy(proxy);
             }
-            builder = builder.proxy(proxy);
         }
     }
     if network.dns_provider != DnsProviderMode::System {
@@ -3227,14 +3266,15 @@ fn blocking_client_for_network(
         ProxyMode::Direct => builder = builder.no_proxy(),
         ProxyMode::System => builder = cfb_net::apply_system_proxy_blocking(builder),
         ProxyMode::Custom => {
-            let proxy_url =
-                NetworkConfiguration::custom_proxy(&network.proxy_url).map_err(backend_error)?;
-            let mut proxy = reqwest::Proxy::all(proxy_url).map_err(backend_error)?;
-            if !network.proxy_username.trim().is_empty() {
-                proxy = proxy.basic_auth(&network.proxy_username, &network.proxy_password);
+            if let Some(proxy) = network_proxy(network)? {
+                builder = builder.proxy(proxy);
             }
-            builder = builder.proxy(proxy);
         }
+    }
+    if network.dns_provider != DnsProviderMode::System {
+        let resolver = cfb_net::dns::ConfiguredDnsResolver::new(network, network.connect_timeout)
+            .map_err(backend_error)?;
+        builder = builder.dns_resolver(Arc::new(resolver));
     }
     builder.build().map_err(backend_error)
 }
@@ -3848,6 +3888,17 @@ fn route_key_for_cloud_service(service: i32) -> Option<&'static str> {
     }
 }
 
+fn debrid_route_key(provider: CloudAccountProvider) -> Option<&'static str> {
+    match provider {
+        CloudAccountProvider::ALL_DEBRID => Some("AllDebrid"),
+        CloudAccountProvider::REAL_DEBRID => Some("RealDebrid"),
+        CloudAccountProvider::DEBRID_LINK => Some("DebridLink"),
+        CloudAccountProvider::PREMIUMIZE => Some("Premiumize"),
+        CloudAccountProvider::TOR_BOX => Some("TorBox"),
+        _ => None,
+    }
+}
+
 /// Applies a provider-specific proxy rule (if any) to a network
 /// configuration, like the C# client factory's route key.
 fn apply_provider_route(
@@ -3858,6 +3909,10 @@ fn apply_provider_route(
         return network;
     };
     cfb_net::ProviderProxyRuleStore::apply(&network, route_key, &network.provider_proxy_rules)
+}
+
+fn dated_folder_name(now: chrono::DateTime<chrono::FixedOffset>) -> String {
+    now.format("%Y-%m-%d").to_string()
 }
 
 fn saturating_i32(value: u32) -> i32 {
@@ -4250,6 +4305,33 @@ mod app_regression_tests {
     }
 
     #[test]
+    fn dated_new_files_folder_uses_the_local_day() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T01:00:00+07:00")
+            .unwrap_or_else(|error| panic!("fixture date: {error}"));
+        assert_eq!(dated_folder_name(now), "2026-01-02");
+        // The same instant is still 2026-01-01 in UTC.
+        assert_eq!(
+            now.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-01-01"
+        );
+    }
+
+    #[test]
+    fn debrid_route_keys_match_the_registry_names() {
+        assert_eq!(
+            debrid_route_key(CloudAccountProvider::REAL_DEBRID),
+            Some("RealDebrid")
+        );
+        assert_eq!(
+            debrid_route_key(CloudAccountProvider::TOR_BOX),
+            Some("TorBox")
+        );
+        assert_eq!(debrid_route_key(CloudAccountProvider::MEGA), None);
+    }
+
+    #[test]
     fn route_rules_apply_only_when_a_key_matches() {
         let network = NetworkConfiguration::default();
         assert_eq!(
@@ -4469,6 +4551,62 @@ mod tests {
     fn account_provider_mapping_uses_the_cfb_account_identifier() {
         let provider = account_provider(AccountProvider::Mega);
         assert_eq!(provider, CloudAccountProvider::MEGA);
+    }
+
+    #[tokio::test]
+    async fn bypass_proxy_for_local_targets_skips_the_custom_proxy() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap_or_else(|error| panic!("test server should bind: {error}"));
+        listener
+            .set_nonblocking(true)
+            .unwrap_or_else(|error| panic!("test listener should be nonblocking: {error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("test listener should have an address: {error}"));
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buffer = [0_u8; 1024];
+                        let _ = stream.read(&mut buffer);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                        return;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let network = NetworkConfiguration {
+            proxy_mode: ProxyMode::Custom,
+            proxy_url: "http://127.0.0.1:1".into(),
+            bypass_proxy_for_local: true,
+            ..NetworkConfiguration::default()
+        };
+        let client = http_client_for_network(&network, None)
+            .unwrap_or_else(|error| panic!("client should build: {error}"));
+
+        let response = client
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("local request should bypass the proxy: {error}"));
+
+        assert!(response.status().is_success());
+        server
+            .join()
+            .unwrap_or_else(|_| panic!("test server thread should finish"));
     }
 
     #[test]

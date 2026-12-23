@@ -273,7 +273,7 @@ impl App {
                         }
                         // The user saved or deleted the share while it was
                         // loading; the cancelled load is not a failure.
-                        Err(error) if error == "Share loading was superseded." => {}
+                        Err(error) if is_superseded_share_error(&error) => {}
                         Err(error) => {
                             self.main.pending_share_edit = Some(share_id.clone());
                             let attempted = self
@@ -335,17 +335,17 @@ impl App {
                     }
                 }
                 AppEvent::NetworkDiagnosticsReady { request_id, result } => {
-                    if let Some(state) = self.settings_state_mut() {
+                    if let Some(state) = self.settings_state_for_request(request_id) {
                         state.apply_network_diagnostics(request_id, result);
                     }
                 }
                 AppEvent::ProviderHealthReady { request_id, result } => {
-                    if let Some(state) = self.settings_state_mut() {
+                    if let Some(state) = self.settings_state_for_request(request_id) {
                         state.apply_provider_health(request_id, result);
                     }
                 }
                 AppEvent::FlareSolverrReady { request_id, result } => {
-                    if let Some(state) = self.settings_state_mut() {
+                    if let Some(state) = self.settings_state_for_request(request_id) {
                         state.apply_flare_result(request_id, result);
                     }
                 }
@@ -366,57 +366,57 @@ impl App {
                 AppEvent::AccountSaved { request_id, result } => {
                     let mut toast: Option<(String, bool)> = None;
                     let mut saved: Option<Vec<crate::model::Account>> = None;
-                    if let Some(crate::ui::dialogs::Dialog::Accounts(state)) = self
-                        .dialogs
-                        .iter_mut()
-                        .find(|dialog| matches!(dialog, crate::ui::dialogs::Dialog::Accounts(_)))
-                    {
-                        let editor_match = state
-                            .editor
-                            .as_ref()
-                            .is_some_and(|editor| editor.save_request == request_id);
-                        let activation_match =
-                            state.activation_request != 0 && state.activation_request == request_id;
-                        if editor_match || activation_match {
-                            state.busy = false;
-                            state.activation_request = 0;
-                            let pending_id = if editor_match {
-                                state
-                                    .editor
-                                    .as_ref()
-                                    .map(|editor| editor.pending_id.clone())
-                                    .unwrap_or_default()
-                            } else {
-                                state.activation_id.take().unwrap_or_default()
-                            };
-                            match result {
-                                Ok(accounts) => {
-                                    let account =
-                                        accounts.iter().find(|account| account.id == pending_id);
-                                    let provider = account
-                                        .map(|account| account.provider_name.clone())
-                                        .unwrap_or_default();
-                                    let active = account.is_some_and(|account| account.is_active);
-                                    state.editor = None;
-                                    state.accounts.clone_from(&accounts);
-                                    state.selected_id = Some(pending_id);
-                                    saved = Some(accounts);
-                                    toast = Some((
-                                        if active && !provider.is_empty() {
-                                            format!("Connected to {provider}.")
-                                        } else {
-                                            "Account saved.".to_owned()
-                                        },
-                                        false,
-                                    ));
+                    let matching = self.dialogs.iter_mut().find_map(|dialog| match dialog {
+                        crate::ui::dialogs::Dialog::Accounts(state) => {
+                            let editor_match = state
+                                .editor
+                                .as_ref()
+                                .is_some_and(|editor| editor.save_request == request_id);
+                            let activation_match = state.activation_request != 0
+                                && state.activation_request == request_id;
+                            (editor_match || activation_match).then_some((state, editor_match))
+                        }
+                        _ => None,
+                    });
+                    if let Some((state, editor_match)) = matching {
+                        state.busy = false;
+                        state.activation_request = 0;
+                        let pending_id = if editor_match {
+                            state
+                                .editor
+                                .as_ref()
+                                .map(|editor| editor.pending_id.clone())
+                                .unwrap_or_default()
+                        } else {
+                            state.activation_id.take().unwrap_or_default()
+                        };
+                        match result {
+                            Ok(accounts) => {
+                                let account =
+                                    accounts.iter().find(|account| account.id == pending_id);
+                                let provider = account
+                                    .map(|account| account.provider_name.clone())
+                                    .unwrap_or_default();
+                                let active = account.is_some_and(|account| account.is_active);
+                                state.editor = None;
+                                state.accounts.clone_from(&accounts);
+                                state.selected_id = Some(pending_id);
+                                saved = Some(accounts);
+                                toast = Some((
+                                    if active && !provider.is_empty() {
+                                        format!("Connected to {provider}.")
+                                    } else {
+                                        "Account saved.".to_owned()
+                                    },
+                                    false,
+                                ));
+                            }
+                            Err(error) => {
+                                if let Some(editor) = &mut state.editor {
+                                    editor.busy = false;
+                                    editor.error = Some(error.clone());
                                 }
-                                Err(error) => {
-                                    if let Some(editor) = &mut state.editor {
-                                        editor.busy = false;
-                                        editor.error = Some(error.clone());
-                                    }
-                                    toast = Some((error, true));
-                                }
+                                toast = Some((error, true));
                             }
                         }
                     }
@@ -508,7 +508,7 @@ impl App {
                     }
                 }
                 AppEvent::SettingsBackupExported { request_id, result } => {
-                    let toast = match self.settings_state_mut() {
+                    let toast = match self.settings_state_for_request(request_id) {
                         Some(state) if request_id == state.backup_request => {
                             state.backup_exported(result)
                         }
@@ -519,14 +519,14 @@ impl App {
                     }
                 }
                 AppEvent::SettingsBackupPreviewed { request_id, result } => {
-                    if let Some(state) = self.settings_state_mut()
+                    if let Some(state) = self.settings_state_for_request(request_id)
                         && request_id == state.backup_request
                     {
                         state.backup_previewed(result);
                     }
                 }
                 AppEvent::SettingsBackupImported { request_id, result } => {
-                    let imported = match self.settings_state_mut() {
+                    let imported = match self.settings_state_for_request(request_id) {
                         Some(state) if request_id == state.backup_request => {
                             state.backup_imported(result)
                         }
@@ -539,7 +539,7 @@ impl App {
                             .as_ref()
                             .map(|snapshot| snapshot.settings.clone())
                             .unwrap_or_default();
-                        if let Some(state) = self.settings_state_mut() {
+                        if let Some(state) = self.settings_state_for_request(request_id) {
                             state.draft = draft;
                         }
                         self.toast(
@@ -552,9 +552,14 @@ impl App {
         }
     }
 
-    fn settings_state_mut(&mut self) -> Option<&mut crate::ui::dialogs::settings::SettingsState> {
+    fn settings_state_for_request(
+        &mut self,
+        request_id: u64,
+    ) -> Option<&mut crate::ui::dialogs::settings::SettingsState> {
         self.dialogs.iter_mut().find_map(|dialog| match dialog {
-            crate::ui::dialogs::Dialog::Settings(state) => Some(state),
+            crate::ui::dialogs::Dialog::Settings(state) if state.matches_request(request_id) => {
+                Some(state)
+            }
             _ => None,
         })
     }
@@ -632,6 +637,11 @@ impl App {
 
 /// Tracks one transfer run from progress events. Returns true exactly once,
 /// when the run drains. A new job after a finished run starts a fresh run.
+fn is_superseded_share_error(error: &str) -> bool {
+    // AppError::Validation is displayed with an "invalid input: " prefix.
+    error.ends_with("Share loading was superseded.")
+}
+
 fn terminal_status(status: crate::model::DownloadJobStatus) -> bool {
     use crate::model::DownloadJobStatus;
     matches!(
@@ -658,15 +668,21 @@ fn track_run(
     status: crate::model::DownloadJobStatus,
     queue_idle: bool,
 ) -> bool {
-    let is_new_run = match run_jobs.get(job_id) {
+    match run_jobs.get(job_id) {
         // A never-seen id starts a run once the previous one is terminal.
-        None => run_jobs.values().all(|status| terminal_status(*status)),
-        // The same id going active again is a retry: a fresh run.
-        Some(previous) => terminal_status(*previous) && !terminal_status(status),
-    };
-    if is_new_run {
-        run_jobs.clear();
-        *shown = false;
+        None if run_jobs.values().all(|status| terminal_status(*status)) => {
+            run_jobs.clear();
+            *shown = false;
+        }
+        // The same id going active again is a retry: keep the other jobs
+        // that are still running but allow the finished dialog once more.
+        Some(previous) if terminal_status(*previous) && !terminal_status(status) => {
+            if run_jobs.values().all(|status| terminal_status(*status)) {
+                run_jobs.clear();
+            }
+            *shown = false;
+        }
+        _ => {}
     }
     run_jobs.insert(job_id.to_owned(), status);
     if finished_run_pending(run_jobs, *shown, queue_idle) {
@@ -709,6 +725,42 @@ mod run_tests {
     use super::{finished_run_pending, track_run};
     use crate::model::DownloadJobStatus;
     use std::collections::HashMap;
+
+    #[test]
+    fn retrying_one_job_does_not_forget_another_active_job() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Downloading,
+            true,
+        );
+        track_run(&mut jobs, &mut shown, "b", DownloadJobStatus::Failed, true);
+        track_run(
+            &mut jobs,
+            &mut shown,
+            "b",
+            DownloadJobStatus::Downloading,
+            true,
+        );
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "b",
+            DownloadJobStatus::Completed,
+            true
+        ));
+        // "a" is still running: the finished dialog must wait for it.
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "a",
+            DownloadJobStatus::Completed,
+            true
+        ));
+    }
 
     #[test]
     fn a_cancelled_job_does_not_block_the_next_finished_dialog() {

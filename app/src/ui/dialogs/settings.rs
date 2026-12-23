@@ -152,6 +152,14 @@ fn selected_route_name(routes: &[RouteOption], id: &str) -> String {
         .unwrap_or_else(|| "Automatic".into())
 }
 
+/// A preferred route whose account was removed must not be saved back: the
+/// C# combo falls back to index 0 and saves that.
+fn normalize_preferred_route(id: &mut String, routes: &[RouteOption]) {
+    if !routes.iter().any(|route| route.id == *id) {
+        *id = cfb_net::route_ids::AUTOMATIC.to_owned();
+    }
+}
+
 fn custom_dns_enabled(provider: u8) -> bool {
     provider == 5
 }
@@ -610,6 +618,7 @@ fn settings_main(
 }
 
 fn route_bar(ui: &mut egui::Ui, p: &Palette, state: &mut SettingsState, routes: &[RouteOption]) {
+    normalize_preferred_route(&mut state.draft.preferred_debrid_route_id, routes);
     egui::Frame::new()
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0_f32, p.frame_border))
@@ -1151,6 +1160,15 @@ fn run_health_check(app: &mut App, state: &mut SettingsState) {
 }
 
 impl SettingsState {
+    /// Whether `request_id` belongs to one of this dialog's background jobs.
+    pub(crate) fn matches_request(&self, request_id: u64) -> bool {
+        request_id != 0
+            && (self.network_request == request_id
+                || self.health_request == request_id
+                || self.flare_request == request_id
+                || self.backup_request == request_id)
+    }
+
     fn sync_busy(&mut self) {
         self.busy = self.backup_busy
             || self.network_request != 0
@@ -2286,6 +2304,32 @@ mod tests {
         state.sync_busy();
         assert!(state.busy, "the backup is still running");
         Ok(())
+    }
+
+    #[test]
+    fn request_matching_covers_each_background_operation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let app = test_app(fixture_snapshot()?);
+        let mut state = SettingsState::new(&app);
+        state.network_request = 4;
+        state.backup_request = 9;
+        assert!(state.matches_request(4));
+        assert!(state.matches_request(9));
+        assert!(!state.matches_request(0));
+        assert!(!state.matches_request(5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_preferred_route_falls_back_to_automatic() {
+        let routes = vec![RouteOption {
+            id: cfb_net::route_ids::AUTOMATIC.to_owned(),
+            name: "Automatic".to_owned(),
+            kind: crate::model::RouteKind::Automatic,
+        }];
+        let mut id = "debrid:gone".to_owned();
+        normalize_preferred_route(&mut id, &routes);
+        assert_eq!(id, cfb_net::route_ids::AUTOMATIC);
     }
 
     #[test]
