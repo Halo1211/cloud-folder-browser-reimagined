@@ -827,6 +827,40 @@ async fn h5ai_skips_malformed_link_and_keeps_valid_files() {
 }
 
 #[tokio::test]
+async fn h5ai_parses_anchor_text_once_and_ignores_quoted_gt_and_non_anchor_tags() {
+    let html = "<html><body><table>\
+        <tr><td><img alt=\"file\"></td><td><a title=\"a>b.bin\" href=\"b.bin\">b.bin</a></td><td>2026-01-01</td><td>1 KB</td></tr>\
+        <tr><td><img alt=\"file\"></td><td><abbr title=\"x\">x</abbr><a href=\"real.bin\">real.bin</a></td><td>2026-01-01</td><td>1 KB</td></tr>\
+        <tr><td><img alt=\"file\"></td><td><a href=\"amp.bin\">&amp;amp;.bin</a></td><td>2026-01-01</td><td>1 KB</td></tr>\
+        </table></body></html>";
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/h5ailink/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(html))
+        .mount(&server)
+        .await;
+    let provider = H5AiIndexProvider::with_http_client(reqwest::Client::new());
+    let loaded = provider
+        .load(
+            &CloudProviderLoadContext::default(),
+            &format!("{}/h5ailink/", server.uri()),
+            None,
+            &token(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("h5ai load: {e}"));
+    let names: Vec<&str> = loaded
+        .folder
+        .files
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect();
+    // The title with `>` must not truncate the tag, `<abbr>` is not an anchor,
+    // and the anchor text is decoded exactly once.
+    assert_eq!(names, ["a>b.bin", "real.bin", "&amp;.bin"]);
+}
+
+#[tokio::test]
 async fn web_index_loads_folders_differing_only_by_case() {
     let html = "<html><body><table>\
         <tr><td><img alt=\"folder\"></td><td><a href=\"A/\">A</a></td><td>2026-01-01</td><td>-</td></tr>\
@@ -1613,6 +1647,32 @@ async fn public_metadata_does_not_use_html_challenge_size_or_redirect_as_file_id
             .collect::<Vec<_>>()
     );
     assert_eq!(file.public_url.as_deref(), Some(source.as_str()));
+}
+
+#[tokio::test]
+async fn public_metadata_blank_url_name_uses_the_display_name_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/%20"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![1_u8])
+                .insert_header("content-type", "application/octet-stream"),
+        )
+        .mount(&server)
+        .await;
+    let source = format!("{}/%20", server.uri());
+    let provider = GenericHttpFileProvider::new().with_http_client(reqwest::Client::new());
+    let loaded = CloudFolderProviderV2::load(
+        &provider,
+        &CloudProviderLoadContext::default(),
+        &source,
+        None,
+        &token(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("generic load: {e}"));
+    assert_eq!(loaded.folder.files[0].name, "Web link download");
 }
 
 #[tokio::test]

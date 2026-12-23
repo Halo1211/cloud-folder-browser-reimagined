@@ -219,11 +219,19 @@ async fn load_index_page(
         let name = if row.name.trim().is_empty() {
             folder_name(&item_uri, "Unnamed item")
         } else {
-            decode_html(&row.name).trim().to_owned()
+            // `first_link` already HTML-decodes the anchor text/title.
+            row.name.trim().to_owned()
         };
         let modified = parse_index_date(&row.modified);
+        // The Trove reference leaves `Created` at DateTime.MinValue; h5ai
+        // uses the modified date for both.
+        let created = if kind == IndexKind::Trove {
+            cfb_model::min_datetime()
+        } else {
+            modified
+        };
         if row.kind == RowKind::Folder {
-            let mut child = CloudFolder::new(name, modified, modified, 0);
+            let mut child = CloudFolder::new(name, created, modified, 0);
             child.path = combine_cloud_path(&folder.path, &child.name);
             Box::pin(load_index_page(
                 http,
@@ -239,7 +247,7 @@ async fn load_index_page(
             folder.subfolders.push(child);
         } else {
             let size = parse_size_to_bytes(&row.size).max(0);
-            let mut file = CloudFile::new(name, modified, modified, size);
+            let mut file = CloudFile::new(name, created, modified, size);
             file.path = combine_cloud_path(&folder.path, &file.name);
             file.public_url = Some(item_uri.to_string());
             file.has_known_size = is_exact_byte_count(&row.size);
@@ -442,13 +450,21 @@ fn elements_by_tag<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
 
 fn first_link(cell: &str) -> (String, String) {
     let lower = cell.to_ascii_lowercase();
-    let Some(start) = lower.find("<a") else {
+    // `<a` also prefixes `<abbr>`/`<area>`; keep looking for a real anchor.
+    let mut cursor = 0;
+    let start = loop {
+        let Some(relative) = lower[cursor..].find("<a") else {
+            return (String::new(), String::new());
+        };
+        let candidate = cursor + relative;
+        if tag_name(&lower[candidate..]) == "a" {
+            break candidate;
+        }
+        cursor = candidate + 2;
+    };
+    let Some(tag_end) = find_tag_end(cell, start) else {
         return (String::new(), String::new());
     };
-    let Some(tag_end_relative) = lower[start..].find('>') else {
-        return (String::new(), String::new());
-    };
-    let tag_end = start + tag_end_relative;
     let attrs = &cell[start..tag_end + 1];
     let href = first_attribute(attrs, "href").unwrap_or_default();
     let title = first_attribute(attrs, "title").unwrap_or_default();

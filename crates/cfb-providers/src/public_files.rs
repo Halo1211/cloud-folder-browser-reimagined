@@ -128,10 +128,10 @@ impl PublicFileProviderBase {
                     download = final_url;
                 }
             }
-            name = sanitize_filename(&name);
             if name.trim().is_empty() {
                 name = format!("{} download", self.implementation.display_name());
             }
+            name = sanitize_filename(&name);
             let mut root = CloudFolder::new(
                 format!("{} share", self.implementation.display_name()),
                 min_datetime(),
