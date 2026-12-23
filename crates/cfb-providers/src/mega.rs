@@ -444,6 +444,9 @@ fn build_folder_share(
     nodes: &[MegaPublicNode],
     source: &Url,
 ) -> Result<CloudFolder, ProviderError> {
+    // A hostile share can chain folders arbitrarily deep; the tree is also
+    // walked recursively afterwards (paths, sizes, Drop).
+    const MAX_SHARE_TREE_DEPTH: usize = 256;
     let ids: std::collections::HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
     let root_node = nodes
         .iter()
@@ -456,6 +459,7 @@ fn build_folder_share(
         })
         .unwrap_or(&nodes[0]);
     let (public_key, decryption_key) = parse_share_keys(source);
+    #[allow(clippy::too_many_arguments)]
     fn build(
         node: &MegaPublicNode,
         nodes: &[MegaPublicNode],
@@ -463,8 +467,14 @@ fn build_folder_share(
         public_key: &str,
         decryption_key: &str,
         root: bool,
+        depth: usize,
         visited: &mut std::collections::HashSet<String>,
     ) -> Result<CloudFolder, ProviderError> {
+        if depth > MAX_SHARE_TREE_DEPTH {
+            return Err(ProviderError::invalid_data(
+                "The MEGA share is nested too deeply.",
+            ));
+        }
         if !visited.insert(node.id.clone()) {
             return Err(ProviderError::invalid_data(
                 "The MEGA share contains a folder cycle.",
@@ -495,6 +505,7 @@ fn build_folder_share(
                         public_key,
                         decryption_key,
                         false,
+                        depth + 1,
                         visited,
                     )?);
                 }
@@ -525,6 +536,7 @@ fn build_folder_share(
         &public_key,
         &decryption_key,
         true,
+        0,
         &mut std::collections::HashSet::new(),
     )?;
     assign_paths(&mut root);
@@ -677,6 +689,20 @@ mod tests {
             modification_time: None,
             mega_node: None,
         }
+    }
+
+    #[test]
+    fn deeply_nested_share_is_rejected_instead_of_overflowing_the_stack() {
+        let mut nodes = Vec::new();
+        for index in 0_usize..300 {
+            let mut node = dummy_node(&format!("n{index}"));
+            node.parent_id = index.checked_sub(1).map(|parent| format!("n{parent}"));
+            nodes.push(node);
+        }
+        let source = Url::parse("https://mega.nz/folder/abc#key")
+            .unwrap_or_else(|error| panic!("share URL: {error}"));
+
+        assert!(build_folder_share(&nodes, &source).is_err());
     }
 
     #[test]

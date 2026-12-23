@@ -507,6 +507,8 @@ async fn create_cloudflare_session(
 }
 
 fn build_tree(share: &AllsyncAddress, items: &[Item]) -> Result<CloudFolder, ProviderError> {
+    // The server controls folder nesting; the tree is walked recursively.
+    const MAX_FOLDER_DEPTH: usize = 256;
     let root_name = if share.requested_path == "/" {
         share.share_id.clone()
     } else {
@@ -605,7 +607,13 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> Result<CloudFolder, Pro
         path: &str,
         folders: &mut BTreeMap<String, CloudFolder>,
         order: &[String],
-    ) -> CloudFolder {
+        depth: usize,
+    ) -> Result<CloudFolder, ProviderError> {
+        if depth > MAX_FOLDER_DEPTH {
+            return Err(ProviderError::invalid_data(
+                "The AllSync share is nested too deeply.",
+            ));
+        }
         let child_paths: Vec<String> = order
             .iter()
             .filter(|candidate| *candidate != path && parent_path(candidate) == path)
@@ -613,14 +621,14 @@ fn build_tree(share: &AllsyncAddress, items: &[Item]) -> Result<CloudFolder, Pro
             .collect();
         let mut children = Vec::new();
         for child_path in child_paths {
-            let child = attach_children(&child_path, folders, order);
+            let child = attach_children(&child_path, folders, order, depth + 1)?;
             children.push(child);
         }
         let mut folder = folders.remove(path).unwrap_or_default();
         folder.subfolders = children;
-        folder
+        Ok(folder)
     }
-    let mut root = attach_children(&root_path, &mut folders, &folder_order);
+    let mut root = attach_children(&root_path, &mut folders, &folder_order, 0)?;
     root.calculate_folder_size();
     Ok(root)
 }
