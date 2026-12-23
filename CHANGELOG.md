@@ -78,6 +78,23 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   no longer lets the next save erase every saved share password, and that file
   is replaced atomically.
 - The share editor warns when a link uses plain `http://`.
+- Web-index parsing keeps a quoted `>` inside attributes, ignores non-anchor
+  tags, decodes names once, recovers unclosed elements, keeps trailing slashes
+  in unquoted hrefs, and both it and AllSync/WebDAV no longer collapse
+  distinct non-UTF-8 percent escapes; WebDAV rejects out-of-range content
+  lengths.
+- MEGA public-folder downloads send the share id with the download lookup.
+- Backups carry the saved share-password cache, import both the current share
+  format and the legacy C# dictionary, and never erase the cache with an empty
+  backup field.
+- MEGA transfers use the MEGA per-provider proxy rule (other providers still
+  need their identity persisted on the job).
+- The sync comparison uses the exact floating-point size tolerance, Windows
+  path comparison normalizes separators, retry backoff has a one-second floor,
+  and the backup password length counts UTF-16 units.
+- Finishing a network test no longer clears the backup dialog's busy state,
+  and editing an account with an unknown provider no longer rewrites it as
+  MEGA.
 
 ## [1.0.9] - 2026-12-17
 
