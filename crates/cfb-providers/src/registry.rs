@@ -472,6 +472,13 @@ impl CloudProviderRegistry {
         })
     }
 
+    /// The per-provider proxy route key for a share URL, when a registered
+    /// provider can handle it.
+    pub fn route_key_for_url(&self, value: &str) -> Option<String> {
+        let provider = self.resolve(value)?;
+        Some(Self::proxy_route_key(provider.id()).to_owned())
+    }
+
     pub async fn load_async(
         &self,
         value: &str,

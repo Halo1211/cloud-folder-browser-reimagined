@@ -2199,6 +2199,24 @@ fn default_registry_is_a_shared_instance() {
 }
 
 #[test]
+fn provider_route_keys_follow_the_share_url() {
+    let registry = CloudProviderRegistry::create_default();
+    assert_eq!(
+        registry
+            .route_key_for_url("https://mega.nz/folder/a#b")
+            .as_deref(),
+        Some("Mega")
+    );
+    assert_eq!(
+        registry
+            .route_key_for_url("https://yadi.sk/d/example")
+            .as_deref(),
+        Some("Yadisk")
+    );
+    assert_eq!(registry.route_key_for_url("not a url"), None);
+}
+
+#[test]
 fn invalid_health_endpoint_fails_loudly() {
     assert!(cfb_providers::CloudProviderHealthDefinition::try_new("X", "X", "not a url").is_none());
 }
