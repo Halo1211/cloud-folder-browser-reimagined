@@ -76,6 +76,13 @@ pub fn show_editor(
             [ui.available_width(), 26.0],
             TextEdit::singleline(&mut state.key),
         );
+        if state.key.trim().to_ascii_lowercase().starts_with("http://") {
+            ui.add_space(4.0);
+            ui.colored_label(
+                p.danger,
+                "This link uses http:// - traffic and share passwords are sent unencrypted. Prefer https://.",
+            );
+        }
         if let Some(error) = &state.error {
             ui.add_space(6.0);
             ui.colored_label(p.danger, error);

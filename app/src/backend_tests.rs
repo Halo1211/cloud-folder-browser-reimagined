@@ -186,9 +186,47 @@ async fn shares_are_saved_reloaded_and_last_share_cannot_be_deleted()
 
     assert_eq!(shares.len(), 1);
     assert_eq!(shares[0].name, "Archive");
+    let duplicate = Share {
+        id: "share-other".into(),
+        name: "archive".into(),
+        provider: "MEGA".into(),
+        key: "https://mega.nz/folder/other#key".into(),
+        created_utc: "2026-01-01T00:00:00Z".into(),
+    };
+    assert!(state.save_share(duplicate).await.is_err());
+    assert_eq!(state.shares().await.len(), 1);
     let reloaded = AppState::for_test(&directory)?;
     assert_eq!(reloaded.shares().await, shares);
     assert!(reloaded.delete_share("share-test").await.is_err());
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_share_write_leaves_the_loaded_shares_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("share-write-failure")?;
+    let state = AppState::for_test(&directory)?;
+    let share = |id: &str| Share {
+        id: id.into(),
+        name: id.into(),
+        provider: "MEGA".into(),
+        key: format!("https://mega.nz/folder/{id}#key"),
+        created_utc: "2026-01-01T00:00:00Z".into(),
+    };
+    state.save_share(share("first")).await?;
+    let path = directory.join("shares.json");
+    let original = std::fs::metadata(&path)?.permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly)?;
+
+    let result = state.save_share(share("second")).await;
+
+    std::fs::set_permissions(&path, original)?;
+    assert!(result.is_err());
+    assert_eq!(state.shares().await.len(), 1);
+    assert_eq!(state.shares().await[0].id, "first");
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }

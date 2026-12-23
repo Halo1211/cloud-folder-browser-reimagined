@@ -536,9 +536,21 @@ pub fn show(
     // Cancel close the dialog.
     let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
     if modal.should_close() && escape && !state.busy {
-        match state.view {
-            SettingsView::Main => keep = false,
-            _ => state.view = SettingsView::Main,
+        let editor_open = state.view == SettingsView::ProxyRules
+            && state
+                .proxy_rules
+                .as_ref()
+                .is_some_and(|rules| rules.editor.is_some());
+        if editor_open {
+            // Escape closes the inline rule editor, not the whole page.
+            if let Some(rules) = state.proxy_rules.as_mut() {
+                rules.editor = None;
+            }
+        } else {
+            match state.view {
+                SettingsView::Main => keep = false,
+                _ => state.view = SettingsView::Main,
+            }
         }
     }
     if state.pending_accounts {
@@ -1447,16 +1459,19 @@ fn backup_password_view(
     let (mut proceed, mut cancel) = (false, false);
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(crate::ui::primary_button(
-                    if exporting { "Export" } else { "Open" },
-                    p,
-                ))
-                .clicked()
-            {
+            let proceed_clicked = ui
+                .add_enabled(
+                    !state.busy,
+                    crate::ui::primary_button(if exporting { "Export" } else { "Open" }, p),
+                )
+                .clicked();
+            if proceed_clicked {
                 proceed = true;
             }
-            if ui.add(crate::ui::subtle_button("Cancel", p)).clicked() {
+            if ui
+                .add_enabled(!state.busy, crate::ui::subtle_button("Cancel", p))
+                .clicked()
+            {
                 cancel = true;
             }
         });
@@ -1470,11 +1485,18 @@ fn backup_password_view(
     }
     if cancel {
         // A running export/preview must not report back into a closed view.
-        state.backup_request += 1;
+        state.backup_request = next_backup_request();
         state.busy = false;
         state.backup = None;
         state.view = SettingsView::Main;
     }
+}
+
+/// Process-wide so a late event from a closed dialog cannot match the
+/// request id of a newly opened one.
+fn next_backup_request() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn export_backup(app: &mut App, state: &mut SettingsState) {
@@ -1509,7 +1531,7 @@ fn export_backup(app: &mut App, state: &mut SettingsState) {
         backup.error = None;
     }
     state.busy = true;
-    state.backup_request += 1;
+    state.backup_request = next_backup_request();
     let request = state.backup_request;
     // The key derivation is deliberately slow; the result arrives as an
     // AppEvent::SettingsBackupExported.
@@ -1530,7 +1552,7 @@ fn preview_import(app: &mut App, state: &mut SettingsState) {
         }
     };
     state.busy = true;
-    state.backup_request += 1;
+    state.backup_request = next_backup_request();
     let request = state.backup_request;
     // Checking the password derives a key; keep it off the UI thread.
     service.spawn_preview_settings_backup(data, password, request);
@@ -1577,7 +1599,10 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
             if import_clicked {
                 import = true;
             }
-            if ui.add(crate::ui::subtle_button("Cancel", p)).clicked() {
+            if ui
+                .add_enabled(!state.busy, crate::ui::subtle_button("Cancel", p))
+                .clicked()
+            {
                 cancel = true;
             }
         });
@@ -1588,7 +1613,7 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
     if cancel {
         // Drop any import already running: its late result must not be
         // applied on top of the dialog the user just dismissed.
-        state.backup_request += 1;
+        state.backup_request = next_backup_request();
         state.busy = false;
         state.backup = None;
         state.view = SettingsView::Main;
@@ -1612,7 +1637,7 @@ fn confirm_import(app: &mut App, state: &mut SettingsState) {
         }
     };
     state.busy = true;
-    state.backup_request += 1;
+    state.backup_request = next_backup_request();
     let request = state.backup_request;
     // Decrypting and applying the backup derives a key; keep it off the UI
     // thread. AppEvent::SettingsBackupImported applies the snapshot.
@@ -2232,6 +2257,11 @@ mod tests {
             .cloned();
         open_proxy_rule_editor(rules, existing.as_ref());
         rules.editor.take().unwrap_or_default()
+    }
+
+    #[test]
+    fn backup_request_ids_do_not_restart_per_dialog() {
+        assert_ne!(super::next_backup_request(), super::next_backup_request());
     }
 
     #[test]

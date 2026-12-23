@@ -193,11 +193,35 @@ impl AppState {
         let credential_path = data_directory.join("share-credentials.json");
         let credential_path_for_load = credential_path.clone();
         let credential_path_for_save = credential_path;
+        // A read error is not "no saved passwords": remember it so the next
+        // save cannot overwrite the (possibly intact) file with a partial map.
+        let credential_read_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let read_failed = Arc::clone(&credential_read_failed);
         let providers = CloudProviderRegistry::create_default_with_encrypted_allsync_password_store(
             ShareCredentialCacheCodec::new(protector.clone()),
-            Arc::new(move || fs::read_to_string(&credential_path_for_load).ok()),
+            Arc::new(
+                move || match fs::read_to_string(&credential_path_for_load) {
+                    Ok(text) => Some(text),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => {
+                        read_failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        None
+                    }
+                },
+            ),
             Arc::new(move |serialized| {
-                let _ = fs::write(&credential_path_for_save, serialized);
+                if credential_read_failed.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                // Atomic replace: a crash mid-write must not erase every
+                // saved share password.
+                let temporary = credential_path_for_save
+                    .with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
+                if fs::write(&temporary, serialized).is_ok()
+                    && fs::rename(&temporary, &credential_path_for_save).is_err()
+                {
+                    let _ = fs::remove_file(&temporary);
+                }
             }),
         );
         Ok(Self {
@@ -484,31 +508,43 @@ impl AppState {
             return Err(AppError::Validation("The share needs an id.".into()));
         }
         {
+            // Validate before cancelling an in-flight load: a rejected save
+            // must not abort it.
+            let state = self.backend.lock().await;
+            if state
+                .shares
+                .shares
+                .iter()
+                .any(|saved| saved.id != share.id && saved.name.eq_ignore_ascii_case(&share.name))
+            {
+                return Err(AppError::Validation("Folder name should be unique!".into()));
+            }
+        }
+        {
             let mut active = self.share_load_cancellation.lock().await;
             active.cancel();
             let next = CancellationToken::new();
             *active = next.clone();
         }
         let mut state = self.backend.lock().await;
-        match state
-            .shares
-            .shares
-            .iter_mut()
-            .find(|saved| saved.id == share.id)
-        {
+        let mut shares = state.shares.clone();
+        match shares.shares.iter_mut().find(|saved| saved.id == share.id) {
             Some(existing) => *existing = share,
             None => {
-                state.shares.active_share_id.clone_from(&share.id);
-                state.shares.shares.push(share);
+                shares.active_share_id.clone_from(&share.id);
+                shares.shares.push(share);
             }
         }
+        // Persist first: a failed write must not leave the UI showing a share
+        // that was never saved.
+        write_json(&self.data_directory.join("shares.json"), &shares)?;
+        state.shares = shares;
         state.remote_folder = None;
         state.mega_nodes.clear();
         state.cloudflare_session = None;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
-        write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         Ok(state.shares.shares.clone())
     }
 
@@ -534,25 +570,27 @@ impl AppState {
                 "At least one saved share must remain.".into(),
             ));
         }
-        let before = state.shares.shares.len();
-        state.shares.shares.retain(|share| share.id != id);
-        if state.shares.shares.len() == before {
+        let mut shares = state.shares.clone();
+        let before = shares.shares.len();
+        shares.shares.retain(|share| share.id != id);
+        if shares.shares.len() == before {
             return Err(AppError::NotFound(format!("share {id}")));
         }
-        if state.shares.active_share_id == id {
-            state.shares.active_share_id = state
-                .shares
+        if shares.active_share_id == id {
+            shares.active_share_id = shares
                 .shares
                 .first()
                 .map_or_else(String::new, |share| share.id.clone());
         }
+        // Persist first: a failed write must not drop the share from the UI.
+        write_json(&self.data_directory.join("shares.json"), &shares)?;
+        state.shares = shares;
         state.remote_folder = None;
         state.mega_nodes.clear();
         state.cloudflare_session = None;
         state.comparison.clear();
         state.plan.clear();
         self.invalidate_comparison();
-        write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         Ok(state.shares.shares.clone())
     }
 
@@ -880,6 +918,11 @@ impl AppState {
             let control = manager.control();
             prepared.push((job, manager, control));
         }
+        let jobs: Vec<cfb_download::DownloadJob> =
+            prepared.iter().map(|(job, _, _)| job.clone()).collect();
+        // Each job runs in its own manager, so cross-job artifact collisions
+        // (`file` + `file.part`) must be checked over the whole batch.
+        cfb_download::validate_jobs(&jobs).map_err(backend_error)?;
         // Phase 2: insert each queue row with its control (after every
         // fallible preparation), then spawn. Capacity is checked once so a
         // failure cannot leave half the plan running.
@@ -3699,12 +3742,16 @@ fn percent_byte(percent: f64) -> Option<u8> {
         .then(|| percent.clamp(0.0, 100.0).round() as u8)
 }
 
+fn saturating_i32(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
 fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
     SettingsBackupSnapshot {
-        maximum_downloads: settings.maximum_downloads as i32,
-        maximum_segments_per_file: settings.maximum_segments_per_file as i32,
+        maximum_downloads: saturating_i32(settings.maximum_downloads),
+        maximum_segments_per_file: saturating_i32(settings.maximum_segments_per_file),
         segmented_downloads_enabled: settings.segmented_downloads_enabled,
-        maximum_downloads_per_host: settings.maximum_downloads_per_host as i32,
+        maximum_downloads_per_host: saturating_i32(settings.maximum_downloads_per_host),
         overwrite_mode: i32::from(settings.overwrite_mode),
         folder_new_files: settings.folder_new_files,
         bandwidth_limit_kib_per_second: settings.bandwidth_limit_kib_per_second.min(i32::MAX as u32)
@@ -3730,10 +3777,10 @@ fn backup_settings(settings: &Settings) -> SettingsBackupSnapshot {
         proxy_password: settings.proxy_password.clone(),
         archive_password: settings.archive_password.clone(),
         proxy_bypass_local: settings.proxy_bypass_local,
-        connect_timeout_seconds: settings.connect_timeout_seconds as i32,
+        connect_timeout_seconds: saturating_i32(settings.connect_timeout_seconds),
         flare_solverr_enabled: settings.flare_solverr_enabled,
         flare_solverr_url: settings.flare_solverr_url.clone(),
-        flare_solverr_timeout_seconds: settings.flare_solverr_timeout_seconds as i32,
+        flare_solverr_timeout_seconds: saturating_i32(settings.flare_solverr_timeout_seconds),
         use_progress_bar: settings.use_progress_bar,
         fog_link_address: settings.fog_link_address.clone(),
         // C# captures `value.themeMode` / `value.lastSyncFolderPath`; both
@@ -4054,6 +4101,26 @@ mod app_regression_tests {
 
         assert!(backup.remote_checksum_validation_enabled);
         assert!(restored.remote_checksum_validation_enabled);
+    }
+
+    #[test]
+    fn oversized_settings_saturate_instead_of_turning_negative_in_a_backup() {
+        let settings = Settings {
+            maximum_downloads: u32::MAX,
+            maximum_downloads_per_host: u32::MAX,
+            maximum_segments_per_file: u32::MAX,
+            connect_timeout_seconds: u32::MAX,
+            flare_solverr_timeout_seconds: u32::MAX,
+            ..Settings::default()
+        };
+
+        let backup = backup_settings(&settings);
+
+        assert_eq!(backup.maximum_downloads, i32::MAX);
+        assert_eq!(backup.maximum_downloads_per_host, i32::MAX);
+        assert_eq!(backup.maximum_segments_per_file, i32::MAX);
+        assert_eq!(backup.connect_timeout_seconds, i32::MAX);
+        assert_eq!(backup.flare_solverr_timeout_seconds, i32::MAX);
     }
 
     #[test]

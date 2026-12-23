@@ -232,11 +232,11 @@ impl App {
                     }
                     // A terminal event of one job must not open the dialog
                     // while the queue still has active rows (a run may
-                    // contain many jobs).
+                    // contain many jobs). Every status is tracked so a retry
+                    // of the same history id starts a fresh run.
                     let queue_idle = self.transfer_queue_idle();
-                    if matches!(progress.status.as_str(), "Completed" | "Failed" | "Skipped")
-                        && let Some(status) =
-                            crate::ui::dialogs::sync_results::status_from(&progress.status)
+                    if let Some(status) =
+                        crate::ui::dialogs::sync_results::status_from(&progress.status)
                         && track_run(
                             &mut self.run_jobs,
                             &mut self.run_finished_shown,
@@ -382,20 +382,21 @@ impl App {
                             .unwrap_or_default();
                         match result {
                             Ok(accounts) => {
-                                let provider = accounts
-                                    .iter()
-                                    .find(|account| account.id == pending_id)
+                                let account =
+                                    accounts.iter().find(|account| account.id == pending_id);
+                                let provider = account
                                     .map(|account| account.provider_name.clone())
                                     .unwrap_or_default();
+                                let active = account.is_some_and(|account| account.is_active);
                                 state.editor = None;
                                 state.accounts.clone_from(&accounts);
                                 state.selected_id = Some(pending_id);
                                 saved = Some(accounts);
                                 toast = Some((
-                                    if provider.is_empty() {
-                                        "Account saved.".to_owned()
-                                    } else {
+                                    if active && !provider.is_empty() {
                                         format!("Connected to {provider}.")
+                                    } else {
+                                        "Account saved.".to_owned()
                                     },
                                     false,
                                 ));

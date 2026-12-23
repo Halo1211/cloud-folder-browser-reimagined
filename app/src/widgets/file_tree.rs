@@ -1024,23 +1024,15 @@ fn date_in_range(iso: &str, from_date: &str, to_date: &str) -> bool {
 
 fn node_visible(node: &FileNode, filter: &str, from_date: &str, to_date: &str) -> bool {
     let self_matches = date_in_range(&node.modified_utc, from_date, to_date);
-    let name_matches = filter.is_empty() || node.name.to_lowercase().contains(filter);
-    // The reference applies the date range to the folder itself as well as
-    // to its name/descendants, so an out-of-range folder hides its subtree.
-    if !self_matches {
-        return false;
-    }
-    if node.kind == NodeKind::File {
-        return name_matches;
-    }
-    // A folder stays when it matches by itself or when any descendant is
-    // visible.
-    if name_matches {
-        return true;
-    }
-    node.children
-        .iter()
-        .any(|child| node_visible(child, filter, from_date, to_date))
+    // The reference's name predicate includes descendants for folders, and
+    // the date range applies to each node independently.
+    let name_matches = filter.is_empty()
+        || node.name.to_lowercase().contains(filter)
+        || node
+            .children
+            .iter()
+            .any(|child| node_visible(child, filter, from_date, to_date));
+    name_matches && self_matches
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1075,21 +1067,23 @@ fn visit(
         });
     }
     for node in sorted {
-        if !node_visible(node, &options.filter, &options.from_date, &options.to_date) {
-            continue;
+        let visible = node_visible(node, &options.filter, &options.from_date, &options.to_date);
+        if visible {
+            rows.push(TreeRow {
+                id: node.id.clone(),
+                name: node.name.clone(),
+                kind: node.kind,
+                depth: if options.flat { 0 } else { depth },
+                created_utc: node.created_utc.clone(),
+                modified_utc: node.modified_utc.clone(),
+                size: sizes.get(&node.id).copied().unwrap_or(node.size_bytes),
+                check_state: node.check_state.unwrap_or(CheckState::Unchecked),
+                expanded: expanded.contains(&node.id),
+                has_children: !node.children.is_empty(),
+            });
         }
-        rows.push(TreeRow {
-            id: node.id.clone(),
-            name: node.name.clone(),
-            kind: node.kind,
-            depth: if options.flat { 0 } else { depth },
-            created_utc: node.created_utc.clone(),
-            modified_utc: node.modified_utc.clone(),
-            size: sizes.get(&node.id).copied().unwrap_or(node.size_bytes),
-            check_state: node.check_state.unwrap_or(CheckState::Unchecked),
-            expanded: expanded.contains(&node.id),
-            has_children: !node.children.is_empty(),
-        });
+        // A hidden folder row still lets its (independently filtered) children
+        // show, like Aga.Controls' row map.
         let open = options.flat || force_open || expanded.contains(&node.id);
         if open && !node.children.is_empty() {
             visit(
@@ -1179,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn date_range_hides_a_folder_whose_own_date_is_out_of_range() {
+    fn date_range_hides_a_folder_row_but_keeps_its_matching_children() {
         let mut tree = FileTree::new(true);
         let mut old_folder = node(
             "folder-old",
@@ -1193,8 +1187,11 @@ mod tests {
             from_date: "2024-01-01".into(),
             ..FileTreeOptions::default()
         });
-        // The reference hides the folder (and therefore its matching child).
-        assert!(tree.visible_rows().is_empty());
+        // Aga.Controls hides only the folder row; children are filtered
+        // independently and stay visible.
+        let rows = tree.visible_rows();
+        assert!(!rows.iter().any(|(name, _)| name == "Old"));
+        assert!(rows.iter().any(|(name, _)| name == "new.txt"));
     }
 
     #[test]

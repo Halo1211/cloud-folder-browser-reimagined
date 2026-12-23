@@ -221,7 +221,7 @@ impl AccountsState {
             )
         } else {
             format!(
-                "{} — saved — activate it to verify the connection.{endpoint}",
+                "{} — saved — activate it to use it.{endpoint}",
                 selected.provider_name
             )
         }
@@ -252,8 +252,15 @@ fn account_columns(width: f32) -> [f32; 4] {
 }
 
 fn set_accounts(app: &mut App, state: &mut AccountsState, accounts: Vec<Account>) {
+    let routes = match &app.service {
+        Ok(service) => service.list_routes().ok(),
+        Err(_) => None,
+    };
     if let Some(snapshot) = &mut app.snapshot {
         snapshot.accounts.clone_from(&accounts);
+        if let Some(routes) = routes {
+            snapshot.routes = routes;
+        }
     }
     state.accounts = accounts;
 }
