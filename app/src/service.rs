@@ -330,8 +330,22 @@ impl AppService {
         self.block_on(self.state.save_account(account, secret))
     }
 
+    pub fn spawn_activate_account(&self, id: String) -> u64 {
+        let request_id = next_request_id();
+        let state = Arc::clone(&self.state);
+        let sink = self.sink.clone();
+        self.runtime.spawn(async move {
+            let result = state
+                .activate_account(&id)
+                .await
+                .map_err(|error| error.to_string());
+            sink.send(crate::events::AppEvent::AccountSaved { request_id, result });
+        });
+        request_id
+    }
+
     pub fn activate_account(&self, id: &str) -> Result<Vec<Account>, AppError> {
-        self.state.activate_account(id)
+        self.block_on(self.state.activate_account(id))
     }
 
     pub fn remove_account(&self, id: &str) -> Result<Vec<Account>, AppError> {

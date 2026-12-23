@@ -370,43 +370,53 @@ impl App {
                         .dialogs
                         .iter_mut()
                         .find(|dialog| matches!(dialog, crate::ui::dialogs::Dialog::Accounts(_)))
-                        && state
-                            .editor
-                            .as_ref()
-                            .is_some_and(|editor| editor.save_request == request_id)
                     {
-                        let pending_id = state
+                        let editor_match = state
                             .editor
                             .as_ref()
-                            .map(|editor| editor.pending_id.clone())
-                            .unwrap_or_default();
-                        match result {
-                            Ok(accounts) => {
-                                let account =
-                                    accounts.iter().find(|account| account.id == pending_id);
-                                let provider = account
-                                    .map(|account| account.provider_name.clone())
-                                    .unwrap_or_default();
-                                let active = account.is_some_and(|account| account.is_active);
-                                state.editor = None;
-                                state.accounts.clone_from(&accounts);
-                                state.selected_id = Some(pending_id);
-                                saved = Some(accounts);
-                                toast = Some((
-                                    if active && !provider.is_empty() {
-                                        format!("Connected to {provider}.")
-                                    } else {
-                                        "Account saved.".to_owned()
-                                    },
-                                    false,
-                                ));
-                            }
-                            Err(error) => {
-                                if let Some(editor) = &mut state.editor {
-                                    editor.busy = false;
-                                    editor.error = Some(error.clone());
+                            .is_some_and(|editor| editor.save_request == request_id);
+                        let activation_match =
+                            state.activation_request != 0 && state.activation_request == request_id;
+                        if editor_match || activation_match {
+                            state.busy = false;
+                            state.activation_request = 0;
+                            let pending_id = if editor_match {
+                                state
+                                    .editor
+                                    .as_ref()
+                                    .map(|editor| editor.pending_id.clone())
+                                    .unwrap_or_default()
+                            } else {
+                                state.activation_id.take().unwrap_or_default()
+                            };
+                            match result {
+                                Ok(accounts) => {
+                                    let account =
+                                        accounts.iter().find(|account| account.id == pending_id);
+                                    let provider = account
+                                        .map(|account| account.provider_name.clone())
+                                        .unwrap_or_default();
+                                    let active = account.is_some_and(|account| account.is_active);
+                                    state.editor = None;
+                                    state.accounts.clone_from(&accounts);
+                                    state.selected_id = Some(pending_id);
+                                    saved = Some(accounts);
+                                    toast = Some((
+                                        if active && !provider.is_empty() {
+                                            format!("Connected to {provider}.")
+                                        } else {
+                                            "Account saved.".to_owned()
+                                        },
+                                        false,
+                                    ));
                                 }
-                                toast = Some((error, true));
+                                Err(error) => {
+                                    if let Some(editor) = &mut state.editor {
+                                        editor.busy = false;
+                                        editor.error = Some(error.clone());
+                                    }
+                                    toast = Some((error, true));
+                                }
                             }
                         }
                     }
@@ -594,6 +604,17 @@ impl App {
         })
     }
 
+    /// A cancelled transfer leaves the queue without a terminal event; drop
+    /// it from the run tracker so it cannot block the next finished dialog.
+    pub(crate) fn note_transfer_cancelled(&mut self, id: &str) {
+        self.run_jobs.remove(id);
+        let queue_idle = self.transfer_queue_idle();
+        if finished_run_pending(&self.run_jobs, self.run_finished_shown, queue_idle) {
+            self.run_finished_shown = true;
+            self.open_downloads_finished();
+        }
+    }
+
     /// Destination folder of a job from the current run, if the queue still
     /// knows it.
     fn run_queue_directory(&self) -> Option<String> {
@@ -611,6 +632,25 @@ impl App {
 
 /// Tracks one transfer run from progress events. Returns true exactly once,
 /// when the run drains. A new job after a finished run starts a fresh run.
+fn terminal_status(status: crate::model::DownloadJobStatus) -> bool {
+    use crate::model::DownloadJobStatus;
+    matches!(
+        status,
+        DownloadJobStatus::Completed | DownloadJobStatus::Skipped | DownloadJobStatus::Failed
+    )
+}
+
+fn finished_run_pending(
+    run_jobs: &std::collections::HashMap<String, crate::model::DownloadJobStatus>,
+    shown: bool,
+    queue_idle: bool,
+) -> bool {
+    !shown
+        && !run_jobs.is_empty()
+        && queue_idle
+        && run_jobs.values().all(|status| terminal_status(*status))
+}
+
 fn track_run(
     run_jobs: &mut std::collections::HashMap<String, crate::model::DownloadJobStatus>,
     shown: &mut bool,
@@ -618,29 +658,18 @@ fn track_run(
     status: crate::model::DownloadJobStatus,
     queue_idle: bool,
 ) -> bool {
-    use crate::model::DownloadJobStatus;
-    let terminal = |status: DownloadJobStatus| {
-        matches!(
-            status,
-            DownloadJobStatus::Completed | DownloadJobStatus::Skipped | DownloadJobStatus::Failed
-        )
-    };
     let is_new_run = match run_jobs.get(job_id) {
         // A never-seen id starts a run once the previous one is terminal.
-        None => run_jobs.values().all(|status| terminal(*status)),
+        None => run_jobs.values().all(|status| terminal_status(*status)),
         // The same id going active again is a retry: a fresh run.
-        Some(previous) => terminal(*previous) && !terminal(status),
+        Some(previous) => terminal_status(*previous) && !terminal_status(status),
     };
     if is_new_run {
         run_jobs.clear();
         *shown = false;
     }
     run_jobs.insert(job_id.to_owned(), status);
-    if !*shown
-        && queue_idle
-        && !run_jobs.is_empty()
-        && run_jobs.values().all(|status| terminal(*status))
-    {
+    if finished_run_pending(run_jobs, *shown, queue_idle) {
         *shown = true;
         return true;
     }
@@ -677,9 +706,18 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod run_tests {
-    use super::track_run;
+    use super::{finished_run_pending, track_run};
     use crate::model::DownloadJobStatus;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_cancelled_job_does_not_block_the_next_finished_dialog() {
+        let mut jobs = HashMap::from([("old".to_owned(), DownloadJobStatus::Downloading)]);
+        assert!(!finished_run_pending(&jobs, false, true));
+        jobs.remove("old");
+        jobs.insert("retry".to_owned(), DownloadJobStatus::Completed);
+        assert!(finished_run_pending(&jobs, false, true));
+    }
 
     #[test]
     fn retrying_the_same_job_starts_a_fresh_run() {

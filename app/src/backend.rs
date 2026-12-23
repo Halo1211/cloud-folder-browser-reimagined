@@ -840,7 +840,7 @@ impl AppState {
         selected_paths: Vec<String>,
         sink: EventSink,
     ) -> Result<Vec<TransferJob>, AppError> {
-        let (plan, settings, mega_nodes, cloudflare_session, local_folder) = {
+        let (plan, settings, mega_nodes, cloudflare_session, local_folder, source_url) = {
             let mut state = self.backend.lock().await;
             prune_transfer_queue(&mut state.queue);
             let selected: std::collections::HashSet<&str> =
@@ -862,6 +862,18 @@ impl AppState {
                 state.mega_nodes.clone(),
                 state.cloudflare_session.clone(),
                 state.local_folder.clone(),
+                state
+                    .remote_folder
+                    .as_ref()
+                    .and_then(|folder| folder.original_string.clone())
+                    .or_else(|| {
+                        state
+                            .shares
+                            .shares
+                            .iter()
+                            .find(|share| share.id == state.shares.active_share_id)
+                            .map(|share| share.key.clone())
+                    }),
             )
         };
         if plan.is_empty() {
@@ -873,19 +885,11 @@ impl AppState {
         }
         let config = download_configuration(&settings);
         let network = self.network_configuration(&settings).await;
+        let route_key = source_url
+            .as_deref()
+            .and_then(|url| self.providers.route_key_for_url(url));
+        let network = apply_provider_route(network, route_key.as_deref());
         let client = http_client_for_network(&network, None)?;
-        // MEGA traffic honours its per-provider proxy rule, like the C#
-        // download client's route key. Other providers are not identified on
-        // the job yet, so they keep the global configuration.
-        let mega_client = if plan
-            .iter()
-            .any(|item| mega_public_node(&item.file, &mega_nodes).is_some())
-        {
-            let routed = self.provider_routed_network(&settings, 1).await;
-            Some(http_client_for_network(&routed, None)?)
-        } else {
-            None
-        };
         // Phase 1: prepare every job (network, destinations, managers)
         // without holding the enqueue lock - resolving MEGA links is a
         // network round trip per file, and a retry from the UI must not
@@ -909,11 +913,7 @@ impl AppState {
             }
             let mut file = item.file;
             file.local_name_override.clone_from(&file_name);
-            let client_for_node = if mega_public_node(&file, &mega_nodes).is_some() {
-                mega_client.clone().unwrap_or_else(|| client.clone())
-            } else {
-                client.clone()
-            };
+            let client_for_node = client.clone();
             let mut job = match mega_public_node(&file, &mega_nodes) {
                 Some(node) => {
                     let source = mega_download_source(node, &client_for_node).await?;
@@ -951,7 +951,7 @@ impl AppState {
             ));
             let manager = DownloadManager::new(config.clone(), Some(checksum_store))
                 .with_global_limits(self.global_limits())
-                .with_http_client(client_for_node.clone())
+                .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network.clone())?;
             self.providers.set_http_client(client.clone());
@@ -1128,9 +1128,12 @@ impl AppState {
                 }
             }
             let config = download_configuration(&settings);
-            let network = self
-                .provider_routed_network(&settings, job.cloud_service)
-                .await;
+            let network = self.network_configuration(&settings).await;
+            let route_key = self
+                .providers
+                .route_key_for_url(job.source_url())
+                .or_else(|| route_key_for_cloud_service(job.cloud_service).map(str::to_owned));
+            let network = apply_provider_route(network, route_key.as_deref());
             let client = http_client_for_network(&network, None)?;
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
@@ -1373,7 +1376,9 @@ impl AppState {
         Ok(())
     }
 
-    pub fn activate_account(&self, id: &str) -> Result<Vec<Account>, AppError> {
+    /// Verifies the stored credentials before making an account active, like
+    /// the WinForms form's connect-then-SetActive flow.
+    pub async fn activate_account(&self, id: &str) -> Result<Vec<Account>, AppError> {
         let id =
             uuid::Uuid::parse_str(id).map_err(|_| AppError::NotFound(format!("account {id}")))?;
         let profile = self
@@ -1383,6 +1388,7 @@ impl AppState {
             .into_iter()
             .find(|profile| profile.id == id)
             .ok_or_else(|| AppError::NotFound(format!("account {id}")))?;
+        self.validate_account_credentials(&profile).await?;
         self.accounts
             .set_active(profile.provider, id)
             .map_err(backend_error)?;
@@ -1482,20 +1488,6 @@ impl AppState {
     async fn network_configuration(&self, settings: &Settings) -> NetworkConfiguration {
         let rules = self.backend.lock().await.provider_proxy_rules.clone();
         network_configuration(settings, &rules, self.protector.as_ref())
-    }
-
-    /// The network configuration with the per-provider proxy rule for this
-    /// job's source applied, like the C# download client's route key.
-    async fn provider_routed_network(
-        &self,
-        settings: &Settings,
-        cloud_service: i32,
-    ) -> NetworkConfiguration {
-        let network = self.network_configuration(settings).await;
-        let Some(route_key) = route_key_for_cloud_service(cloud_service) else {
-            return network;
-        };
-        cfb_net::ProviderProxyRuleStore::apply(&network, route_key, &network.provider_proxy_rules)
     }
 
     async fn configured_http_client(
@@ -3849,13 +3841,23 @@ fn percent_byte(percent: f64) -> Option<u8> {
 }
 
 fn route_key_for_cloud_service(service: i32) -> Option<&'static str> {
-    // `DownloadJob::cloud_service` only distinguishes MEGA (1) from direct
-    // HTTP (6); other providers would need their identity persisted on the
-    // job, so their per-provider rule is not applied here.
+    // Fallback for retries whose source URL no longer identifies a provider.
     match service {
         1 => Some("Mega"),
         _ => None,
     }
+}
+
+/// Applies a provider-specific proxy rule (if any) to a network
+/// configuration, like the C# client factory's route key.
+fn apply_provider_route(
+    network: NetworkConfiguration,
+    route_key: Option<&str>,
+) -> NetworkConfiguration {
+    let Some(route_key) = route_key else {
+        return network;
+    };
+    cfb_net::ProviderProxyRuleStore::apply(&network, route_key, &network.provider_proxy_rules)
 }
 
 fn saturating_i32(value: u32) -> i32 {
@@ -4227,6 +4229,35 @@ mod app_regression_tests {
         assert_eq!(shares.shares[0].name, "Family");
         assert_eq!(shares.shares[0].key, "https://mega.nz/folder/a#b");
         assert_eq!(shares.active_share_id, shares.shares[0].id);
+    }
+
+    #[test]
+    fn provider_route_keys_follow_the_share_url() {
+        let registry = CloudProviderRegistry::create_default();
+        assert_eq!(
+            registry
+                .route_key_for_url("https://mega.nz/folder/a#b")
+                .as_deref(),
+            Some("Mega")
+        );
+        assert_eq!(
+            registry
+                .route_key_for_url("https://yadi.sk/d/example")
+                .as_deref(),
+            Some("Yadisk")
+        );
+        assert_eq!(registry.route_key_for_url("not a url"), None);
+    }
+
+    #[test]
+    fn route_rules_apply_only_when_a_key_matches() {
+        let network = NetworkConfiguration::default();
+        assert_eq!(
+            apply_provider_route(network.clone(), None).proxy_mode,
+            network.proxy_mode
+        );
+        let routed = apply_provider_route(network, Some("Mega"));
+        assert_eq!(routed.proxy_mode, cfb_net::ProxyMode::System);
     }
 
     #[test]

@@ -871,6 +871,9 @@ fn queue_panel(
                 Ok(queue) => {
                     state.queue = queue;
                     state.queue_error = None;
+                    if action == TransferAction::Cancel {
+                        app.note_transfer_cancelled(&id);
+                    }
                 }
                 Err(error) => app.toast(error.to_string(), true),
             },

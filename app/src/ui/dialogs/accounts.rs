@@ -179,6 +179,9 @@ pub struct AccountsState {
     pub confirm_remove: Option<Account>,
     pub confirm_just_opened: bool,
     pub busy: bool,
+    /// In-flight activation: request id and the account it targets.
+    pub(crate) activation_request: u64,
+    pub(crate) activation_id: Option<String>,
 }
 
 impl AccountsState {
@@ -194,6 +197,8 @@ impl AccountsState {
             confirm_remove: None,
             confirm_just_opened: false,
             busy: false,
+            activation_request: 0,
+            activation_id: None,
         }
     }
 
@@ -495,19 +500,16 @@ fn activate(app: &mut App, state: &mut AccountsState, id: &str) {
     if state.busy {
         return;
     }
-    state.busy = true;
-    let result = match &app.service {
-        Ok(service) => service.activate_account(id),
-        Err(error) => Err(crate::error::AppError::Validation(error.clone())),
-    };
-    state.busy = false;
-    match result {
-        Ok(accounts) => {
-            set_accounts(app, state, accounts);
-            state.selected_id = Some(id.to_owned());
+    let service = match &app.service {
+        Ok(service) => service,
+        Err(error) => {
+            app.toast(error.clone(), true);
+            return;
         }
-        Err(error) => app.toast(error.to_string(), true),
-    }
+    };
+    state.busy = true;
+    state.activation_id = Some(id.to_owned());
+    state.activation_request = service.spawn_activate_account(id.to_owned());
 }
 
 fn editor_modal(
