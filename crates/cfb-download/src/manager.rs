@@ -442,7 +442,7 @@ impl Drop for RunStartedReset<'_> {
     }
 }
 
-fn validate_jobs(jobs: &[DownloadJob]) -> Result<(), DownloadError> {
+pub fn validate_jobs(jobs: &[DownloadJob]) -> Result<(), DownloadError> {
     let mut destinations = Vec::<(PathBuf, bool)>::new();
     for job in jobs {
         if job.id.trim().is_empty() || job.file_name.trim().is_empty() {
@@ -1119,14 +1119,25 @@ async fn execute_job(
                     emit_status(&events, &job.id, DownloadStatus::Paused).await;
                     return Ok(DownloadStatus::Paused);
                 }
-                global_permit = if let Some(limits) = global_limits {
-                    match acquire_global_permit(limits, &host, &cancellation, &mut paused).await? {
-                        Some(permit) => Some(permit),
-                        None => return Ok(DownloadStatus::Paused),
+                if let Some(limits) = global_limits {
+                    match acquire_global_permit(limits, &host, &cancellation, &mut paused).await {
+                        Ok(Some(permit)) => global_permit = Some(permit),
+                        Ok(None) => {
+                            let history_job = job_for_history(&job, &active_job);
+                            update_history_with(history, &history_job, DownloadStatus::Paused, "")
+                                .await;
+                            emit_status(&events, &job.id, DownloadStatus::Paused).await;
+                            return Ok(DownloadStatus::Paused);
+                        }
+                        Err(error) => {
+                            let history_job = job_for_history(&job, &active_job);
+                            update_history_with(history, &history_job, DownloadStatus::Paused, "")
+                                .await;
+                            emit_status(&events, &job.id, DownloadStatus::Paused).await;
+                            return Err(error);
+                        }
                     }
-                } else {
-                    None
-                };
+                }
             }
             Err(error) => {
                 if matches!(

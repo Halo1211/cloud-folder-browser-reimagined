@@ -24,6 +24,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 webpki-roots = "1"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 cfb-winproxy = { path = "../cfb-winproxy" }

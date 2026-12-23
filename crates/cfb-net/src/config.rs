@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use url::Url;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DnsProviderMode {
@@ -645,17 +646,22 @@ impl ProxySecretProtector {
         self.rng
             .fill(&mut nonce_bytes)
             .map_err(|_| ProxySecretError::Random)?;
-        let mut sealed = value.as_bytes().to_vec();
+        // Zeroizing so the plaintext copy is wiped on every path, including a
+        // sealing failure; reserve the tag up front to avoid a reallocation
+        // leaving the plaintext in a freed buffer.
+        let mut buffer = Vec::with_capacity(value.len() + 16);
+        buffer.extend_from_slice(value.as_bytes());
+        let mut sealed = Zeroizing::new(buffer);
         self.key
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce_bytes),
                 Aad::from(PROXY_SECRET_PURPOSE),
-                &mut sealed,
+                &mut *sealed,
             )
             .map_err(|_| ProxySecretError::Encrypt)?;
         let mut output = Vec::with_capacity(nonce_bytes.len() + sealed.len());
         output.extend_from_slice(&nonce_bytes);
-        output.extend_from_slice(&sealed);
+        output.extend_from_slice(&sealed[..]);
         Ok(BASE64.encode(output))
     }
 
@@ -675,7 +681,9 @@ impl ProxySecretProtector {
         let Ok(nonce) = Nonce::try_assume_unique_for_key(nonce_bytes) else {
             return String::new();
         };
-        let mut buffer = sealed.to_vec();
+        // Zeroizing so decrypted-then-unverified bytes are wiped even when
+        // `open_in_place` fails and the early return runs.
+        let mut buffer = Zeroizing::new(sealed.to_vec());
         let Ok(clear) = self
             .key
             .open_in_place(nonce, Aad::from(PROXY_SECRET_PURPOSE), &mut buffer)

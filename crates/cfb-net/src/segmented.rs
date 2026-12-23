@@ -205,16 +205,24 @@ impl AdaptiveSegmentedDownloader {
         remove_unexpected_segment_artifacts(&output, &segments).await?;
         if request.persistent_byte_map {
             for (index, segment) in segments.iter().enumerate() {
-                if let Some(expected_hash) = layout.sha256.get(index).and_then(Option::as_ref) {
-                    if segment_matches_checksum(segment, expected_hash).await? {
-                        continue;
-                    }
-                    if fs::metadata(&segment.path).await.is_ok() {
-                        remove_if_present(&segment.path).await?;
-                    }
-                    if let Some(hash) = layout.sha256.get_mut(index) {
-                        *hash = None;
-                    }
+                // Hashing a large resumed file must stop when cancelled.
+                if cancellation.is_cancelled() {
+                    return Err(SegmentedDownloadError::Cancelled);
+                }
+                let verified = match layout.sha256.get(index).and_then(Option::as_ref) {
+                    Some(expected_hash) => segment_matches_checksum(segment, expected_hash).await?,
+                    // No persisted digest: a same-length file cannot be
+                    // distinguished from a corrupted one, so redownload it.
+                    None => false,
+                };
+                if verified {
+                    continue;
+                }
+                if fs::metadata(&segment.path).await.is_ok() {
+                    remove_if_present(&segment.path).await?;
+                }
+                if let Some(hash) = layout.sha256.get_mut(index) {
+                    *hash = None;
                 }
             }
         } else {

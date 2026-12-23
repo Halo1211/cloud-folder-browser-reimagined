@@ -12,7 +12,7 @@ pub use job::{
     DownloadReport, DownloadSource, MegaDownloadSource, OverwriteMode,
 };
 pub use limits::GlobalLimits;
-pub use manager::{DownloadControl, DownloadError, DownloadManager};
+pub use manager::{DownloadControl, DownloadError, DownloadManager, validate_jobs};
 pub use post_process::{PostProcessingError, PostProcessingResult, find_par2, process_download};
 
 #[cfg(test)]
