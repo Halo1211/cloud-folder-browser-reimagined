@@ -616,8 +616,7 @@ fn paths_conflict(
 fn path_equal(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
-        left.to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
+        comparable_path(left) == comparable_path(right)
     }
     #[cfg(not(windows))]
     {
@@ -625,15 +624,24 @@ fn path_equal(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Windows accepts both separators and is case-insensitive, so compare a
+/// canonical spelling instead of the raw string.
+#[cfg(windows)]
+fn comparable_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
 fn path_starts_with(path: &Path, base: &Path) -> bool {
     #[cfg(windows)]
     {
-        let path = path.to_string_lossy().to_ascii_lowercase();
-        let base = base.to_string_lossy().to_ascii_lowercase();
+        let path = comparable_path(path);
+        let base = comparable_path(base);
         path == base
             || path
                 .strip_prefix(&base)
-                .is_some_and(|tail| tail.starts_with('\\') || tail.starts_with('/'))
+                .is_some_and(|tail| tail.starts_with('\\'))
     }
     #[cfg(not(windows))]
     {
@@ -705,7 +713,7 @@ fn is_interstitial_media_type(content_type: &str, target: &Path) -> bool {
 }
 
 fn mega_file_size_is_acceptable(config: &DownloadConfig, expected: u64, actual: u64) -> bool {
-    !config.check_downloaded_file_size || actual >= config.minimum_mega_file_size(expected)
+    !config.check_downloaded_file_size || config.mega_file_size_is_acceptable(expected, actual)
 }
 
 fn date_time_to_system_time(value: chrono::DateTime<chrono::Utc>) -> Option<std::time::SystemTime> {
@@ -2447,6 +2455,8 @@ async fn wait_before_retry(
 }
 
 fn retry_delay(base: Duration, attempt: u32) -> Duration {
+    // C# floors the configured delay at one second.
+    let base = base.max(Duration::from_secs(1));
     let multiplier = 1_u128 << attempt.min(5);
     let jitter_seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2772,6 +2782,35 @@ mod tests {
             assert!(!segment.exists());
             assert!(!map.exists());
         });
+    }
+
+    #[test]
+    fn retry_backoff_has_a_one_second_floor() {
+        assert!(retry_delay(Duration::ZERO, 0) >= Duration::from_millis(900));
+        assert!(retry_delay(Duration::ZERO, 1) >= Duration::from_millis(1800));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixed_separators_are_the_same_windows_path() {
+        let first = DownloadJob::http(
+            "a",
+            "a.bin",
+            "https://example.test/a",
+            "C:/tmp/x/a.bin",
+            None,
+        );
+        let second = DownloadJob::http(
+            "b",
+            "a.bin",
+            "https://example.test/b",
+            r"C:\tmp\x\a.bin",
+            None,
+        );
+        assert!(matches!(
+            validate_jobs(&[first, second]),
+            Err(DownloadError::InvalidJob(_))
+        ));
     }
 
     #[test]

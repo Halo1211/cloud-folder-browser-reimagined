@@ -291,14 +291,16 @@ impl Default for DownloadConfig {
 }
 
 impl DownloadConfig {
-    /// Returns the minimum accepted size for a completed MEGA transfer.
-    pub fn minimum_mega_file_size(&self, expected: u64) -> u64 {
+    /// Whether a completed MEGA transfer is at least as large as the C#
+    /// `Node.Size * CheckFileSizeError` guard (a strict double comparison,
+    /// not a rounded byte count).
+    pub fn mega_file_size_is_acceptable(&self, expected: u64, actual: u64) -> bool {
         let tolerance = if self.check_file_size_error.is_finite() {
             self.check_file_size_error.clamp(0.0, 1.0)
         } else {
             0.999
         };
-        (expected as f64 * tolerance).floor() as u64
+        actual as f64 >= expected as f64 * tolerance
     }
 }
 
@@ -328,7 +330,10 @@ mod tests {
             check_file_size_error: 0.999,
             ..DownloadConfig::default()
         };
-        assert_eq!(config.minimum_mega_file_size(10_000), 9_990);
+        assert!(config.mega_file_size_is_acceptable(10_000, 9_990));
+        // The C# guard is `actual < expected * tolerance` in floating point:
+        // 999 < 999.999, so a file one byte below the rounded threshold fails.
+        assert!(!config.mega_file_size_is_acceptable(1001, 999));
     }
 }
 
