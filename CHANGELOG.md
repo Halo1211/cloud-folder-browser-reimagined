@@ -95,6 +95,11 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 - Finishing a network test no longer clears the backup dialog's busy state,
   and editing an account with an unknown provider no longer rewrites it as
   MEGA.
+- Per-provider proxy rules now apply to transfers too (resolved from the
+  share URL), activating an account verifies its stored credentials first in
+  the background, a cancelled transfer no longer blocks the next
+  downloads-finished dialog, and a failed checksum-manifest write is reported
+  in the history entry instead of being dropped.
 
 ## [1.0.9] - 2026-12-17
 
