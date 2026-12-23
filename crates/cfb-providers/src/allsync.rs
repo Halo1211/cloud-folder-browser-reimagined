@@ -266,15 +266,28 @@ impl AllsyncPublicShareProvider {
         save_serialized: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Self {
         let load_codec = codec.clone();
+        // A cache that exists but cannot be decoded must not be treated as
+        // empty: the next save would replace every stored password.
+        let cache_unreadable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let load_unreadable = Arc::clone(&cache_unreadable);
         let load_passwords = Arc::new(move || {
             let serialized = load_serialized();
-            load_codec
-                .deserialize(serialized.as_deref())
-                .unwrap_or_default()
+            match load_codec.deserialize(serialized.as_deref()) {
+                Ok(values) => values,
+                Err(_) => {
+                    load_unreadable.store(true, std::sync::atomic::Ordering::SeqCst);
+                    BTreeMap::new()
+                }
+            }
         });
         // C# `SavePasswords` lets codec exceptions propagate, so a failed
         // save is reported instead of silently discarding the password.
+        let save_unreadable = cache_unreadable;
         let save_passwords = Arc::new(move |values: &BTreeMap<String, String>| {
+            if save_unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+                // Leave the unreadable file untouched for a later migration.
+                return Ok(());
+            }
             let serialized = codec.serialize(values).map_err(|error| {
                 ProviderError::Request(format!("failed to save AllSync share passwords: {error}"))
             })?;
@@ -674,4 +687,40 @@ fn escape_component(value: &str) -> String {
         }
     }
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn an_unreadable_password_cache_is_not_overwritten() {
+        let protector: Arc<dyn cfb_accounts::SecretProtector> = Arc::new(
+            cfb_accounts::AesGcmSecretProtector::new(&[7; 32])
+                .unwrap_or_else(|error| panic!("protector: {error}")),
+        );
+        let codec = ShareCredentialCacheCodec::new(protector);
+        let saved: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let saved_for_callback = Arc::clone(&saved);
+        let provider = AllsyncPublicShareProvider::with_encrypted_password_store(
+            codec,
+            Arc::new(|| Some("this is not a share-credential cache".to_owned())),
+            Arc::new(move |value| {
+                if let Ok(mut saved) = saved_for_callback.lock() {
+                    saved.push(value);
+                }
+            }),
+        );
+
+        let loaded = (provider.load_passwords)();
+        assert!(loaded.is_empty());
+        assert!((provider.save_passwords)(&loaded).is_ok());
+
+        assert!(
+            saved.lock().map(|saved| saved.is_empty()).unwrap_or(false),
+            "the unreadable cache must be left untouched"
+        );
+    }
 }
