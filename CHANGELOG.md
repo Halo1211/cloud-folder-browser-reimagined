@@ -54,6 +54,30 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   host semaphores are not evicted while in use, proxy rules round-trip through
   serde, retry backoff releases the global slot, and unexpected segment
   cleanup matches by file name.
+- Deeply nested MEGA and AllSync shares are rejected instead of overflowing
+  the stack.
+- A cancelled retry records its transfer as paused, and retry backoff no
+  longer holds a global download slot.
+- Resumed segmented downloads no longer trust a full-length segment without a
+  persisted hash, and their pre-flight hashing stops on cancel.
+- Cross-job artifact collisions are rejected before a transfer batch starts.
+- Oversized settings values saturate instead of turning negative in a backup.
+- A failed `shares.json` write leaves the loaded shares unchanged.
+- Backup request ids are process-wide, so a late result cannot land in a
+  reopened dialog.
+- The downloads-finished dialog reopens after a retried history id, since
+  every status is tracked.
+- Escape closes the inline proxy-rule editor, and backup Export/Open cannot be
+  started twice.
+- The account toast no longer claims a connection for an inactive account,
+  the route list refreshes after removing an account, and duplicate share
+  names are rejected.
+- The folder date filter keeps matching child rows, as the Aga.Controls tree
+  does.
+- Proxy secrets are held in zeroizing buffers, a failed share-credential read
+  no longer lets the next save erase every saved share password, and that file
+  is replaced atomically.
+- The share editor warns when a link uses plain `http://`.
 
 ## [1.0.9] - 2026-12-17
 
