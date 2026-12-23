@@ -1,5 +1,10 @@
 # Performance baseline (O1)
 
+> **Historical (Tauri era).** The commands below target the removed TypeScript
+> frontend; the old `tools/benchmark-workspace.mjs` harness has been removed.
+> The current stress coverage lives in the egui tests
+> (`app/src/ui/main_window.rs`, `thousand_entries_keep_every_view_usable`).
+
 Repeatable offline measurements for the workspace tree, recorded before the
 O2/O3 optimizations. The fixture is deterministic, the harness only measures
 existing application code, and no network or cloud account is involved.

@@ -1,6 +1,6 @@
 # Migration status: C# WinForms → Rust + egui (2026-12-23)
 
-**Done.** All phases in `PLAN.md` are checked off.
+**Done**, except the visual verification against the reference screenshots that needs the user's eyes.
 
 | Crate | Contents |
 |---|---|

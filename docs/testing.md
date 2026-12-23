@@ -32,7 +32,7 @@ temporary files.
 | Browse a pasted web index | Open an h5ai index link without its trailing slash, then load a nested folder. | Both the root and nested files resolve under the index. |
 | Preserve checksum baselines | Run two download batches against the same checksum manifest, then open a fresh store to verify both sets of files. | Baselines from both batches remain available, including when their writes overlap. |
 
-For layout checks, resize the browser preview to 900 × 560, 1024 × 600,
+For layout checks, resize the application window to 900 × 560, 1024 × 600,
 1040 × 650, 1280 × 720, 1366 × 768, 1600 × 900, and 2560 × 1080. In each
 viewport, check that both file panes are visible, the Name column has room for
 filenames, date and size headings align, and Settings, Accounts, Download

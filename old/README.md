@@ -1,7 +1,7 @@
 # Legacy C# WinForms edition
 
 This directory preserves the original Windows application, its libraries, and
-its tests as the reference for the [Rust/Tauri application](../README.md).
+its tests as the reference for the [Rust/egui application](../README.md).
 
 Open `CloudFolderBrowser.sln` from this directory with the .NET SDK selected
 by `global.json`. Run the legacy build and tests from here:

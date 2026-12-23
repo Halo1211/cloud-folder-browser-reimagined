@@ -1,5 +1,10 @@
 # GUI Mapping — WinForms → Tauri (app)
 
+> **Historical.** This maps the WinForms UI to the Tauri/HTML frontend that was
+> removed in 1.0.9. The current UI is the native egui app in `app/src/ui/`; use
+> this document for WinForms parity reference, not as a description of the
+> current code.
+
 The Tauri window opens at 1040 × 650 logical pixels (16:10) and can resize down
 to 900 × 560. Compact controls leave more vertical space for both file panes.
 Date and size columns scale with their pane width, leaving space for the name.

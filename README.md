@@ -89,7 +89,9 @@ Create the Windows x64 release package:
 ```
 
 The script builds the MSI, NSIS installer, portable ZIP, and SHA-256 manifest
-under `release/`. The tag workflow publishes those assets.
+under `release/`. The tag workflow publishes those assets. It needs WiX
+Toolset 3.14 and NSIS 3: set `CFB_WIX_DIR` and `CFB_MAKENSIS` when they are not
+in the default `%LOCALAPPDATA%\tauri` locations.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development instructions and
 [docs/testing.md](docs/testing.md) for test coverage and known limits.
@@ -114,7 +116,9 @@ The WinForms DLL plug-in interface belongs to the legacy edition.
 ## Credits and license
 
 Based on [ptrsuder/cloud-folder-browser](https://github.com/ptrsuder/cloud-folder-browser).
-The repository includes adapted MEGA, WebDAV, Yandex Disk, and TreeViewAdv libraries;
-their directories retain upstream attribution and available license files.
+The repository includes adapted MEGA, WebDAV, Yandex Disk, and TreeViewAdv libraries.
+Upstream attribution and license files are retained where the upstream provided
+one (MEGA, Yandex Disk, TreeViewAdv); the WebDAV client is adapted from its
+upstream project without a bundled license file.
 
 Distributed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
