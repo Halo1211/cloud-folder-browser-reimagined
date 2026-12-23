@@ -141,6 +141,13 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
 - Documentation was brought in line with the native egui app (AGENTS, STATUS,
   DECISIONS, GUI-MAPPING, performance, testing, old/README, README), and
   AGENTS.md plus docs/superpowers/ are tracked again.
+- The Automatic route tries every usable debrid account (ignoring empty
+  secrets), the history provider column uses the real `CloudServiceType`
+  names, folders sort before files in both directions, nested debrid `data`
+  no longer shadows a named field, Unix target validation no longer rejects
+  system symlink ancestors, legacy saved caches derive
+  `SizeTopDirectoryOnly` from `Size`, and the download speed readout matches
+  the reference format.
 
 ## [1.0.9] - 2026-12-17
 
