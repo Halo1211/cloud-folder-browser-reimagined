@@ -122,6 +122,17 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   HKLM key paths for the per-machine MSI registry component, no MSI
   downgrades, and guards that stop the MSI and NSIS builds from being
   installed side by side.
+- PAR2 repair with a PAR2 set present but no tool configured now fails
+  instead of extracting un-repaired data, and a DoT endpoint with port 0
+  falls back to 853.
+- Public-file URL names keep distinct non-UTF-8 escapes, and an undecodable
+  share-password cache is left untouched instead of being overwritten.
+- The tree date filter uses the displayed local date, the progress-overlay
+  checkbox now gates the busy overlay, row clicks work in every column, the
+  share combo follows the active share unless the user picked one, the whole
+  date field opens the picker, the header width matches the scrollbar, toast
+  text picks the higher-contrast colour, and the pane titles match the
+  reference ("Cloud files"/"Local files").
 
 ## [1.0.9] - 2026-12-17
 
