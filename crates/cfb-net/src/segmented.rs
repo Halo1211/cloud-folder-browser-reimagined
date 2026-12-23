@@ -414,13 +414,20 @@ impl AdaptiveSegmentedDownloader {
                 .and_then(|header| header.to_str().ok())
                 .unwrap_or_default(),
         )?;
-        if from != 0 || to != 0 || total != expected_length {
-            return Err(SegmentedDownloadError::InvalidResponse(
+        if from != 0 || to != 0 {
+            // The C# probe throws RangeDownloadNotSupportedException here so
+            // the caller falls back to a single stream.
+            return Err(SegmentedDownloadError::RangeUnsupported(
                 "probe returned an unexpected content range".into(),
             ));
         }
-        if response.content_length().is_some_and(|length| length != 1) {
+        if total != expected_length {
             return Err(SegmentedDownloadError::InvalidResponse(
+                "probe returned a different total length".into(),
+            ));
+        }
+        if response.content_length().is_some_and(|length| length != 1) {
+            return Err(SegmentedDownloadError::RangeUnsupported(
                 "range probe Content-Length was not one byte".into(),
             ));
         }
@@ -959,7 +966,7 @@ async fn remove_unexpected_segment_artifacts(
     let prefix = format!("{}.segment.", file_name.to_string_lossy());
     let expected_paths = expected
         .iter()
-        .map(|segment| segment.path.to_string_lossy().into_owned())
+        .map(|segment| segment.path.clone())
         .collect::<Vec<_>>();
     let mut entries = match fs::read_dir(directory).await {
         Ok(entries) => entries,
@@ -972,15 +979,23 @@ async fn remove_unexpected_segment_artifacts(
             continue;
         }
         let path = entry.path();
-        let path_text = path.to_string_lossy();
-        if !expected_paths
-            .iter()
-            .any(|expected| expected.eq_ignore_ascii_case(&path_text))
-        {
+        if !segment_matches_expected(&expected_paths, &path) {
             remove_if_present(&path).await?;
         }
     }
     Ok(())
+}
+
+/// Compares by file name: `read_dir(".")` yields `./name` while the expected
+/// paths are stored as `name`.
+fn segment_matches_expected(expected: &[PathBuf], entry: &Path) -> bool {
+    let Some(name) = entry.file_name() else {
+        return false;
+    };
+    expected.iter().any(|path| {
+        path.file_name()
+            .is_some_and(|expected_name| expected_name.eq_ignore_ascii_case(name))
+    })
 }
 
 struct AssemblyCleanup(PathBuf);
@@ -1210,6 +1225,23 @@ mod tests {
         );
         assert_eq!(prepared.sha256.get(1), Some(&None));
         let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[test]
+    fn segment_matching_compares_file_names_not_path_spelling() {
+        let expected = [PathBuf::from("file.part.segment.1")];
+        assert!(segment_matches_expected(
+            &expected,
+            Path::new("./file.part.segment.1")
+        ));
+        assert!(segment_matches_expected(
+            &expected,
+            Path::new("./FILE.PART.SEGMENT.1")
+        ));
+        assert!(!segment_matches_expected(
+            &expected,
+            Path::new("./file.part.segment.2")
+        ));
     }
 
     #[tokio::test]
@@ -1465,7 +1497,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn range_probe_keeps_invalid_ranges_hard_and_falls_back_on_no_content() {
+    async fn range_probe_falls_back_on_bad_length_and_no_content() {
         let server = mock_server().await;
         Mock::given(method("GET"))
             .and(header("range", "bytes=0-0"))
@@ -1505,7 +1537,7 @@ mod tests {
             .await;
         assert!(matches!(
             bad_length,
-            Err(SegmentedDownloadError::InvalidResponse(_))
+            Err(SegmentedDownloadError::RangeUnsupported(_))
         ));
 
         let no_content_url = match Url::parse(&format!("{}/no-content", server.uri())) {

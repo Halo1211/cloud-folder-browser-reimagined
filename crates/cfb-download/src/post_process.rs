@@ -245,8 +245,20 @@ async fn run_tool(
     if let Some(password) = password
         && let Some(mut stdin) = child.stdin.take()
     {
-        stdin.write_all(password.as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
+        // A large password can fill the pipe while the child is not reading;
+        // cancellation must still be able to kill it.
+        let write = async {
+            stdin.write_all(password.as_bytes()).await?;
+            stdin.write_all(b"\n").await?;
+            Ok::<(), std::io::Error>(())
+        };
+        tokio::select! {
+            _ = cancellation.cancelled() => {
+                let _ = child.kill().await;
+                return Err(PostProcessingError::Cancelled);
+            }
+            result = write => result?,
+        }
     }
     let status = tokio::select! {
         _ = cancellation.cancelled() => {
@@ -447,6 +459,36 @@ mod tests {
     use crate::DownloadConfig;
     use tokio_util::sync::CancellationToken;
     use zip::{AesMode, ZipWriter, unstable::write::FileOptionsExt, write::SimpleFileOptions};
+
+    #[tokio::test]
+    async fn cancelled_tool_does_not_hang_writing_a_large_password() {
+        #[cfg(not(windows))]
+        return;
+        #[cfg(windows)]
+        {
+            use super::run_tool;
+            let cancellation = CancellationToken::new();
+            let token = cancellation.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                token.cancel();
+            });
+            let password = "x".repeat(1024 * 1024);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                run_tool(
+                    "cmd",
+                    &["/C".to_owned(), "ping -n 30 127.0.0.1 > NUL".to_owned()],
+                    None,
+                    &cancellation,
+                    Some(&password),
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("cancellation should stop the stdin write"));
+            assert!(matches!(result, Err(PostProcessingError::Cancelled)));
+        }
+    }
 
     #[tokio::test]
     async fn disabled_post_processing_does_not_repair_or_extract() {

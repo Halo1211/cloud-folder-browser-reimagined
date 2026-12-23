@@ -539,6 +539,7 @@ fn validate_existing_segment_paths(partial: &Path) -> Result<(), DownloadError> 
         return Ok(());
     };
     let prefix = format!("{file_name}.segment.");
+    let prefix = prefix.to_ascii_lowercase();
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -546,7 +547,13 @@ fn validate_existing_segment_paths(partial: &Path) -> Result<(), DownloadError> 
     };
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        // NTFS resolves names case-insensitively, so the check must too.
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(&prefix)
+        {
             validate_target_path(&entry.path())?;
         }
     }
@@ -1096,6 +1103,9 @@ async fn execute_job(
                         job.cloudflare_session = Some(session);
                     }
                 }
+                // Do not hold a global slot during the backoff: other
+                // downloads should run while this one waits to retry.
+                drop(global_permit.take());
                 if wait_before_retry(
                     retry_delay(config.retry_delay, attempt),
                     &cancellation,
@@ -1109,6 +1119,14 @@ async fn execute_job(
                     emit_status(&events, &job.id, DownloadStatus::Paused).await;
                     return Ok(DownloadStatus::Paused);
                 }
+                global_permit = if let Some(limits) = global_limits {
+                    match acquire_global_permit(limits, &host, &cancellation, &mut paused).await? {
+                        Some(permit) => Some(permit),
+                        None => return Ok(DownloadStatus::Paused),
+                    }
+                } else {
+                    None
+                };
             }
             Err(error) => {
                 if matches!(
@@ -2690,6 +2708,17 @@ mod tests {
         let segment = suffix_path(&partial, ".segment.0");
         std::os::windows::fs::symlink_file(&outside, &segment)
             .unwrap_or_else(|error| panic!("segment symlink should be created: {error}"));
+        assert!(matches!(
+            validate_jobs(std::slice::from_ref(&job)),
+            Err(DownloadError::InvalidJob(_))
+        ));
+        std::fs::remove_file(&segment)
+            .unwrap_or_else(|error| panic!("segment symlink should be removed: {error}"));
+        // NTFS is case-insensitive: an uppercased sidecar name must be
+        // validated too.
+        let upper_segment = suffix_path(&partial, ".SEGMENT.0");
+        std::os::windows::fs::symlink_file(&outside, &upper_segment)
+            .unwrap_or_else(|error| panic!("uppercase segment symlink should be created: {error}"));
         assert!(matches!(
             validate_jobs(&[job]),
             Err(DownloadError::InvalidJob(_))

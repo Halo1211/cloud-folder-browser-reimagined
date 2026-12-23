@@ -110,18 +110,20 @@ struct HostPermit {
 impl Drop for HostPermit {
     fn drop(&mut self) {
         self.permit.take();
-        if Arc::strong_count(&self.semaphore) != 1 {
-            return;
-        }
         let (Some(map), Some(key)) = (self.map.upgrade(), self.key.as_ref()) else {
             return;
         };
-        if let Ok(mut hosts) = map.lock()
-            && hosts
-                .get(key)
-                .and_then(Weak::upgrade)
-                .is_some_and(|semaphore| Arc::ptr_eq(&semaphore, &self.semaphore))
-        {
+        let Ok(mut hosts) = map.lock() else {
+            return;
+        };
+        // Check under the lock: a concurrent acquirer can upgrade the Weak
+        // between a lock-free strong-count check and the removal.
+        let Some(existing) = hosts.get(key).and_then(Weak::upgrade) else {
+            return;
+        };
+        // `existing` plus `self.semaphore` are the only strong references
+        // when nobody else holds or is acquiring this host.
+        if Arc::ptr_eq(&existing, &self.semaphore) && Arc::strong_count(&existing) == 2 {
             hosts.remove(key);
         }
     }
@@ -151,6 +153,45 @@ mod tests {
         drop(permit);
 
         assert_eq!(limits.hosts.lock().map(|hosts| hosts.len()).ok(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn host_semaphore_survives_a_concurrent_acquire_during_drop() {
+        let limits = Arc::new(GlobalLimits::new(2, 1, 0));
+        let cancellation = CancellationToken::new();
+        let (_paused_sender, mut paused) = watch::channel(false);
+        let permit = limits
+            .acquire("race.test:443", &cancellation, &mut paused)
+            .await
+            .ok()
+            .flatten();
+        assert!(permit.is_some());
+
+        // Hold the map lock: the dropping permit blocks after its old
+        // lock-free strong-count check, and we upgrade the Weak meanwhile.
+        let guard = limits
+            .hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let handle = std::thread::spawn(move || drop(permit));
+        std::thread::sleep(Duration::from_millis(100));
+        let upgraded = guard
+            .get("race.test:443")
+            .and_then(std::sync::Weak::upgrade);
+        assert!(upgraded.is_some());
+        drop(guard);
+        handle
+            .join()
+            .unwrap_or_else(|_| panic!("permit drop thread should finish"));
+
+        assert!(
+            limits
+                .hosts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key("race.test:443")
+        );
+        drop(upgraded);
     }
 
     #[tokio::test]

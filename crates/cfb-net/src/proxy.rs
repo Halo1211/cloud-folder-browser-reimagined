@@ -11,7 +11,8 @@ pub struct ProviderProxyRule {
         rename = "Mode",
         alias = "mode",
         default,
-        serialize_with = "serialize_mode"
+        serialize_with = "serialize_mode",
+        deserialize_with = "deserialize_mode"
     )]
     pub mode: ProxyMode,
     #[serde(rename = "ProxyUrl", alias = "proxy_url", default)]
@@ -54,6 +55,25 @@ where
     S: serde::Serializer,
 {
     serializer.serialize_i32(mode.raw())
+}
+
+/// Accepts both the numeric form this struct writes and the legacy
+/// snake_case string form.
+fn deserialize_mode<'de, D>(deserializer: D) -> Result<ProxyMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ModeValue {
+        Number(i32),
+        Name(ProxyMode),
+    }
+    match ModeValue::deserialize(deserializer)? {
+        ModeValue::Number(raw) => ProxyMode::from_i32(raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown proxy mode {raw}"))),
+        ModeValue::Name(mode) => Ok(mode),
+    }
 }
 
 fn default_true() -> bool {
@@ -286,6 +306,26 @@ mod tests {
         assert_eq!(round_trip, loaded);
         assert!(saved.contains("\"ProtectedPassword\":\"ciphertext\""));
         assert!(!saved.contains("\"Password\""));
+    }
+
+    #[test]
+    fn provider_proxy_rule_serde_round_trips_every_mode() {
+        for mode in [ProxyMode::Direct, ProxyMode::System, ProxyMode::Custom] {
+            let rule = ProviderProxyRule {
+                route_key: "Mega".to_owned(),
+                mode,
+                proxy_url: "http://127.0.0.1:8080".to_owned(),
+                username: "user".to_owned(),
+                password: String::new(),
+                protected_password: String::new(),
+                bypass_local: true,
+            };
+            let json = serde_json::to_string(&rule)
+                .unwrap_or_else(|error| panic!("rule should serialize: {error}"));
+            let round_trip: ProviderProxyRule = serde_json::from_str(&json)
+                .unwrap_or_else(|error| panic!("rule should deserialize ({json}): {error}"));
+            assert_eq!(round_trip, rule);
+        }
     }
 
     #[test]
