@@ -82,7 +82,8 @@ fn validate_draft(settings: &Settings) -> Option<String> {
 /// `BackupPasswordForm` validation: at least 8 characters and, for export,
 /// the confirmation must match.
 fn backup_password_problem(password: &str, confirmation: Option<&str>) -> Option<String> {
-    if password.chars().count() < 8 {
+    // The C# TextBox counts UTF-16 code units, not Unicode scalars.
+    if password.encode_utf16().count() < 8 {
         return Some("Password too short: Use at least 8 characters.".into());
     }
     if let Some(confirmation) = confirmation
@@ -344,6 +345,9 @@ pub struct SettingsState {
     tab: SettingsTab,
     view: SettingsView,
     busy: bool,
+    /// A backup operation is in flight; kept apart from the network flags so
+    /// one completion cannot clear the other's busy state.
+    backup_busy: bool,
     network_request: u64,
     health_request: u64,
     flare_request: u64,
@@ -418,6 +422,7 @@ impl SettingsState {
             tab: SettingsTab::Downloads,
             view: SettingsView::Main,
             busy: false,
+            backup_busy: false,
             network_request: 0,
             health_request: 0,
             flare_request: 0,
@@ -436,7 +441,8 @@ impl SettingsState {
     /// Result of the background backup export: writes the bytes and returns
     /// a toast message on success.
     pub(crate) fn backup_exported(&mut self, result: Result<Vec<u8>, String>) -> Option<String> {
-        self.busy = false;
+        self.backup_busy = false;
+        self.sync_busy();
         match result {
             Ok(bytes) => {
                 let path = self
@@ -466,7 +472,8 @@ impl SettingsState {
 
     /// Result of the background backup password check.
     pub(crate) fn backup_previewed(&mut self, result: Result<BackupPreview, String>) {
-        self.busy = false;
+        self.backup_busy = false;
+        self.sync_busy();
         match result {
             Ok(preview) => {
                 if let Some(backup) = &mut self.backup {
@@ -484,7 +491,8 @@ impl SettingsState {
         &mut self,
         result: Result<Box<Snapshot>, String>,
     ) -> Option<Box<Snapshot>> {
-        self.busy = false;
+        self.backup_busy = false;
+        self.sync_busy();
         match result {
             Ok(snapshot) => {
                 self.backup = None;
@@ -1144,8 +1152,10 @@ fn run_health_check(app: &mut App, state: &mut SettingsState) {
 
 impl SettingsState {
     fn sync_busy(&mut self) {
-        self.busy =
-            self.network_request != 0 || self.health_request != 0 || self.flare_request != 0;
+        self.busy = self.backup_busy
+            || self.network_request != 0
+            || self.health_request != 0
+            || self.flare_request != 0;
     }
 
     pub(crate) fn apply_network_diagnostics(
@@ -1486,7 +1496,8 @@ fn backup_password_view(
     if cancel {
         // A running export/preview must not report back into a closed view.
         state.backup_request = next_backup_request();
-        state.busy = false;
+        state.backup_busy = false;
+        state.sync_busy();
         state.backup = None;
         state.view = SettingsView::Main;
     }
@@ -1530,6 +1541,7 @@ fn export_backup(app: &mut App, state: &mut SettingsState) {
         backup.export_path = Some(path);
         backup.error = None;
     }
+    state.backup_busy = true;
     state.busy = true;
     state.backup_request = next_backup_request();
     let request = state.backup_request;
@@ -1551,6 +1563,7 @@ fn preview_import(app: &mut App, state: &mut SettingsState) {
             return;
         }
     };
+    state.backup_busy = true;
     state.busy = true;
     state.backup_request = next_backup_request();
     let request = state.backup_request;
@@ -1614,7 +1627,8 @@ fn import_confirm_view(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mu
         // Drop any import already running: its late result must not be
         // applied on top of the dialog the user just dismissed.
         state.backup_request = next_backup_request();
-        state.busy = false;
+        state.backup_busy = false;
+        state.sync_busy();
         state.backup = None;
         state.view = SettingsView::Main;
     }
@@ -1636,6 +1650,7 @@ fn confirm_import(app: &mut App, state: &mut SettingsState) {
             return;
         }
     };
+    state.backup_busy = true;
     state.busy = true;
     state.backup_request = next_backup_request();
     let request = state.backup_request;
@@ -2257,6 +2272,26 @@ mod tests {
             .cloned();
         open_proxy_rule_editor(rules, existing.as_ref());
         rules.editor.take().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_finishing_network_test_does_not_clear_a_backup_busy_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let app = test_app(fixture_snapshot()?);
+        let mut state = SettingsState::new(&app);
+        state.backup_busy = true;
+        state.network_request = 1;
+        state.sync_busy();
+        state.network_request = 0;
+        state.sync_busy();
+        assert!(state.busy, "the backup is still running");
+        Ok(())
+    }
+
+    #[test]
+    fn backup_password_length_counts_utf16_units_like_the_reference() {
+        assert_eq!(backup_password_problem("🔑🔑🔑🔑", Some("🔑🔑🔑🔑")), None);
+        assert!(backup_password_problem("🔑🔑🔑", None).is_some());
     }
 
     #[test]

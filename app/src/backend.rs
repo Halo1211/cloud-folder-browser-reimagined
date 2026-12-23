@@ -79,6 +79,39 @@ struct SavedShares {
     shares: Vec<Share>,
 }
 
+/// Reads both this app's `SavedShares` and the C# `Dictionary<string,string>`
+/// of display name -> share URL that older backups stored in the same field.
+fn parse_saved_shares(json: &str) -> Result<SavedShares, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(json)?;
+    if value.get("shares").is_some() {
+        return serde_json::from_value(value);
+    }
+    let mut shares = Vec::new();
+    if let Some(entries) = value.as_object() {
+        for (name, url) in entries {
+            let Some(key) = url.as_str() else {
+                continue;
+            };
+            shares.push(Share {
+                id: format!("share-{}", uuid::Uuid::new_v4()),
+                name: name.clone(),
+                provider: String::new(),
+                key: key.to_owned(),
+                created_utc: chrono::Utc::now()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            });
+        }
+    }
+    let active_share_id = shares
+        .first()
+        .map(|share| share.id.clone())
+        .unwrap_or_default();
+    Ok(SavedShares {
+        active_share_id,
+        shares,
+    })
+}
+
 struct Backend {
     shares: SavedShares,
     remote_folder: Option<CloudFolder>,
@@ -841,6 +874,18 @@ impl AppState {
         let config = download_configuration(&settings);
         let network = self.network_configuration(&settings).await;
         let client = http_client_for_network(&network, None)?;
+        // MEGA traffic honours its per-provider proxy rule, like the C#
+        // download client's route key. Other providers are not identified on
+        // the job yet, so they keep the global configuration.
+        let mega_client = if plan
+            .iter()
+            .any(|item| mega_public_node(&item.file, &mega_nodes).is_some())
+        {
+            let routed = self.provider_routed_network(&settings, 1).await;
+            Some(http_client_for_network(&routed, None)?)
+        } else {
+            None
+        };
         // Phase 1: prepare every job (network, destinations, managers)
         // without holding the enqueue lock - resolving MEGA links is a
         // network round trip per file, and a retry from the UI must not
@@ -864,7 +909,11 @@ impl AppState {
             }
             let mut file = item.file;
             file.local_name_override.clone_from(&file_name);
-            let client_for_node = client.clone();
+            let client_for_node = if mega_public_node(&file, &mega_nodes).is_some() {
+                mega_client.clone().unwrap_or_else(|| client.clone())
+            } else {
+                client.clone()
+            };
             let mut job = match mega_public_node(&file, &mega_nodes) {
                 Some(node) => {
                     let source = mega_download_source(node, &client_for_node).await?;
@@ -902,7 +951,7 @@ impl AppState {
             ));
             let manager = DownloadManager::new(config.clone(), Some(checksum_store))
                 .with_global_limits(self.global_limits())
-                .with_http_client(client.clone())
+                .with_http_client(client_for_node.clone())
                 .with_history_store(self.history.clone());
             let manager = configure_download_manager(manager, &settings, network.clone())?;
             self.providers.set_http_client(client.clone());
@@ -939,7 +988,7 @@ impl AppState {
                 }
                 // Starting the same plan twice must not run two downloads
                 // into the same destination (they would truncate each other).
-                let destination_key = job.save_path.to_ascii_lowercase();
+                let destination_key = job.save_path.replace('/', "\\").to_ascii_lowercase();
                 if state.queue.values().any(|existing| {
                     existing.save_path.to_ascii_lowercase() == destination_key
                         && !matches!(
@@ -1079,7 +1128,9 @@ impl AppState {
                 }
             }
             let config = download_configuration(&settings);
-            let network = self.network_configuration(&settings).await;
+            let network = self
+                .provider_routed_network(&settings, job.cloud_service)
+                .await;
             let client = http_client_for_network(&network, None)?;
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
@@ -1180,6 +1231,7 @@ impl AppState {
             .map_err(backend_error)?
             .into_iter()
             .find(|profile| profile.id == id);
+        let had_existing = existing.is_some();
         let mut profile = existing.unwrap_or_else(|| CloudAccountProfile {
             id,
             provider,
@@ -1192,7 +1244,17 @@ impl AppState {
             updated_utc: chrono::Utc::now(),
             legacy_dpapi_secret: false,
         });
-        if profile.provider != provider
+        // The editor disables the provider for an existing account. A stored
+        // provider this build does not know is shown as MEGA; saving without a
+        // new secret must not rewrite it to MEGA.
+        let keep_unknown_provider = had_existing
+            && !profile.provider.is_known()
+            && provider == CloudAccountProvider::MEGA
+            && secret
+                .as_ref()
+                .is_none_or(|secret| secret.trim().is_empty());
+        if !keep_unknown_provider
+            && profile.provider != provider
             && secret
                 .as_ref()
                 .is_none_or(|secret| secret.trim().is_empty())
@@ -1201,7 +1263,9 @@ impl AppState {
                 "Enter a new credential when changing the account provider.".into(),
             ));
         }
-        profile.provider = provider;
+        if !keep_unknown_provider {
+            profile.provider = provider;
+        }
         profile.display_name = account.display_name;
         profile.user_name = account.user_name;
         profile.server_url = account.server_url;
@@ -1418,6 +1482,20 @@ impl AppState {
     async fn network_configuration(&self, settings: &Settings) -> NetworkConfiguration {
         let rules = self.backend.lock().await.provider_proxy_rules.clone();
         network_configuration(settings, &rules, self.protector.as_ref())
+    }
+
+    /// The network configuration with the per-provider proxy rule for this
+    /// job's source applied, like the C# download client's route key.
+    async fn provider_routed_network(
+        &self,
+        settings: &Settings,
+        cloud_service: i32,
+    ) -> NetworkConfiguration {
+        let network = self.network_configuration(settings).await;
+        let Some(route_key) = route_key_for_cloud_service(cloud_service) else {
+            return network;
+        };
+        cfb_net::ProviderProxyRuleStore::apply(&network, route_key, &network.provider_proxy_rules)
     }
 
     async fn configured_http_client(
@@ -1783,7 +1861,15 @@ impl AppState {
 
     pub async fn export_settings_backup(&self, password: &str) -> Result<Vec<u8>, AppError> {
         let settings = self.get_settings().await;
+        let codec = ShareCredentialCacheCodec::new(self.protector.clone());
         let mut values = backup_settings(&settings);
+        // The saved share-password cache lives in its own file; without this
+        // the backup would carry an empty cache and an import would erase it.
+        let saved_passwords =
+            fs::read_to_string(self.data_directory.join("share-credentials.json")).ok();
+        values.saved_passwords_json = codec
+            .to_portable_json(saved_passwords.as_deref())
+            .map_err(backend_error)?;
         values.public_folders_json =
             serde_json::to_string(&self.backend.lock().await.shares).map_err(backend_error)?;
         let provider_proxy_rules = self
@@ -1800,7 +1886,6 @@ impl AppState {
             protected_proxy_password: settings.protected_proxy_password.clone(),
             provider_proxy_rules,
         };
-        let codec = ShareCredentialCacheCodec::new(self.protector.clone());
         let document = SettingsBackupService::capture(
             &app_settings,
             &self.accounts,
@@ -1846,7 +1931,7 @@ impl AppState {
             None
         } else {
             Some(
-                serde_json::from_str::<SavedShares>(&document.settings.public_folders_json)
+                parse_saved_shares(&document.settings.public_folders_json)
                     .map_err(backend_error)?,
             )
         };
@@ -1900,15 +1985,23 @@ impl AppState {
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default()
         });
-        let saved_credentials = codec
-            .serialize(
-                &codec
-                    .deserialize(Some(&document.settings.saved_passwords_json))
+        let saved_credentials = if document.settings.saved_passwords_json.trim().is_empty() {
+            // No cache in the backup: keep the existing file instead of
+            // replacing it with an empty one.
+            None
+        } else {
+            Some(
+                codec
+                    .serialize(
+                        &codec
+                            .deserialize(Some(&document.settings.saved_passwords_json))
+                            .map_err(backend_error)?,
+                    )
                     .map_err(backend_error)?,
             )
-            .map_err(backend_error)?;
+        };
         let persisted_settings = persisted_settings(&settings);
-        let files = [
+        let mut files = vec![
             ImportFile {
                 target: self.data_directory.join("accounts.json"),
                 contents: accounts_json,
@@ -1925,11 +2018,13 @@ impl AppState {
                 target: self.data_directory.join("shares.json"),
                 contents: serde_json::to_vec_pretty(&shares).map_err(backend_error)?,
             },
-            ImportFile {
+        ];
+        if let Some(saved_credentials) = saved_credentials {
+            files.push(ImportFile {
                 target: self.data_directory.join("share-credentials.json"),
                 contents: saved_credentials.into_bytes(),
-            },
-        ];
+            });
+        }
         commit_import_files_with(&files, rename)?;
 
         let mut active_load = self.share_load_cancellation.lock().await;
@@ -2939,7 +3034,7 @@ async fn mega_download_source(
     let sequence = MEGA_API_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let response = client
         .post("https://g.api.mega.co.nz/cs")
-        .query(&[("id", sequence.to_string()), ("ak", "axhQiYyQ".to_owned())])
+        .query(&mega_download_query(sequence, &public_node.share_id))
         .json(&[mega_download_request(&node.id)])
         .send()
         .await
@@ -2973,6 +3068,17 @@ async fn mega_download_source(
         meta_mac,
         expected_cipher_size: Some(expected_cipher_size),
     })
+}
+
+fn mega_download_query(sequence: u64, share_id: &str) -> Vec<(&'static str, String)> {
+    // The `g` request for a public folder node needs the share id in the
+    // query (`n`), like the C# DownloadUrlRequest; the body's `n` is the
+    // node id.
+    vec![
+        ("id", sequence.to_string()),
+        ("ak", "axhQiYyQ".to_owned()),
+        ("n", share_id.to_owned()),
+    ]
 }
 
 fn mega_download_request(node_id: &str) -> serde_json::Value {
@@ -3742,6 +3848,16 @@ fn percent_byte(percent: f64) -> Option<u8> {
         .then(|| percent.clamp(0.0, 100.0).round() as u8)
 }
 
+fn route_key_for_cloud_service(service: i32) -> Option<&'static str> {
+    // `DownloadJob::cloud_service` only distinguishes MEGA (1) from direct
+    // HTTP (6); other providers would need their identity persisted on the
+    // job, so their per-provider rule is not applied here.
+    match service {
+        1 => Some("Mega"),
+        _ => None,
+    }
+}
+
 fn saturating_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
@@ -4101,6 +4217,31 @@ mod app_regression_tests {
 
         assert!(backup.remote_checksum_validation_enabled);
         assert!(restored.remote_checksum_validation_enabled);
+    }
+
+    #[test]
+    fn legacy_public_folders_dictionary_imports_as_shares() {
+        let shares = parse_saved_shares(r#"{"Family":"https://mega.nz/folder/a#b"}"#)
+            .unwrap_or_else(|error| panic!("legacy shares should parse: {error}"));
+        assert_eq!(shares.shares.len(), 1);
+        assert_eq!(shares.shares[0].name, "Family");
+        assert_eq!(shares.shares[0].key, "https://mega.nz/folder/a#b");
+        assert_eq!(shares.active_share_id, shares.shares[0].id);
+    }
+
+    #[test]
+    fn mega_transfers_use_the_mega_route_key() {
+        assert_eq!(route_key_for_cloud_service(1), Some("Mega"));
+        assert_eq!(route_key_for_cloud_service(6), None);
+        assert_eq!(route_key_for_cloud_service(42), None);
+    }
+
+    #[test]
+    fn mega_download_lookup_carries_the_share_id() {
+        let query = mega_download_query(7, "share1");
+        assert!(query.contains(&("n", "share1".to_owned())), "{query:?}");
+        assert!(query.contains(&("id", "7".to_owned())), "{query:?}");
+        assert_eq!(mega_download_request("node1")["n"], "node1");
     }
 
     #[test]
