@@ -133,6 +133,14 @@ All notable changes to Cloud Folder Browser Reimagined are documented here.
   date field opens the picker, the header width matches the scrollbar, toast
   text picks the higher-contrast colour, and the pane titles match the
   reference ("Cloud files"/"Local files").
+- Build/test infrastructure: one rustls TLS stack (reqwest defaults are
+  disabled), a declared Rust 1.85 MSRV, a Linux `cargo check` job for the
+  non-Windows branches, LF endings for shell scripts, snapshot mismatches now
+  fail their test, the dead Tauri-era benchmark was removed, and the render
+  script fails when no snapshot test matches.
+- Documentation was brought in line with the native egui app (AGENTS, STATUS,
+  DECISIONS, GUI-MAPPING, performance, testing, old/README, README), and
+  AGENTS.md plus docs/superpowers/ are tracked again.
 
 ## [1.0.9] - 2026-12-17
 
