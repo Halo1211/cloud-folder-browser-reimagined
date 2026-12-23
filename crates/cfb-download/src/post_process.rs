@@ -50,8 +50,12 @@ pub async fn process_download(
     let par2_tool = config.par2_tool.clone().or_else(|| find_in_path("par2"));
     if config.par2_repair_enabled
         && let Some(par2) = find_par2(downloaded_path)?
-        && let Some(tool) = par2_tool.as_deref()
     {
+        // An existing PAR2 set with repair enabled but no tool must fail
+        // loudly, not extract un-repaired data silently.
+        let tool = par2_tool.as_deref().ok_or_else(|| {
+            PostProcessingError::Tool("PAR2 executable is not configured or was not found".into())
+        })?;
         run_tool(
             tool,
             &["r".to_owned(), par2.to_string_lossy().into_owned()],
@@ -453,7 +457,7 @@ mod tests {
     use std::{fs::File, io::Write as _};
 
     use super::{
-        PostProcessingError, extract_zip_safely, find_par2, par2_name_matches,
+        PostProcessingError, extract_zip_safely, find_in_path, find_par2, par2_name_matches,
         prepare_extraction_directory, process_download,
     };
     use crate::DownloadConfig;
@@ -488,6 +492,32 @@ mod tests {
             .unwrap_or_else(|_| panic!("cancellation should stop the stdin write"));
             assert!(matches!(result, Err(PostProcessingError::Cancelled)));
         }
+    }
+
+    #[tokio::test]
+    async fn par2_repair_without_a_tool_fails_instead_of_skipping() {
+        if find_in_path("par2").is_some() {
+            return;
+        }
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
+        let payload = directory.path().join("payload.bin");
+        std::fs::write(&payload, b"data")
+            .unwrap_or_else(|error| panic!("payload should be written: {error}"));
+        std::fs::write(directory.path().join("payload.vol00+01.par2"), b"par2")
+            .unwrap_or_else(|error| panic!("par2 fixture should be written: {error}"));
+        let config = DownloadConfig {
+            archive_post_processing_enabled: true,
+            par2_repair_enabled: true,
+            ..DownloadConfig::default()
+        };
+
+        let result = process_download(&payload, &config, &CancellationToken::new()).await;
+
+        assert!(
+            matches!(result, Err(PostProcessingError::Tool(_))),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

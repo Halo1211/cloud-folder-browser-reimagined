@@ -110,7 +110,7 @@ impl DnsTlsEndpoint {
         Ok(Self {
             server_name: host.clone(),
             host,
-            port: parsed.port().unwrap_or(853),
+            port: parsed.port().filter(|port| *port != 0).unwrap_or(853),
         })
     }
 }

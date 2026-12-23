@@ -296,7 +296,7 @@ impl DnsTlsEndpoint {
         Ok(Self {
             server_name: host.clone(),
             host,
-            port: uri.port().unwrap_or(853),
+            port: uri.port().filter(|port| *port != 0).unwrap_or(853),
         })
     }
 }
@@ -862,6 +862,13 @@ mod tests {
             .unwrap_or_else(|error| panic!("uppercase tls scheme should parse: {error}"));
         assert_eq!(endpoint.host, "resolver.example");
         assert_eq!(endpoint.port, 853);
+        // Port 0 is not a usable endpoint; fall back to the DoT default.
+        assert_eq!(
+            DnsTlsEndpoint::parse("resolver.example:0")
+                .map(|endpoint| endpoint.port)
+                .unwrap_or_default(),
+            853
+        );
     }
 
     #[test]
