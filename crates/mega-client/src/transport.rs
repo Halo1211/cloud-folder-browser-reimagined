@@ -58,7 +58,9 @@ impl MegaTransport for ReqwestTransport {
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(reqwest::blocking::Response::text)
-            .map_err(|error| MegaError::new(format!("MEGA API request failed: {error}")))
+            .map_err(|error| {
+                MegaError::new(format!("MEGA API request failed: {}", error.without_url()))
+            })
     }
 
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
@@ -68,7 +70,12 @@ impl MegaTransport for ReqwestTransport {
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(reqwest::blocking::Response::bytes)
             .map(|bytes| bytes.to_vec())
-            .map_err(|error| MegaError::new(format!("MEGA download request failed: {error}")))
+            .map_err(|error| {
+                MegaError::new(format!(
+                    "MEGA download request failed: {}",
+                    error.without_url()
+                ))
+            })
     }
 }
 

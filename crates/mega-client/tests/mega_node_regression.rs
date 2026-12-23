@@ -118,6 +118,35 @@ fn node_uses_the_key_entry_matching_its_public_share_handle() {
 }
 
 #[test]
+fn an_unknown_node_type_is_skipped_instead_of_failing_the_share() {
+    let share_key: Vec<u8> = (1..=16).collect();
+    let node_key: Vec<u8> = (81..=96).collect();
+    let payload = json!([
+        { "h": "future", "p": "root1", "t": 5, "ts": 1, "a": "", "k": "" },
+        {
+            "h": "root1",
+            "p": "outside",
+            "t": NodeType::Directory as u8,
+            "ts": 1,
+            "a": mega_client::encoding::encode_base64_url(
+                &must(encrypt_attributes("root", &node_key))
+            ),
+            "k": format!(
+                "root1:{}",
+                mega_client::encoding::encode_base64_url(
+                    &must(encrypt_key(&node_key, &share_key))
+                )
+            )
+        }
+    ]);
+
+    let nodes = must(decode_nodes(&payload.to_string(), &share_key, &[]));
+
+    assert!(nodes.iter().any(|node| node.id == "root1"));
+    assert!(!nodes.iter().any(|node| node.id == "future"));
+}
+
+#[test]
 fn public_share_root_has_root_type_and_no_parent() {
     let share_key: Vec<u8> = (1..=16).collect();
     let other_key: Vec<u8> = (41..=56).collect();

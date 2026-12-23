@@ -99,7 +99,10 @@ impl MegaTransport for BlockingTransport {
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(reqwest::blocking::Response::text)
             .map_err(|error| {
-                mega_client::MegaError::new(format!("MEGA API request failed: {error}"))
+                mega_client::MegaError::new(format!(
+                    "MEGA API request failed: {}",
+                    error.without_url()
+                ))
             })
     }
 
@@ -112,7 +115,10 @@ impl MegaTransport for BlockingTransport {
             .and_then(reqwest::blocking::Response::bytes)
             .map(|bytes| bytes.to_vec())
             .map_err(|error| {
-                mega_client::MegaError::new(format!("MEGA download request failed: {error}"))
+                mega_client::MegaError::new(format!(
+                    "MEGA download request failed: {}",
+                    error.without_url()
+                ))
             })
     }
 }

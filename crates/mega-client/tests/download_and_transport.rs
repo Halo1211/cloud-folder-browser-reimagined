@@ -189,6 +189,16 @@ fn logout_sends_the_session_request_and_clears_the_token() {
 }
 
 #[test]
+fn transport_errors_do_not_include_the_request_url() {
+    let transport = mega_client::transport::ReqwestTransport::default();
+    let error = transport
+        .post_json("http://127.0.0.1:1/cs?sid=SUPERSECRET", "[]")
+        .err()
+        .unwrap_or_else(|| panic!("connection to port 1 should fail"));
+    assert!(!error.to_string().contains("SUPERSECRET"), "{error}");
+}
+
+#[test]
 fn a_null_api_response_is_retried() {
     let transport = FakeTransport::new(["null".to_owned(), r#"[0]"#.to_owned()], []);
     let mut client = MegaClient::new(transport);

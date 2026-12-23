@@ -150,12 +150,16 @@ pub fn decode_nodes(json: &str, master_key: &[u8], shared_keys: &[SharedKey]) ->
 
     for record in records {
         let id = string_field(record, "h")?;
-        let node_type = NodeType::try_from(
-            record
-                .get("t")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| MegaError::invalid_data("MEGA node has no valid type"))?,
-        )?;
+        let raw_type = record
+            .get("t")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| MegaError::invalid_data("MEGA node has no valid type"))?;
+        let node_type = match NodeType::try_from(raw_type) {
+            Ok(node_type) => node_type,
+            // A future node kind must not fail the whole share; the C#
+            // client simply does not special-case it.
+            Err(_) => continue,
+        };
         let sharing_key = record.get("sk").and_then(Value::as_str);
         if let Some(sharing_key) = sharing_key
             && !keys.iter().any(|key| key.id == id)
