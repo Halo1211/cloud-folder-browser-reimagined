@@ -141,7 +141,8 @@ fn date_picker(
             ui.style_mut()
                 .text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(11.0));
-            ui.add(
+            ui.add_sized(
+                ui.available_size(),
                 egui_extras::DatePickerButton::new(date)
                     // Both pickers live in identically shaped child UIs, so
                     // they need distinct persistent ids.

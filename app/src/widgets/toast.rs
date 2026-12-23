@@ -37,13 +37,7 @@ pub fn show(ctx: &egui::Context, toasts: &mut Vec<Toast>, p: &Palette) {
         .show(ctx, |ui| {
             for toast in toasts.iter() {
                 let fill = if toast.error { p.danger } else { p.success };
-                // Both dark-theme fills are light, so white text would fail
-                // contrast; pick the text colour from the fill's luminance.
-                let text_color = if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 3 * 150 {
-                    egui::Color32::from_rgb(0x10, 0x14, 0x10)
-                } else {
-                    egui::Color32::WHITE
-                };
+                let text_color = toast_text_color(fill);
                 // The icon keeps the meaning readable without colour.
                 let icon = if toast.error { "!" } else { "✓" };
                 egui::Frame::new()
@@ -59,4 +53,54 @@ pub fn show(ctx: &egui::Context, toasts: &mut Vec<Toast>, p: &Palette) {
                     });
             }
         });
+}
+
+fn relative_luminance(color: egui::Color32) -> f32 {
+    let channel = |value: u8| {
+        let value = value as f32 / 255.0;
+        if value <= 0.039_28 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+fn contrast_ratio(first: egui::Color32, second: egui::Color32) -> f32 {
+    let (first, second) = (relative_luminance(first), relative_luminance(second));
+    let (lighter, darker) = if first > second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Picks the text colour with the better WCAG contrast against the fill.
+fn toast_text_color(fill: egui::Color32) -> egui::Color32 {
+    let dark = egui::Color32::from_rgb(0x10, 0x14, 0x10);
+    let light = egui::Color32::WHITE;
+    if contrast_ratio(fill, dark) >= contrast_ratio(fill, light) {
+        dark
+    } else {
+        light
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contrast_ratio, toast_text_color};
+    use crate::theme::{DARK, LIGHT};
+
+    #[test]
+    fn toast_text_stays_readable_on_every_palette_fill() {
+        for palette in [LIGHT, DARK] {
+            for fill in [palette.success, palette.danger] {
+                let text = toast_text_color(fill);
+                let contrast = contrast_ratio(fill, text);
+                assert!(contrast >= 4.5, "contrast {contrast} for {fill:?}");
+            }
+        }
+    }
 }

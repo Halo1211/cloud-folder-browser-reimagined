@@ -168,6 +168,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     if let Some((id, key)) = picked {
         app.main.selected_share_id = id;
         app.main.share_key = key;
+        app.main.share_dirty = true;
     }
     let share_loading = app.main.share_loading;
     let add_clicked = ui

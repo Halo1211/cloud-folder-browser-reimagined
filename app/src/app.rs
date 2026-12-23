@@ -110,6 +110,11 @@ impl App {
     }
 
     fn show_busy(&self, ctx: &egui::Context) {
+        // The reference's UseProgressPanel decides whether the loading panel
+        // appears at all.
+        if !self.main.progress_overlay {
+            return;
+        }
         let Some(message) = self.busy_message() else {
             return;
         };

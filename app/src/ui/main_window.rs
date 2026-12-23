@@ -19,6 +19,9 @@ pub struct MainWindowState {
     pub only_changed: bool,
     pub progress_overlay: bool,
     pub selected_share_id: String,
+    /// The user picked a share from the combo; snapshots must not reset it
+    /// until the selection is known/settled.
+    pub share_dirty: bool,
     pub share_key: String,
     /// Share whose load failed; the Edit button becomes "Fix link".
     pub pending_share_edit: Option<String>,
@@ -60,6 +63,7 @@ impl MainWindowState {
             only_changed: true,
             progress_overlay: false,
             selected_share_id: String::new(),
+            share_dirty: false,
             share_key: String::new(),
             pending_share_edit: None,
             local_path: String::new(),
@@ -87,7 +91,7 @@ impl MainWindowState {
         // connected must not reset the selection). Fall back only when the
         // selected share no longer exists.
         let known = |id: &str| snapshot.shares.iter().any(|share| share.id == id);
-        if self.selected_share_id.is_empty() || !known(&self.selected_share_id) {
+        if !self.share_dirty || !known(&self.selected_share_id) {
             self.selected_share_id = if known(&snapshot.active_share_id) {
                 snapshot.active_share_id.clone()
             } else {
@@ -97,6 +101,10 @@ impl MainWindowState {
                     .map(|share| share.id.clone())
                     .unwrap_or_default()
             };
+        }
+        if self.selected_share_id == snapshot.active_share_id {
+            // The snapshot caught up with the user's pick.
+            self.share_dirty = false;
         }
         self.share_key = snapshot
             .shares
@@ -281,7 +289,7 @@ pub fn bar(
 
 #[cfg(test)]
 mod tests {
-    use super::{adopt, describe_share_load_failure};
+    use super::{MainWindowState, adopt, describe_share_load_failure};
     use eframe::egui;
     use egui_kittest::kittest::NodeT;
     use egui_kittest::{Harness, kittest::Queryable};
@@ -345,6 +353,34 @@ mod tests {
     }
 
     #[test]
+    fn the_share_combo_follows_the_active_share_unless_the_user_picked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../tests/fixtures/snapshot.json"))?;
+        let Some(first) = snapshot.shares.first().map(|share| share.id.clone()) else {
+            return Ok(());
+        };
+        let Some(second) = snapshot.shares.get(1).map(|share| share.id.clone()) else {
+            return Ok(());
+        };
+        snapshot.active_share_id = first.clone();
+        let mut state = MainWindowState::new(Some(&snapshot));
+        assert_eq!(state.selected_share_id, first);
+
+        // Saving a share makes it active; the combo follows when untouched.
+        snapshot.active_share_id = second.clone();
+        state.sync_from(&snapshot);
+        assert_eq!(state.selected_share_id, second);
+
+        // A user pick survives a stale snapshot.
+        state.selected_share_id = first.clone();
+        state.share_dirty = true;
+        state.sync_from(&snapshot);
+        assert_eq!(state.selected_share_id, first);
+        Ok(())
+    }
+
+    #[test]
     fn main_window_renders_the_winforms_chrome() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let mut harness = harness(test_app(&ctx)?);
@@ -373,10 +409,11 @@ mod tests {
                 harness.get_by_label(label);
             }
         }
-        // The workspace titles; "Local folder" also names the source card and
-        // the share editor's dialog, so only assert it is present.
-        assert!(harness.query_all_by_label("Cloud folder").count() >= 1);
-        assert!(harness.query_all_by_label("Local folder").count() >= 2);
+        // The workspace titles; "Local folder" also names the source card, so
+        // only assert it is present.
+        assert!(harness.query_all_by_label("Cloud files").count() >= 1);
+        assert!(harness.query_all_by_label("Local files").count() >= 1);
+        assert!(harness.query_all_by_label("Local folder").count() >= 1);
         Ok(())
     }
 
@@ -451,7 +488,7 @@ mod tests {
                 "From",
                 "To",
                 "Flat list",
-                "Cloud folder",
+                "Cloud files",
                 "Compare folders",
                 "Download history",
                 "Open results",
@@ -906,6 +943,7 @@ mod tests {
         };
         let mut state = super::MainWindowState::new(Some(&snapshot));
         state.selected_share_id = other.clone();
+        state.share_dirty = true;
         // A snapshot produced before the user picked another share must not
         // reset the combo.
         state.sync_from(&snapshot);

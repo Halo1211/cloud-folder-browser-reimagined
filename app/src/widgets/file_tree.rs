@@ -358,9 +358,10 @@ impl FileTree {
         // the header lines up with the rows in both cases. The header itself
         // is already allocated, so the remaining height is exactly what the
         // ScrollArea gets.
-        let scrolling = self.rows.len() as f32 * row_height(ui) > ui.available_height();
+        let scrolling = self.rows.len() as f32 * row_height(ui)
+            > ui.available_height() - ui.spacing().scroll.allocated_width();
         let inner_width = if scrolling {
-            (width - ui.spacing().scroll.bar_width).max(80.0)
+            (width - ui.spacing().scroll.allocated_width()).max(80.0)
         } else {
             width
         };
@@ -551,7 +552,7 @@ fn draw_row(
     // gives a click to the widget registered last, so a row-wide target added
     // afterwards would swallow checkbox clicks.
     let row_response = ui.interact(
-        columns.name,
+        rect,
         ui.id().with(("tree-row", row.id.as_str())),
         egui::Sense::click(),
     );
@@ -561,7 +562,7 @@ fn draw_row(
     if row_response.has_focus() {
         // A focusable target must show where the keyboard is.
         ui.painter().rect_stroke(
-            columns.name.shrink(1.0),
+            rect.shrink(1.0),
             0.0,
             ui.visuals().selection.stroke,
             egui::StrokeKind::Inside,
@@ -1007,27 +1008,28 @@ fn find_mut<'a>(nodes: &'a mut [FileNode], id: &str) -> Option<&'a mut FileNode>
 }
 
 fn date_in_range(iso: &str, from_date: &str, to_date: &str) -> bool {
-    let date = iso.get(..10).unwrap_or(iso);
-    let looks_like_date = date.len() == 10
-        && date
-            .chars()
-            .enumerate()
-            .all(|(index, character)| match index {
-                4 | 7 => character == '-',
-                _ => character.is_ascii_digit(),
-            });
+    date_in_range_at(iso, from_date, to_date, *chrono::Local::now().offset())
+}
+
+/// Compares the calendar date as displayed (local time), not the UTC prefix
+/// of the ISO text.
+fn date_in_range_at(
+    iso: &str,
+    from_date: &str,
+    to_date: &str,
+    offset: chrono::FixedOffset,
+) -> bool {
+    let date = chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|parsed| parsed.with_timezone(&offset).date_naive())
+        .or_else(|_| chrono::NaiveDate::parse_from_str(iso.get(..10).unwrap_or(iso), "%Y-%m-%d"));
     // Unknown or unparseable dates are treated as in range, like the C#
     // reference which ignores DateTime.MinValue/unparseable values.
-    if !looks_like_date {
+    let Ok(date) = date else {
         return true;
-    }
-    if !from_date.is_empty() && date < from_date {
-        return false;
-    }
-    if !to_date.is_empty() && date > to_date {
-        return false;
-    }
-    true
+    };
+    let from = chrono::NaiveDate::parse_from_str(from_date, "%Y-%m-%d").ok();
+    let to = chrono::NaiveDate::parse_from_str(to_date, "%Y-%m-%d").ok();
+    from.is_none_or(|from| date >= from) && to.is_none_or(|to| date <= to)
 }
 
 fn node_visible(node: &FileNode, filter: &str, from_date: &str, to_date: &str) -> bool {
@@ -1115,7 +1117,7 @@ fn visit(
 
 #[cfg(test)]
 mod tests {
-    use super::{FileTree, FileTreeOptions, date_in_range};
+    use super::{FileTree, FileTreeOptions, date_in_range_at};
     use crate::model::{CheckState, FileNode, NodeKind};
 
     fn node(id: &str, name: &str, kind: NodeKind, children: Vec<FileNode>) -> FileNode {
@@ -1175,13 +1177,36 @@ mod tests {
 
     #[test]
     fn date_range_filters_files_but_keeps_unknown_dates() {
-        assert!(date_in_range(
+        let utc =
+            chrono::FixedOffset::east_opt(0).unwrap_or_else(|| panic!("zero offset is valid"));
+        assert!(date_in_range_at(
             "2024-06-01T00:00:00Z",
             "2024-06-01",
-            "2024-06-30"
+            "2024-06-30",
+            utc
         ));
-        assert!(!date_in_range("2024-05-31T00:00:00Z", "2024-06-01", ""));
-        assert!(date_in_range("", "2024-06-01", ""));
+        assert!(!date_in_range_at(
+            "2024-05-31T00:00:00Z",
+            "2024-06-01",
+            "",
+            utc
+        ));
+        assert!(date_in_range_at("", "2024-06-01", "", utc));
+        // The filter matches the locally displayed date, not the UTC prefix.
+        let jakarta = chrono::FixedOffset::east_opt(7 * 3600)
+            .unwrap_or_else(|| panic!("Jakarta offset is valid"));
+        assert!(date_in_range_at(
+            "2024-06-02T20:00:00Z",
+            "2024-06-03",
+            "2024-06-03",
+            jakarta
+        ));
+        assert!(!date_in_range_at(
+            "2024-06-02T20:00:00Z",
+            "2024-06-02",
+            "2024-06-02",
+            jakarta
+        ));
     }
 
     #[test]

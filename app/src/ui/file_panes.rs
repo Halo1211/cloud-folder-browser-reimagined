@@ -41,7 +41,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut cloud_response = TreeResponse::default();
     place(ui, cloud_rect, |ui| {
         section_box(ui, cloud_rect.size(), &p, egui::Margin::ZERO, |ui| {
-            pane_title(ui, &p, "Cloud folder");
+            pane_title(ui, &p, "Cloud files");
             let body = ui.available_rect_before_wrap();
             place(ui, body, |ui| {
                 cloud_response = app.main.cloud_tree.show(ui, &p, TreeMenu::Cloud);
@@ -55,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut local_response = TreeResponse::default();
     place(ui, local_rect, |ui| {
         section_box(ui, local_rect.size(), &p, egui::Margin::ZERO, |ui| {
-            pane_title(ui, &p, "Local folder");
+            pane_title(ui, &p, "Local files");
             let body = ui.available_rect_before_wrap();
             place(ui, body, |ui| {
                 local_response = app.main.local_tree.show(ui, &p, TreeMenu::Local);
