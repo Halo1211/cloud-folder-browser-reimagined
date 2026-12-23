@@ -434,16 +434,16 @@ fn elements_by_tag<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
     let mut cursor = 0;
     while let Some(relative) = lower[cursor..].find(&open) {
         let start = cursor + relative;
-        let Some(open_end_relative) = lower[start..].find('>') else {
+        let Some(open_end) = find_tag_end(html, start) else {
             break;
         };
-        let body_start = start + open_end_relative + 1;
-        let Some(close_relative) = lower[body_start..].find(&close) else {
-            break;
-        };
-        let end = body_start + close_relative;
+        let body_start = open_end + 1;
+        // HTML allows omitted end tags: treat the rest as the element body.
+        let end = lower[body_start..]
+            .find(&close)
+            .map_or(html.len(), |relative| body_start + relative);
         output.push(&html[body_start..end]);
-        cursor = end + close.len();
+        cursor = (end + close.len()).min(html.len());
     }
     output
 }
@@ -469,11 +469,17 @@ fn first_link(cell: &str) -> (String, String) {
     let href = first_attribute(attrs, "href").unwrap_or_default();
     let title = first_attribute(attrs, "title").unwrap_or_default();
     let inner_start = tag_end + 1;
-    let inner = lower[inner_start..]
-        .find("</a")
-        .map_or(&cell[inner_start..], |end| {
-            &cell[inner_start..inner_start + end]
-        });
+    let mut search = inner_start;
+    let inner = loop {
+        let Some(relative) = lower[search..].find("</a") else {
+            break &cell[inner_start..];
+        };
+        let at = search + relative;
+        if boundary_match(&lower, at, "</a") {
+            break &cell[inner_start..at];
+        }
+        search = at + 3;
+    };
     let name = if title.trim().is_empty() {
         text_content(inner)
     } else {
@@ -553,7 +559,7 @@ fn tag_attribute(tag: &str, attribute: &str) -> Option<String> {
                 {
                     index += 1;
                 }
-                value = inner[value_start..index].trim_end_matches('/').to_owned();
+                value = inner[value_start..index].to_owned();
             }
         }
         if name.eq_ignore_ascii_case(attribute) {
@@ -580,7 +586,17 @@ fn text_content(value: &str) -> String {
 fn decode_html(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
+    // A character that ended a failed entity scan is processed again as the
+    // start of the next token (so `&&amp;` becomes `&&`).
+    let mut pending: Option<char> = None;
+    loop {
+        let ch = match pending.take() {
+            Some(ch) => ch,
+            None => match chars.next() {
+                Some(ch) => ch,
+                None => break,
+            },
+        };
         if ch != '&' {
             output.push(ch);
             continue;
@@ -597,7 +613,7 @@ fn decode_html(value: &str) -> String {
                 // Not an entity after all; emit what was consumed literally.
                 output.push('&');
                 output.push_str(&entity);
-                output.push(next);
+                pending = Some(next);
                 literal = true;
                 break;
             }
@@ -1021,6 +1037,39 @@ mod tests {
             "a & b &unknown; c & d"
         );
         assert_eq!(decode_html("&lt;tag&gt;"), "<tag>");
+    }
+
+    #[test]
+    fn bare_ampersand_does_not_swallow_the_next_entity() {
+        assert_eq!(decode_html("&&amp;"), "&&");
+    }
+
+    #[test]
+    fn anchor_text_stops_at_a_real_closing_anchor() {
+        let (href, name) = first_link(r#"<a href="f.bin"><abbr title="t">foo</abbr>bar</a>"#);
+        assert_eq!(href, "f.bin");
+        assert_eq!(name, "foobar");
+    }
+
+    #[test]
+    fn unquoted_href_keeps_its_trailing_slash() {
+        let (href, _) = first_link("<a href=sub/>sub</a>");
+        assert_eq!(href, "sub/");
+    }
+
+    #[test]
+    fn element_bounds_respect_quoted_gt_and_omitted_end_tags() {
+        assert_eq!(
+            elements_by_tag(r#"<td title="a>b">value</td>"#, "td"),
+            ["value"]
+        );
+        let rows = parse_rows(
+            r#"<table><tr><td><img alt="file"></td><td><a href="f.bin">f</a></td><td>2026-01-01</td><td>1 KB</td></tr>"#,
+            IndexKind::H5Ai,
+        )
+        .unwrap_or_else(|| panic!("an unclosed table should still parse"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].href, "f.bin");
     }
 
     #[test]

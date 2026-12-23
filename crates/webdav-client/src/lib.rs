@@ -839,8 +839,12 @@ fn read_property(item: &mut Item, property: roxmltree::Node<'_, '_>) {
         }
         "displayname" if !value.is_empty() => item.display_name = Some(value.to_owned()),
         "getcontentlength" => {
-            if let Ok(length) = value.trim().parse::<u64>() {
-                item.content_length = Some(length);
+            // C# uses long.TryParse and rejects negatives; an out-of-range
+            // u64 would otherwise become a "known" size of i64::MAX.
+            if let Ok(length) = value.trim().parse::<i64>()
+                && length >= 0
+            {
+                item.content_length = Some(length as u64);
             }
         }
         "getcontenttype" => item.content_type = Some(value.to_owned()),
@@ -1039,14 +1043,26 @@ fn percent_decode(value: &str) -> String {
         decoded.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    match String::from_utf8(decoded) {
+        Ok(text) => text,
+        // .NET keeps escapes that are not valid UTF-8 literal; returning the
+        // original keeps distinct names distinct instead of collapsing both
+        // to U+FFFD.
+        Err(_) => value.to_owned(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::{DEFAULT_REQUEST_TIMEOUT, merge_headers, parse_date, same_origin};
+    use super::{DEFAULT_REQUEST_TIMEOUT, merge_headers, parse_date, percent_decode, same_origin};
+
+    #[test]
+    fn percent_decoding_keeps_invalid_utf8_escapes_distinct() {
+        assert_eq!(percent_decode("caf%C3%A9.txt"), "café.txt");
+        assert_ne!(percent_decode("a%FF.bin"), percent_decode("a%FE.bin"));
+    }
 
     #[test]
     fn per_call_headers_replace_configured_ones() {

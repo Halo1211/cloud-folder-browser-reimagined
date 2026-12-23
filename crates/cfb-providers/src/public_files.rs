@@ -128,7 +128,12 @@ impl PublicFileProviderBase {
                     download = final_url;
                 }
             }
-            if name.trim().is_empty() {
+            // C# trims spaces and trailing dots before the emptiness check,
+            // so a name of only dots still gets the download fallback.
+            if name
+                .trim_matches(|character: char| character.is_whitespace() || character == '.')
+                .is_empty()
+            {
                 name = format!("{} download", self.implementation.display_name());
             }
             name = sanitize_filename(&name);

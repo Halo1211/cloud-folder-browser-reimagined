@@ -1676,6 +1676,33 @@ async fn public_metadata_blank_url_name_uses_the_display_name_fallback() {
 }
 
 #[tokio::test]
+async fn public_metadata_dots_only_filename_uses_the_display_name_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/dots"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![1_u8])
+                .insert_header("content-type", "application/octet-stream")
+                .insert_header("content-disposition", "attachment; filename=\"...\""),
+        )
+        .mount(&server)
+        .await;
+    let provider = GenericHttpFileProvider::new().with_http_client(reqwest::Client::new());
+    let loaded = CloudFolderProviderV2::load(
+        &provider,
+        &CloudProviderLoadContext::default(),
+        &format!("{}/dots", server.uri()),
+        None,
+        &token(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("generic load: {e}"));
+    // Trailing dots sanitize away; the C# checks emptiness after that trim.
+    assert_eq!(loaded.folder.files[0].name, "Web link download");
+}
+
+#[tokio::test]
 async fn public_metadata_still_accepts_html_files_and_empty_files() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
