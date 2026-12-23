@@ -2,7 +2,7 @@
 
 All notable changes to Cloud Folder Browser Reimagined are documented here.
 
-## [Unreleased]
+## [1.0.10] - 2026-12-23
 
 ### Fixed
 

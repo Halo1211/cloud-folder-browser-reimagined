@@ -3,7 +3,7 @@
   <h1>Cloud Folder Browser Reimagined</h1>
   <p>Browse public cloud shares, compare them with a local folder, and download the files you need.</p>
   <p>
-    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest"><img src="https://img.shields.io/badge/version-1.0.9-D6A15B" alt="Version 1.0.9"></a>
+    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest"><img src="https://img.shields.io/badge/version-1.0.10-D6A15B" alt="Version 1.0.10"></a>
     <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml"><img src="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml/badge.svg" alt="Rust build status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-20201D" alt="GPL-3.0 license"></a>
     <a href="#requirements"><img src="https://img.shields.io/badge/platform-Windows%20x64-20201D" alt="Windows x64"></a>
@@ -41,7 +41,7 @@ The executable is unsigned. Check `SHA256SUMS.txt` from the release before runni
   extraction and PAR2 repair.
 - Light, dark, and system themes.
 
-See the [changelog](CHANGELOG.md) for the changes in v1.0.9.
+See the [changelog](CHANGELOG.md) for the changes in v1.0.10.
 
 ## Supported sources
 

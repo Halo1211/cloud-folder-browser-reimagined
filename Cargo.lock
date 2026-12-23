@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "cfb-app"
-version = "1.0.9"
+version = "1.0.10"
 dependencies = [
  "anyhow",
  "cfb-accounts",

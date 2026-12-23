@@ -1,35 +1,36 @@
-# AGENTS.md — Konversi Cloud Folder Browser ke Rust + egui
+# AGENTS.md — Porting Cloud Folder Browser to Rust + egui
 
-## Tujuan
-Mem-port aplikasi C#/.NET WinForms (`old/CloudFolderBrowser.sln`, ~47 ribu baris) ke
-**Rust (backend) + egui/eframe (UI native)** di root workspace (`crates/` dan `app/`), dengan fitur yang setara.
-Kode C# yang ada adalah **spesifikasi acuan**. Jangan diubah atau dihapus.
+## Goal
+Port the C#/.NET WinForms application (`old/CloudFolderBrowser.sln`, ~47 thousand lines) to
+**Rust (backend) + egui/eframe (native UI)** in the workspace root (`crates/` and `app/`), with
+equivalent features. The existing C# code is the **reference specification**. Do not change or
+delete it.
 
-## Aturan wajib
-1. **Mulai dengan skill.** Pakai skill `using-superpowers` di awal sesi. Ikuti
-   `brainstorming`, lalu `writing-plans`, `test-driven-development`, dan
-   `verification-before-completion`. Untuk aturan porting, pakai skill `csharp-to-rust-port`.
-2. **Dokumentasi crate lewat Context7 MCP.** Cek di sana sebelum memakai API crate
-   apa pun (egui, tokio, reqwest, serde, dsb.). Jangan mengandalkan ingatan.
-3. **Ikuti urutan fase** di `docs/rust-migration/PLAN.md`. Kerjakan satu fase
-   sampai selesai, lalu centang progresnya di file itu.
-4. **Setiap modul punya test.** Port juga test dari `old/CloudFolderBrowser.Tests` ke
-   `#[cfg(test)]` atau `tests/`. Sebelum menyatakan suatu pekerjaan selesai, jalankan:
+## Mandatory rules
+1. **Start with a skill.** Use the `using-superpowers` skill at the start of a session. Follow
+   `brainstorming`, then `writing-plans`, `test-driven-development`, and
+   `verification-before-completion`. For porting rules, use the `csharp-to-rust-port` skill.
+2. **Crate documentation through Context7 MCP.** Check it before using the API of any crate
+   (egui, tokio, reqwest, serde, etc.). Do not rely on memory.
+3. **Follow the phase order** in `docs/rust-migration/PLAN.md`. Finish one phase, then tick its
+   progress in that file.
+4. **Every module has tests.** Port the tests from `old/CloudFolderBrowser.Tests` into
+   `#[cfg(test)]` or `tests/` too. Before declaring work done, run:
    `cargo fmt --all && cargo clippy --workspace -- -D warnings && cargo test --workspace`
-5. Jangan pakai `unwrap()`/`expect()` di kode produksi. Gunakan `thiserror` di
-   library dan `anyhow` di aplikasi.
-6. Commit kecil per tugas, dengan pesan dalam bahasa Inggris (`feat(core): ...`).
+5. Do not use `unwrap()`/`expect()` in production code. Use `thiserror` in libraries and
+   `anyhow` in the application.
+6. Small commits per task, with messages in English (`feat(core): ...`).
 
-## Peta proyek sumber
-| C# | Isi | Target Rust |
+## Source project map
+| C# | Contents | Rust target |
 |---|---|---|
-| `old/MegaApiClient/` | Klien API MEGA (kripto AES, node) | crate `mega-client` |
-| `old/WebDAVClient/` | Klien WebDAV | crate `webdav-client` |
-| `old/YandexDiskSharp/` | Klien Yandex Disk | crate `yandex-disk` |
-| `old/CloudFolderBrowser/Providers` | Kontrak provider + registry | `crates/cfb-providers` |
-| `old/CloudFolderBrowser/Networking` | HTTP, DNS DoH/DoT, proxy, debrid, checksum, bandwidth | `crates/cfb-net` |
-| `old/CloudFolderBrowser/Download` | Antrean, resume, segmented, riwayat | `crates/cfb-download` |
-| `old/CloudFolderBrowser/Sync`, `Folder` | Perbandingan folder lokal vs remote | `crates/cfb-model` |
-| `old/CloudFolderBrowser/Accounts` | Akun terenkripsi | `crates/cfb-accounts` |
-| `old/CloudFolderBrowser/JDownloader`, `old/CloudFolderBrowser/FogLink` | Ekspor/integrasi | `crates/cfb-export` |
-| `old/CloudFolderBrowser/` (form, tema, dan tree view), `old/Aga.Controls` | UI WinForms | `app/` (egui/eframe native UI) |
+| `old/MegaApiClient/` | MEGA API client (AES crypto, nodes) | `mega-client` crate |
+| `old/WebDAVClient/` | WebDAV client | `webdav-client` crate |
+| `old/YandexDiskSharp/` | Yandex Disk client | `yandex-disk` crate |
+| `old/CloudFolderBrowser/Providers` | Provider contracts + registry | `crates/cfb-providers` |
+| `old/CloudFolderBrowser/Networking` | HTTP, DoH/DoT DNS, proxy, debrid, checksum, bandwidth | `crates/cfb-net` |
+| `old/CloudFolderBrowser/Download` | Queue, resume, segmented downloads, history | `crates/cfb-download` |
+| `old/CloudFolderBrowser/Sync`, `Folder` | Local vs remote folder comparison | `crates/cfb-model` |
+| `old/CloudFolderBrowser/Accounts` | Encrypted accounts | `crates/cfb-accounts` |
+| `old/CloudFolderBrowser/JDownloader`, `old/CloudFolderBrowser/FogLink` | Export/integration | `crates/cfb-export` |
+| `old/CloudFolderBrowser/` (forms, theme, tree view), `old/Aga.Controls` | WinForms UI | `app/` (egui/eframe native UI) |

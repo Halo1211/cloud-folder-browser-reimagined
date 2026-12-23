@@ -1,6 +1,6 @@
 [package]
 name = "cfb-app"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2024"
 description = "Native egui desktop app for Cloud Folder Browser Reimagined"
 authors = ["Cloud Folder Browser contributors"]
