@@ -676,7 +676,12 @@ fn error_message(body: &Value) -> String {
 }
 
 fn find_long(value: &Value, names: &[&str]) -> Option<i64> {
-    let found = match value {
+    // The `data` fallback applies only to the original token, like C#.
+    find_long_property(value, names).or_else(|| value.get("data").and_then(Value::as_i64))
+}
+
+fn find_long_property(value: &Value, names: &[&str]) -> Option<i64> {
+    match value {
         Value::Object(map) => {
             for (key, child) in map {
                 if names.iter().any(|name| name.eq_ignore_ascii_case(key))
@@ -685,23 +690,21 @@ fn find_long(value: &Value, names: &[&str]) -> Option<i64> {
                     return Some(number);
                 }
             }
-            for child in map.values() {
-                if let Some(found) = find_long(child, names) {
-                    return Some(found);
-                }
-            }
-            None
+            map.values()
+                .find_map(|child| find_long_property(child, names))
         }
-        Value::Array(items) => items.iter().find_map(|item| find_long(item, names)),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| find_long_property(item, names)),
         _ => None,
-    };
-    found.or_else(|| value.get("data").and_then(Value::as_i64))
+    }
 }
 
 fn find_string(value: &Value, names: &[&str]) -> Option<String> {
-    if let Some(data) = value["data"].as_str() {
-        return Some(data.to_owned());
-    }
+    find_string_property(value, names).or_else(|| value["data"].as_str().map(str::to_owned))
+}
+
+fn find_string_property(value: &Value, names: &[&str]) -> Option<String> {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -711,9 +714,12 @@ fn find_string(value: &Value, names: &[&str]) -> Option<String> {
                     return Some(text.to_owned());
                 }
             }
-            map.values().find_map(|child| find_string(child, names))
+            map.values()
+                .find_map(|child| find_string_property(child, names))
         }
-        Value::Array(items) => items.iter().find_map(|item| find_string(item, names)),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| find_string_property(item, names)),
         _ => None,
     }
 }
@@ -820,6 +826,25 @@ pub struct AutomaticDownloadLinkResolver {
     health: Mutex<HashMap<(String, String), RouteHealth>>,
     performance: Mutex<HashMap<(String, String), RoutePerformance>>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+}
+
+impl DownloadLinkResolver for AutomaticDownloadLinkResolver {
+    fn display_name(&self) -> &str {
+        "Automatic"
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        source: &'a Url,
+        cancellation: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<DebridResolvedLink, DebridError>> + Send + 'a>> {
+        // The per-file state is keyed by the source URL; a job that reaches
+        // this resolver always requires one.
+        Box::pin(async move {
+            self.resolve(source.as_str(), source, true, cancellation)
+                .await
+        })
+    }
 }
 
 impl AutomaticDownloadLinkResolver {
@@ -1218,6 +1243,29 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn nested_data_does_not_shadow_a_later_named_field() {
+        assert_eq!(
+            find_string(
+                &serde_json::json!({"a": {"data": "wrong"}, "z": {"download_url": "right"}}),
+                &["download_url"]
+            ),
+            Some("right".to_owned())
+        );
+        assert_eq!(
+            find_long(
+                &serde_json::json!({"a": {"data": 5}, "z": {"web_id": 7}}),
+                &["web_id"]
+            ),
+            Some(7)
+        );
+        // The top-level `data` fallback is still honoured.
+        assert_eq!(
+            find_string(&serde_json::json!({"data": "top"}), &["download_url"]),
+            Some("top".to_owned())
+        );
+    }
 
     fn parse_url(value: &str) -> Url {
         match Url::parse(value) {

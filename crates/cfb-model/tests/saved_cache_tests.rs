@@ -91,6 +91,14 @@ fn saved_cache_accepts_missing_collections_like_the_csharp_constructor()
 }
 
 #[test]
+fn saved_cache_derives_top_directory_size_from_legacy_size() -> Result<(), Box<dyn Error>> {
+    let loaded =
+        saved_cache::deserialize(r#"{"Path":"/","Size":100}"#)?.ok_or("expected a folder")?;
+    assert_eq!(loaded.size_top_directory_only, 100);
+    Ok(())
+}
+
+#[test]
 fn saved_cache_rejects_invalid_tree_metadata() {
     for json in [
         r#"{"Name":"root","Path":null}"#,

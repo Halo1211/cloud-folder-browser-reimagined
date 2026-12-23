@@ -32,7 +32,28 @@ pub fn deserialize(json: &str) -> Result<Option<CloudFolder>, ModelError> {
     }
     reject_unsupported_types(&value)?;
     validate_folder(&value)?;
+    let mut value = value;
+    fill_missing_top_directory_sizes(&mut value);
     Ok(Some(serde_json::from_value(value)?))
+}
+
+/// The C# JSON constructor initializes `SizeTopDirectoryOnly` from `Size`;
+/// older caches omit it. Only folder objects are touched (files share the
+/// `Size` field name).
+fn fill_missing_top_directory_sizes(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if !object.contains_key("SizeTopDirectoryOnly")
+        && let Some(size) = object.get("Size").cloned()
+    {
+        object.insert("SizeTopDirectoryOnly".to_owned(), size);
+    }
+    if let Some(subfolders) = object.get_mut("Subfolders").and_then(Value::as_array_mut) {
+        for child in subfolders {
+            fill_missing_top_directory_sizes(child);
+        }
+    }
 }
 
 /// The cache file for a source URL inside `cache_directory`.

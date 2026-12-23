@@ -514,9 +514,28 @@ fn validate_target_path(path: &Path) -> Result<(), DownloadError> {
             std::path::Component::Prefix(_) | std::path::Component::RootDir => {}
         }
     }
-    let mut current = Some(path);
-    while let Some(ancestor) = current {
-        match std::fs::symlink_metadata(ancestor) {
+    #[cfg(windows)]
+    {
+        let mut current = Some(path);
+        while let Some(ancestor) = current {
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(metadata) if is_reparse_point(&metadata) => {
+                    return Err(DownloadError::InvalidJob(
+                        "destination path traverses a reparse point".to_owned(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(DownloadError::Io(error)),
+            }
+            current = ancestor.parent();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // On Unix, system ancestors (/var on macOS, a symlinked home) are
+        // routinely symlinks; only the destination itself is user-controlled.
+        match std::fs::symlink_metadata(path) {
             Ok(metadata) if is_reparse_point(&metadata) => {
                 return Err(DownloadError::InvalidJob(
                     "destination path traverses a reparse point".to_owned(),
@@ -526,7 +545,6 @@ fn validate_target_path(path: &Path) -> Result<(), DownloadError> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(DownloadError::Io(error)),
         }
-        current = ancestor.parent();
     }
     Ok(())
 }
