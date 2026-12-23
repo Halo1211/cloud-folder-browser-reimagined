@@ -1012,27 +1012,33 @@ async fn execute_job(
                 };
                 // Verify and record the checksum of the final bytes: PAR2
                 // repair and extraction run first and may rewrite the file.
-                let sha256 = match calculate_and_verify_sha256(config, manifest, &job).await {
-                    Ok(digest) => digest,
-                    Err(error) => {
-                        if matches!(&error, DownloadError::Sha256Mismatch) {
-                            let _ = fs::remove_file(&job.save_path).await;
+                let (sha256, manifest_warning) =
+                    match calculate_and_verify_sha256(config, manifest, &job).await {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            if matches!(&error, DownloadError::Sha256Mismatch) {
+                                let _ = fs::remove_file(&job.save_path).await;
+                            }
+                            let history_job = job_for_history(&job, &active_job);
+                            update_history_with(
+                                history,
+                                &history_job,
+                                DownloadStatus::Failed,
+                                &error.to_string(),
+                            )
+                            .await;
+                            emit_status(&events, &job.id, DownloadStatus::Failed).await;
+                            return Err(error);
                         }
-                        let history_job = job_for_history(&job, &active_job);
-                        update_history_with(
-                            history,
-                            &history_job,
-                            DownloadStatus::Failed,
-                            &error.to_string(),
-                        )
-                        .await;
-                        emit_status(&events, &job.id, DownloadStatus::Failed).await;
-                        return Err(error);
-                    }
-                };
+                    };
                 let mut entry = job_for_history(&job, &active_job).history_entry();
                 entry.status = DownloadStatus::Completed;
-                entry.error = post_message;
+                entry.error = match (post_message.is_empty(), manifest_warning) {
+                    (true, None) => String::new(),
+                    (false, None) => post_message,
+                    (true, Some(warning)) => warning,
+                    (false, Some(warning)) => format!("{post_message}; {warning}"),
+                };
                 entry.sha256 = sha256;
                 entry.bytes_on_disk = fs::metadata(&job.save_path)
                     .await
@@ -2351,7 +2357,7 @@ async fn calculate_and_verify_sha256(
     config: &DownloadConfig,
     manifest: Option<Arc<ChecksumManifestStore>>,
     job: &DownloadJob,
-) -> Result<String, DownloadError> {
+) -> Result<(String, Option<String>), DownloadError> {
     let output = PathBuf::from(&job.save_path);
     let mut digest = String::new();
     if job.expected_sha256.is_some() || config.record_sha256 {
@@ -2370,12 +2376,21 @@ async fn calculate_and_verify_sha256(
     {
         return Err(DownloadError::Sha256Mismatch);
     }
+    let mut manifest_warning = None;
     if config.record_sha256
         && let Some(manifest) = manifest
     {
-        let _ = tokio::task::spawn_blocking(move || manifest.record_file(&output)).await;
+        match tokio::task::spawn_blocking(move || manifest.record_file(&output)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                manifest_warning = Some(format!("Checksum manifest not updated: {error}"));
+            }
+            Err(error) => {
+                manifest_warning = Some(format!("Checksum manifest task failed: {error}"));
+            }
+        }
     }
-    Ok(digest)
+    Ok((digest, manifest_warning))
 }
 
 async fn update_history_with(

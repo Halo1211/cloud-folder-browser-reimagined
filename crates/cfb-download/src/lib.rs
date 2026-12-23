@@ -1359,6 +1359,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manifest_write_failure_does_not_fail_the_download() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/file"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"manifest data".to_vec()))
+            .mount(&server)
+            .await;
+        let directory = TempDir::new().unwrap();
+        let output = directory.path().join("manifest.bin");
+        let manifest_path = directory.path().join("checksums.json");
+        // A directory at the manifest path makes the write fail.
+        std::fs::create_dir(&manifest_path).unwrap();
+        let manifest = std::sync::Arc::new(ChecksumManifestStore::new(&manifest_path));
+        let history = std::sync::Arc::new(DownloadHistoryStore::new(
+            directory.path().join("history.json"),
+        ));
+        let config = DownloadConfig {
+            record_sha256: true,
+            ..DownloadConfig::default()
+        };
+        let manager =
+            DownloadManager::new(config, Some(manifest)).with_history_store(history.clone());
+        let (events, _receiver) = mpsc::channel(32);
+        let job = DownloadJob::http(
+            "manifest",
+            "manifest.bin",
+            format!("{}/file", server.uri()),
+            &output,
+            Some(13),
+        );
+
+        let report = manager.run(vec![job], events).await.unwrap();
+
+        assert_eq!(report.completed, 1);
+        let entry = history.get_all().await.unwrap().remove(0);
+        assert!(
+            entry.error.contains("Checksum manifest"),
+            "warning should reach history: {}",
+            entry.error
+        );
+    }
+
+    #[tokio::test]
     async fn zip_post_processing_extracts_files_without_removing_archive() {
         let directory = TempDir::new().unwrap();
         let archive_path = directory.path().join("bundle.zip");
