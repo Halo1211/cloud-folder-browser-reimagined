@@ -64,7 +64,7 @@ Access depends on the provider, account plan, and supported host list.
 ## Requirements
 
 - Windows 10 or Windows 11, x64.
-- For source builds: stable Rust and the Visual Studio C++ build tools with a Windows SDK.
+- Source builds require Rust 1.92 or later and the Visual Studio C++ build tools with a Windows SDK.
 
 Optional tools:
 
