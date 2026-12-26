@@ -83,7 +83,11 @@ struct SavedShares {
 /// of display name -> share URL that older backups stored in the same field.
 fn parse_saved_shares(json: &str) -> Result<SavedShares, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(json)?;
-    if value.get("shares").is_some() {
+    // A legacy dictionary can have a share whose display name is `shares`.
+    if value
+        .get("shares")
+        .is_some_and(|shares| !shares.is_string())
+    {
         return serde_json::from_value(value);
     }
     let mut shares = Vec::new();
@@ -1092,43 +1096,50 @@ impl AppState {
                 "Select one or more paused, failed, or queued downloads.".into(),
             ));
         }
-        {
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<_> = ids.iter().filter(|id| seen.insert(*id)).collect();
+        let settings = {
             let mut state = self.backend.lock().await;
-            prune_transfer_queue(&mut state.queue);
-            let new_jobs = ids
-                .iter()
-                .filter(|id| !state.queue.contains_key(id.as_str()))
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
-        }
-        let settings = self.get_settings().await;
-        for id in ids {
-            let entry = entries
-                .iter()
-                .find(|entry| &entry.id == id)
-                .ok_or_else(|| AppError::NotFound(format!("history entry {id}")))?;
-            let mut job = history_retry_job(entry)?;
-            job.overwrite_mode = overwrite_mode_for(settings.overwrite_mode);
-            {
-                let state = self.backend.lock().await;
+            for id in &ids {
                 if retry_is_blocked(
-                    state.controls.contains_key(id),
-                    state.queue.get(id).map(|job| job.status),
+                    state.controls.contains_key(*id),
+                    state.queue.get(*id).map(|job| job.status),
                 ) {
                     return Err(AppError::Validation(format!(
                         "Download {id} is already active."
                     )));
                 }
-                if !retry_status_allowed(entry.status) {
-                    return Err(AppError::Validation(format!(
-                        "{} cannot be resumed.",
-                        entry.file_name
-                    )));
-                }
             }
-            let config = download_configuration(&settings);
-            let global_network = self.network_configuration(&settings).await;
+            prune_transfer_queue(&mut state.queue);
+            let new_jobs = ids
+                .iter()
+                .filter(|id| !state.queue.contains_key(id.as_str()))
+                .count();
+            ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
+            state.settings.clone()
+        };
+        let mut jobs = Vec::with_capacity(ids.len());
+        for id in ids {
+            let entry = entries
+                .iter()
+                .find(|entry| &entry.id == id)
+                .ok_or_else(|| AppError::NotFound(format!("history entry {id}")))?;
+            if !retry_status_allowed(entry.status) {
+                return Err(AppError::Validation(format!(
+                    "{} cannot be resumed.",
+                    entry.file_name
+                )));
+            }
+            let mut job = history_retry_job(entry)?;
+            job.overwrite_mode = overwrite_mode_for(settings.overwrite_mode);
+            jobs.push(job);
+        }
+        cfb_download::validate_jobs(&jobs).map_err(backend_error)?;
+
+        let config = download_configuration(&settings);
+        let global_network = self.network_configuration(&settings).await;
+        let mut prepared = Vec::with_capacity(jobs.len());
+        for job in jobs {
             let route_key = self
                 .providers
                 .route_key_for_url(job.source_url())
@@ -1138,7 +1149,7 @@ impl AppState {
             let checksum_store = Arc::new(ChecksumManifestStore::new(
                 self.data_directory.join("checksums.json"),
             ));
-            let manager = DownloadManager::new(config, Some(checksum_store))
+            let manager = DownloadManager::new(config.clone(), Some(checksum_store))
                 .with_global_limits(self.global_limits())
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
@@ -1151,25 +1162,21 @@ impl AppState {
             } else {
                 Arc::new(manager)
             };
-            let control = manager.control();
-            {
-                let mut state = self.backend.lock().await;
-                if retry_is_blocked(
-                    state.controls.contains_key(id),
-                    state.queue.get(id).map(|job| job.status),
-                ) {
-                    return Err(AppError::Validation(format!(
-                        "Download {id} is already active."
-                    )));
-                }
-                prune_transfer_queue(&mut state.queue);
-                ensure_transfer_queue_capacity(
-                    state.queue.len(),
-                    usize::from(!state.queue.contains_key(id)),
-                )?;
+            prepared.push((job, manager));
+        }
+
+        // Commit the selection together so an invalid entry cannot start a partial batch.
+        let mut committed = Vec::with_capacity(prepared.len());
+        {
+            let mut state = self.backend.lock().await;
+            for (job, manager) in prepared {
+                let control = manager.control();
                 state.queue.insert(job.id.clone(), transfer_job(&job));
                 state.controls.insert(job.id.clone(), control.clone());
+                committed.push((job, manager, control));
             }
+        }
+        for (job, manager, control) in committed {
             spawn_download(Arc::clone(self), sink.clone(), manager, job, control);
         }
         Ok(self.queue().await)
@@ -4287,6 +4294,28 @@ mod app_regression_tests {
         assert!(!retry_is_blocked(false, Some(DownloadJobStatus::Completed)));
     }
 
+    #[tokio::test]
+    async fn retry_batch_with_missing_entry_does_not_queue_an_earlier_valid_entry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = Arc::new(AppState::for_test(&directory)?);
+        let destination = directory.join("report.bin");
+        let mut entry = DownloadHistoryEntry::new("report.bin", destination.to_string_lossy());
+        entry.source_url = "http://127.0.0.1:9/report.bin".to_owned();
+        entry.status = DownloadStatus::Paused;
+        state.history.upsert(&entry).await?;
+        let (sink, _receiver) = EventSink::new(egui::Context::default());
+
+        let error = state
+            .retry_history(&[entry.id, "missing".into()], sink)
+            .await;
+
+        assert!(matches!(error, Err(AppError::NotFound(_))));
+        assert!(state.queue().await.is_empty());
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
     #[test]
     fn provider_load_context_only_enables_configured_flaresolverr() {
         let network = NetworkConfiguration::default();
@@ -4337,6 +4366,15 @@ mod app_regression_tests {
         assert_eq!(shares.shares[0].name, "Family");
         assert_eq!(shares.shares[0].key, "https://mega.nz/folder/a#b");
         assert_eq!(shares.active_share_id, shares.shares[0].id);
+    }
+
+    #[test]
+    fn legacy_public_folders_can_have_a_share_named_shares() -> Result<(), serde_json::Error> {
+        let shares = parse_saved_shares(r#"{"shares":"https://example.com/folder/"}"#)?;
+        assert_eq!(shares.shares.len(), 1);
+        assert_eq!(shares.shares[0].name, "shares");
+        assert_eq!(shares.shares[0].key, "https://example.com/folder/");
+        Ok(())
     }
 
     #[test]
