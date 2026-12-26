@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::model::{ComparisonRow, FileNode, NodeKind, SyncDifference};
 
-/// Windows paths compare case-insensitively and may mix separators.
+/// Cloud paths may mix separators, but their case is part of their identity.
 fn normalize_path(value: &str) -> String {
     let mut collapsed = String::with_capacity(value.len());
     for character in value.replace('\\', "/").chars() {
@@ -13,12 +13,11 @@ fn normalize_path(value: &str) -> String {
         }
         collapsed.push(character);
     }
-    let trimmed = if collapsed.len() > 1 {
+    if collapsed.len() > 1 {
         collapsed.trim_end_matches('/').to_owned()
     } else {
         collapsed
-    };
-    trimmed.to_lowercase()
+    }
 }
 
 fn join_path(prefix: &str, name: &str) -> String {
@@ -168,6 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn keeps_changed_files_with_a_distinct_cloud_path_case() {
+        let nodes = [
+            file("/Reports/Item.txt", "Item.txt"),
+            file("/Reports/item.txt", "item.txt"),
+        ];
+        let result = changed_only_tree(
+            &nodes,
+            &[plan_row(
+                "/Reports/Item.txt",
+                SyncPlanAction::Overwrite,
+                SyncDifference::UpToDate,
+            )],
+            true,
+        );
+        assert_eq!(ids(&result), ["/Reports/item.txt"]);
+    }
+
+    #[test]
     fn rebuilds_share_relative_paths_for_synthetic_preview_ids() {
         let nodes = [folder(
             "cloud-root",
@@ -197,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_paths_case_insensitively_like_the_windows_filesystem() {
+    fn matches_mixed_separators_in_cloud_paths() {
         let nodes = [folder(
             "cloud-root",
             "Share",
@@ -213,7 +230,7 @@ mod tests {
         let result = changed_only_tree(
             &nodes,
             &[plan_row(
-                "/photos/IMG_2041.JPG",
+                "/Photos\\IMG_2041.jpg",
                 SyncPlanAction::Overwrite,
                 SyncDifference::UpToDate,
             )],
