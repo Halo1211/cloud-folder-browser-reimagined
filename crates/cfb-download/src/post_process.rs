@@ -45,6 +45,9 @@ pub async fn process_download(
             message: String::new(),
         });
     }
+    if cancellation.is_cancelled() {
+        return Err(PostProcessingError::Cancelled);
+    }
 
     let mut repaired = false;
     let par2_tool = config.par2_tool.clone().or_else(|| find_in_path("par2"));
@@ -83,6 +86,18 @@ pub async fn process_download(
         });
     }
 
+    if extension != "zip" && config.archive_tool.is_none() {
+        let skipped = "Archive extraction skipped: configure an archive tool for RAR/7z files.";
+        return Ok(PostProcessingResult {
+            processed: repaired,
+            message: if repaired {
+                format!("PAR2 recovery completed. {skipped}")
+            } else {
+                skipped.to_owned()
+            },
+        });
+    }
+
     let destination = extraction_directory(downloaded_path);
     let destination = tokio::task::spawn_blocking({
         let destination = destination.clone();
@@ -114,14 +129,6 @@ pub async fn process_download(
             message: format!("Archive extracted to {}", destination.display()),
         });
     }
-    if extension != "zip" {
-        return Ok(PostProcessingResult {
-            processed: false,
-            message: "Archive extraction skipped: configure an archive tool for RAR/7z files."
-                .to_owned(),
-        });
-    }
-
     let archive_path = downloaded_path.to_path_buf();
     let extraction_path = destination.clone();
     let password = config.archive_password.clone();
@@ -354,9 +361,25 @@ fn extract_zip_safely(
             create_directories_safely(&root, parent)?;
         }
         reject_reparse_points(&root, &target)?;
-        let mut output = File::create(&target)?;
-        copy_entry_cancellable(&mut entry, &mut output, cancellation)?;
-        output.flush()?;
+        let temporary = target.with_file_name(format!(".cfb-extract-{}.tmp", uuid::Uuid::new_v4()));
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let written = copy_entry_cancellable(&mut entry, &mut output, cancellation)
+            .and_then(|()| output.flush().map_err(PostProcessingError::from));
+        drop(output);
+        let committed = written.and_then(|()| {
+            if cancellation.is_cancelled() {
+                return Err(PostProcessingError::Cancelled);
+            }
+            std::fs::rename(&temporary, &target)?;
+            Ok(())
+        });
+        if committed.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        committed?;
     }
     Ok(())
 }
@@ -695,5 +718,68 @@ mod tests {
             extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new());
 
         assert!(matches!(result, Err(PostProcessingError::PasswordRequired)));
+    }
+
+    #[tokio::test]
+    async fn a_damaged_zip_entry_preserves_an_existing_extracted_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let archive_path = root.path().join("damaged.zip");
+        let mut writer = ZipWriter::new(File::create(&archive_path)?);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("entry.txt", options)?;
+        let contents = b"new file contents to validate";
+        writer.write_all(contents)?;
+        writer.finish()?;
+        let mut damaged = std::fs::read(&archive_path)?;
+        let byte = damaged
+            .windows(contents.len())
+            .position(|window| window == contents)
+            .ok_or("stored ZIP entry should contain the original text")?;
+        damaged[byte] = b'X';
+        std::fs::write(&archive_path, damaged)?;
+        let destination = prepare_extraction_directory(&root.path().join("out"))?;
+        let existing = destination.join("entry.txt");
+        std::fs::write(&existing, b"previous file")?;
+
+        let result =
+            extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new());
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&existing)?, b"previous file");
+        assert_eq!(std::fs::read_dir(&destination)?.count(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn skipping_unsupported_archive_does_not_create_an_extraction_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("archive.rar");
+        let config = DownloadConfig {
+            archive_post_processing_enabled: true,
+            ..DownloadConfig::default()
+        };
+        let result = process_download(&path, &config, &CancellationToken::new()).await?;
+        assert!(!result.processed);
+        assert!(!root.path().join("archive").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_post_processing_does_not_create_an_extraction_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("archive.zip");
+        let config = DownloadConfig {
+            archive_post_processing_enabled: true,
+            ..DownloadConfig::default()
+        };
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let result = process_download(&path, &config, &cancellation).await;
+        assert!(matches!(result, Err(PostProcessingError::Cancelled)));
+        assert!(!root.path().join("archive").exists());
+        Ok(())
     }
 }

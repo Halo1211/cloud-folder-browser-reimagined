@@ -515,6 +515,16 @@ pub fn validate_jobs(jobs: &[DownloadJob]) -> Result<(), DownloadError> {
                 validate_target_path(path)?;
             }
         }
+        match std::fs::metadata(destination) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(DownloadError::InvalidJob(
+                    "download destination is not a regular file".into(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         if destinations
             .iter()
             .any(|existing| current.overlaps(existing))
@@ -2877,6 +2887,26 @@ mod tests {
             validate_jobs(&[first, second]),
             Err(DownloadError::InvalidJob(_))
         ));
+    }
+
+    #[test]
+    fn existing_directory_is_rejected_as_a_download_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("report.bin");
+        std::fs::create_dir(&destination)?;
+        let job = DownloadJob::http(
+            "job",
+            "report.bin",
+            "https://example.test/report.bin",
+            &destination,
+            Some(10),
+        );
+        assert!(matches!(
+            validate_jobs(&[job]),
+            Err(DownloadError::InvalidJob(_))
+        ));
+        Ok(())
     }
 
     #[test]

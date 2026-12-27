@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -202,6 +203,12 @@ fn now_utc() -> DateTime<Utc> {
     Utc::now()
 }
 
+pub(crate) fn normalized_history_id(id: &str) -> String {
+    uuid::Uuid::parse_str(id)
+        .unwrap_or_else(|_| uuid::Uuid::new_v4())
+        .to_string()
+}
+
 #[derive(Debug, Error)]
 pub enum DownloadHistoryError {
     #[error("download history file operation failed: {0}")]
@@ -368,9 +375,7 @@ impl DownloadHistoryStore {
         let mut normalized = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut clone = entry.clone();
-            if uuid::Uuid::parse_str(&clone.id).is_err() {
-                clone.id = uuid::Uuid::new_v4().to_string();
-            }
+            clone.id = normalized_history_id(&clone.id);
             clone.updated_utc = Utc::now();
             match updated.iter_mut().find(|existing| existing.id == clone.id) {
                 Some(existing) => {
@@ -430,13 +435,22 @@ impl DownloadHistoryStore {
                 return Ok(());
             }
         };
-        let mut entries = Vec::new();
+        let mut entries: Vec<DownloadHistoryEntry> = Vec::new();
+        let mut indices: HashMap<String, usize> = HashMap::new();
         for persisted in persisted.into_iter().flatten() {
-            entries.push(self.to_entry(persisted));
-        }
-        for entry in &mut entries {
+            let mut entry = self.to_entry(persisted);
             if entry.status == DownloadStatus::Downloading {
                 entry.status = DownloadStatus::Paused;
+            }
+            match indices.get(&entry.id) {
+                Some(&index) if entries[index].updated_utc <= entry.updated_utc => {
+                    entries[index] = entry;
+                }
+                Some(_) => {}
+                None => {
+                    indices.insert(entry.id.clone(), entries.len());
+                    entries.push(entry);
+                }
             }
         }
         state.entries = Some(entries);
@@ -469,11 +483,7 @@ impl DownloadHistoryStore {
                 ),
         );
         DownloadHistoryEntry {
-            id: if uuid::Uuid::parse_str(&persisted.id).is_err() {
-                uuid::Uuid::new_v4().to_string()
-            } else {
-                persisted.id
-            },
+            id: normalized_history_id(&persisted.id),
             cloud_service: persisted.cloud_service,
             file_name: persisted.file_name,
             cloud_path: persisted.cloud_path,
@@ -571,6 +581,28 @@ async fn replace_file(source: &Path, destination: &Path) -> Result<(), std::io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn equivalent_guid_spellings_update_the_same_history_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("history.json");
+        let id = "abcdef12-3456-7890-abcd-ef1234567890";
+        tokio::fs::write(
+            &path,
+            serde_json::json!([{"Id": id.to_uppercase(), "FileName": "old.bin"}]).to_string(),
+        )
+        .await?;
+        let store = DownloadHistoryStore::new(path);
+        let mut updated = DownloadHistoryEntry::new("new.bin", "new.bin");
+        updated.id = id.to_owned();
+        store.upsert(&updated).await?;
+        let entries = store.get_all().await?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(entries[0].file_name, "new.bin");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn unknown_status_does_not_discard_other_history_entries() {

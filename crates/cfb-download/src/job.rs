@@ -135,11 +135,7 @@ impl DownloadJob {
         expected_size: Option<u64>,
     ) -> Self {
         let id = id.into();
-        let history_id = if uuid::Uuid::parse_str(&id).is_ok() {
-            id.clone()
-        } else {
-            uuid::Uuid::new_v4().to_string()
-        };
+        let history_id = crate::history::normalized_history_id(&id);
         let (cloud_service, effective_route_id, effective_route_name) =
             if matches!(&source, DownloadSource::Mega(_)) {
                 (1, "mega-native".to_owned(), "MEGA native".to_owned())
