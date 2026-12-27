@@ -12,7 +12,9 @@ pub use job::{
     DownloadReport, DownloadSource, MegaDownloadSource, OverwriteMode,
 };
 pub use limits::GlobalLimits;
-pub use manager::{DownloadControl, DownloadError, DownloadManager, validate_jobs};
+pub use manager::{
+    DownloadControl, DownloadError, DownloadManager, TransferDestination, validate_jobs,
+};
 pub use post_process::{PostProcessingError, PostProcessingResult, find_par2, process_download};
 
 #[cfg(test)]
@@ -1592,6 +1594,64 @@ mod tests {
             DownloadStatus::Completed
         );
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn completed_history_does_not_skip_the_same_job_at_a_new_destination() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/file"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("data"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let directory = TempDir::new().unwrap();
+        let history = std::sync::Arc::new(DownloadHistoryStore::new(
+            directory.path().join("history.json"),
+        ));
+        let mut job = DownloadJob::http(
+            "renamed",
+            "old.bin",
+            format!("{}/file", server.uri()),
+            directory.path().join("old.bin"),
+            Some(4),
+        );
+        let manager =
+            DownloadManager::new(DownloadConfig::default(), None).with_history_store(history);
+        let (events, _receiver) = mpsc::channel(32);
+        assert_eq!(
+            manager
+                .run(vec![job.clone()], events)
+                .await
+                .unwrap()
+                .completed,
+            1
+        );
+
+        let new_path = directory.path().join("renamed.bin");
+        job.file_name = "renamed.bin".into();
+        job.save_path = new_path.to_string_lossy().into_owned();
+        let (events, _receiver) = mpsc::channel(32);
+        assert_eq!(manager.run(vec![job], events).await.unwrap().completed, 1);
+        assert_eq!(std::fs::read(new_path).unwrap(), b"data");
+    }
+
+    #[test]
+    fn validates_that_jobs_have_distinct_ids() {
+        let directory = TempDir::new().unwrap();
+        let jobs = ["first.bin", "second.bin"].map(|name| {
+            DownloadJob::http(
+                "same-job",
+                name,
+                format!("https://example.com/{name}"),
+                directory.path().join(name),
+                None,
+            )
+        });
+        assert!(matches!(
+            validate_jobs(&jobs),
+            Err(DownloadError::InvalidJob(_))
+        ));
     }
 
     #[tokio::test]

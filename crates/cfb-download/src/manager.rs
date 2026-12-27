@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     future::Future,
     io::{Read, Write},
@@ -289,13 +289,19 @@ impl DownloadManager {
         let mut pending = Vec::new();
         for job in jobs {
             let already_complete = match completed.get(job.history_id()) {
-                Some((path, size)) => match fs::metadata(path).await {
-                    Ok(metadata) => {
-                        metadata.is_file() && size.is_none_or(|expected| metadata.len() == expected)
+                Some((path, size)) if path_equal(path, Path::new(&job.save_path)) => {
+                    match fs::metadata(path).await {
+                        Ok(metadata) => {
+                            metadata.is_file()
+                                && size.is_none_or(|expected| metadata.len() == expected)
+                                && job
+                                    .expected_size
+                                    .is_none_or(|expected| metadata.len() == expected)
+                        }
+                        Err(_) => false,
                     }
-                    Err(_) => false,
-                },
-                None => false,
+                }
+                _ => false,
             };
             if already_complete {
                 skipped += 1;
@@ -442,8 +448,42 @@ impl Drop for RunStartedReset<'_> {
     }
 }
 
+/// The output and working files used by a download, including segment names.
+pub struct TransferDestination {
+    paths: Vec<(PathBuf, bool)>,
+}
+
+impl From<&DownloadJob> for TransferDestination {
+    fn from(job: &DownloadJob) -> Self {
+        let output = PathBuf::from(&job.save_path);
+        let partial = partial_path(&output);
+        let is_mega = matches!(&job.source, DownloadSource::Mega(_));
+        let artifacts = transfer_artifact_paths(&output, is_mega);
+        let mut paths = vec![(output, false)];
+        paths.extend(artifacts.into_iter().map(|path| (path, false)));
+        if is_mega {
+            paths.push((suffix_path(&partial, ".encrypted"), true));
+        }
+        paths.push((partial, true));
+        Self { paths }
+    }
+}
+
+impl TransferDestination {
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.paths.iter().any(|(candidate, wildcard)| {
+            other.paths.iter().any(|(existing, existing_wildcard)| {
+                paths_conflict(candidate, *wildcard, existing, *existing_wildcard)
+            })
+        })
+    }
+}
+
 pub fn validate_jobs(jobs: &[DownloadJob]) -> Result<(), DownloadError> {
-    let mut destinations = Vec::<(PathBuf, bool)>::new();
+    let mut destinations = Vec::with_capacity(jobs.len());
+    let mut job_ids = HashSet::with_capacity(jobs.len());
+    let mut history_ids = HashSet::with_capacity(jobs.len());
     for job in jobs {
         if job.id.trim().is_empty() || job.file_name.trim().is_empty() {
             return Err(DownloadError::InvalidJob(
@@ -455,42 +495,35 @@ pub fn validate_jobs(jobs: &[DownloadJob]) -> Result<(), DownloadError> {
                 "expected file size is outside the supported range".to_owned(),
             ));
         }
+        if !job_ids.insert(job.id.as_str()) || !history_ids.insert(job.history_id()) {
+            return Err(DownloadError::InvalidJob(
+                "download job IDs must be unique".into(),
+            ));
+        }
         host_key(job.source_url())?;
-        let destination = PathBuf::from(&job.save_path);
+        let destination = Path::new(&job.save_path);
         if destination.as_os_str().is_empty() || !destination.is_absolute() {
             return Err(DownloadError::InvalidJob(
                 "destination path must be absolute and non-empty".to_owned(),
             ));
         }
-        validate_target_path(&destination)?;
-        let is_mega = matches!(&job.source, DownloadSource::Mega(_));
-        let artifacts = transfer_artifact_paths(&destination, is_mega);
-        for path in std::iter::once(&destination).chain(artifacts.iter()) {
-            validate_target_path(path)?;
+        let current = TransferDestination::from(job);
+        for (path, is_segment_prefix) in &current.paths {
+            if *is_segment_prefix {
+                validate_existing_segment_paths(path)?;
+            } else {
+                validate_target_path(path)?;
+            }
         }
-        validate_existing_segment_paths(&partial_path(&destination))?;
-        if is_mega {
-            validate_existing_segment_paths(&suffix_path(
-                &partial_path(&destination),
-                ".encrypted",
-            ))?;
-        }
-        let mut current = vec![(destination.clone(), false)];
-        current.extend(artifacts.into_iter().map(|path| (path, false)));
-        current.push((partial_path(&destination), true));
-        if is_mega {
-            current.push((suffix_path(&partial_path(&destination), ".encrypted"), true));
-        }
-        if current.iter().any(|(candidate, wildcard)| {
-            destinations.iter().any(|(existing, existing_wildcard)| {
-                paths_conflict(candidate, *wildcard, existing, *existing_wildcard)
-            })
-        }) {
+        if destinations
+            .iter()
+            .any(|existing| current.overlaps(existing))
+        {
             return Err(DownloadError::InvalidJob(
                 "download destinations or transfer artifacts overlap".to_owned(),
             ));
         }
-        destinations.extend(current);
+        destinations.push(current);
     }
     Ok(())
 }
