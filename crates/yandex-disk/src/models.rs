@@ -95,6 +95,10 @@ pub struct FilesResourceList {
 /// Resource listings and pagination information.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResourceList {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub resource_type: Option<ResourceType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,6 +142,9 @@ impl<'de> Deserialize<'de> for ResourceList {
 
         #[derive(Deserialize, Default)]
         struct Helper {
+            #[serde(rename = "type")]
+            resource_type: Option<ResourceType>,
+            size: Option<i64>,
             sort: Option<String>,
             public_key: Option<String>,
             path: Option<String>,
@@ -173,6 +180,8 @@ impl<'de> Deserialize<'de> for ResourceList {
             embedded_items
         };
         Ok(Self {
+            resource_type: value.resource_type,
+            size: value.size,
             sort: value.sort,
             public_key: value.public_key,
             path: value.path,

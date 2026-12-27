@@ -2819,6 +2819,38 @@ async fn yandex_provider_uses_root_path_when_listing_omits_it() {
 }
 
 #[tokio::test]
+async fn yandex_public_file_uses_the_download_link_endpoint() {
+    let server = LoopbackServer::start(|req: &LoopbackRequest| {
+        let body = if req.target.contains("/resources/download?") {
+            r#"{"href":"https://dl.example/report.bin","method":"GET"}"#
+        } else {
+            r#"{"name":"report.bin","path":"/","type":"file","size":42,"public_url":"https://yadi.sk/d/example"}"#
+        };
+        LoopbackResponse::new(200, body.as_bytes().to_vec())
+            .header("Content-Type", "application/json")
+    });
+    let client = yandex_disk::RestClient::with_base_url("", &server.base_url)
+        .unwrap_or_else(|error| panic!("Yandex client: {error}"));
+    let result = YandexPublicFolderProvider::with_client(client)
+        .load(
+            &CloudProviderLoadContext::default(),
+            "https://yadi.sk/d/example",
+            None,
+            &token(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("Public file: {error}"));
+    assert_eq!(result.folder.files.len(), 1);
+    let file = &result.folder.files[0];
+    assert_eq!(file.path, "/report.bin");
+    assert_eq!(file.size, 42);
+    assert_eq!(
+        file.public_url.as_deref(),
+        Some("https://dl.example/report.bin")
+    );
+}
+
+#[tokio::test]
 async fn yandex_provider_keeps_resource_names_verbatim() {
     let server = LoopbackServer::start(|_req: &LoopbackRequest| {
         LoopbackResponse::new(

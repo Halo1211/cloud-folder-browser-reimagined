@@ -120,6 +120,43 @@ impl CloudFolderProviderV2 for YandexPublicFolderProvider {
             let public_key = source.as_str();
             let first = get_page(&client, public_key, None, 0, cancellation).await?;
             let mut root = folder_from_resource_list(&first, public_key, &source);
+            if first.resource_type == Some(ResourceType::File) {
+                let name = first
+                    .name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or_else(|| {
+                        ProviderError::invalid_data(
+                            "Yandex Disk returned a public file without a name",
+                        )
+                    })?;
+                let link = tokio::select! {
+                    _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                    result = client.get_public_resource_download_link(public_key, None) => result.map_err(ProviderError::from)?,
+                };
+                let url = link
+                    .href
+                    .and_then(|href| Url::parse(&href).ok())
+                    .filter(|url| matches!(url.scheme(), "https" | "http"))
+                    .ok_or_else(|| {
+                        ProviderError::invalid_data("Yandex Disk returned no usable download link")
+                    })?;
+                let size = first.size.filter(|size| *size >= 0);
+                let mut file =
+                    CloudFile::new(name, root.created, root.modified, size.unwrap_or_default());
+                file.path = format!("/{name}");
+                file.public_url = Some(url.to_string());
+                file.has_known_size = size.is_some();
+                root.path = "/".to_owned();
+                root.is_single_file_share = true;
+                root.size_top_directory_only = file.size;
+                root.add_file(file);
+                root.calculate_folder_size();
+                if let Some(report) = &progress {
+                    report(2);
+                }
+                return Ok(ProviderLoad::new(root));
+            }
             let mut seen_paths = HashSet::from([root.path.clone()]);
             append_pages(
                 &client,
