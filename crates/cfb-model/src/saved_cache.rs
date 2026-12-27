@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::checksum::{remove_file_quietly, temporary_path_for};
@@ -18,23 +19,99 @@ use crate::error::ModelError;
 use crate::folder::CloudFolder;
 use crate::paths::get_hash_string;
 
+const MAX_FOLDER_DEPTH: usize = 1024;
+const MAX_JSON_DEPTH: usize = 2 * MAX_FOLDER_DEPTH + 8;
+const FAST_PATH_JSON_DEPTH: usize = 112;
+const DEEP_TREE_STACK_BYTES: usize = 32 * 1024 * 1024;
+
 /// Serializes a folder tree (C# `SavedFolderCache.Serialize`).
 pub fn serialize(folder: &CloudFolder) -> Result<String, ModelError> {
-    Ok(serde_json::to_string(folder)?)
+    let mut pending = vec![(folder, 0)];
+    let mut max_depth = 0;
+    while let Some((folder, depth)) = pending.pop() {
+        if depth > MAX_FOLDER_DEPTH {
+            return Err(depth_error());
+        }
+        max_depth = max_depth.max(depth);
+        pending.extend(folder.subfolders.iter().map(|child| (child, depth + 1)));
+    }
+    let encode = || Ok(serde_json::to_string(folder)?);
+    if 2 * max_depth + 4 >= FAST_PATH_JSON_DEPTH {
+        with_deep_tree_stack(encode)
+    } else {
+        encode()
+    }
 }
 
 /// Deserializes and validates a saved tree; a JSON `null` document
 /// yields `None` (C# `SavedFolderCache.Deserialize`).
 pub fn deserialize(json: &str) -> Result<Option<CloudFolder>, ModelError> {
-    let value: Value = serde_json::from_str(json)?;
+    let mut depth = 0usize;
+    let mut max_depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for byte in json.bytes() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_JSON_DEPTH {
+                    return Err(depth_error());
+                }
+                max_depth = max_depth.max(depth);
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if max_depth >= FAST_PATH_JSON_DEPTH {
+        with_deep_tree_stack(|| decode(json, true))
+    } else {
+        decode(json, false)
+    }
+}
+
+fn decode(json: &str, deep: bool) -> Result<Option<CloudFolder>, ModelError> {
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    if deep {
+        deserializer.disable_recursion_limit();
+    }
+    let value = Value::deserialize(&mut deserializer)?;
+    deserializer.end()?;
     if value.is_null() {
         return Ok(None);
     }
     reject_unsupported_types(&value)?;
-    validate_folder(&value)?;
+    validate_folder(&value, 0)?;
     let mut value = value;
     fill_missing_top_directory_sizes(&mut value);
     Ok(Some(serde_json::from_value(value)?))
+}
+
+fn depth_error() -> ModelError {
+    ModelError::InvalidInput("Saved folder tree exceeds the supported depth.".into())
+}
+
+fn with_deep_tree_stack<T: Send>(
+    operation: impl FnOnce() -> Result<T, ModelError> + Send,
+) -> Result<T, ModelError> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(DEEP_TREE_STACK_BYTES)
+            .spawn_scoped(scope, operation)?
+            .join()
+            .map_err(|_| std::io::Error::other("saved folder cache worker terminated"))?
+    })
 }
 
 /// The C# JSON constructor initializes `SizeTopDirectoryOnly` from `Size`;
@@ -71,10 +148,11 @@ pub fn save(folder: &CloudFolder, cache_directory: &Path) -> Result<PathBuf, Mod
         .as_deref()
         .filter(|text| !text.trim().is_empty())
         .ok_or(ModelError::MissingSourceUrl)?;
-    std::fs::create_dir_all(cache_directory)?;
+    let json = serialize(folder)?;
     let cache_path = cache_file_path(cache_directory, original);
+    let _writer = crate::persistence::lock_for_write(&cache_path)?;
     let temporary_path = temporary_path_for(&cache_path);
-    let result = std::fs::write(&temporary_path, serialize(folder)?)
+    let result = std::fs::write(&temporary_path, json)
         .and_then(|()| std::fs::rename(&temporary_path, &cache_path));
     if result.is_err() {
         remove_file_quietly(&temporary_path);
@@ -144,7 +222,10 @@ fn reject_unsupported_types(value: &Value) -> Result<(), ModelError> {
     }
 }
 
-fn validate_folder(value: &Value) -> Result<(), ModelError> {
+fn validate_folder(value: &Value, depth: usize) -> Result<(), ModelError> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(depth_error());
+    }
     let object = value.as_object().ok_or(ModelError::InvalidSavedFolder)?;
 
     // Name may be empty (C# only rejects null) but must be a string when present.
@@ -174,7 +255,7 @@ fn validate_folder(value: &Value) -> Result<(), ModelError> {
         None => {}
         Some(Value::Array(subfolders)) => {
             for child in subfolders {
-                validate_folder(child)?;
+                validate_folder(child, depth + 1)?;
             }
         }
         Some(_) => return Err(ModelError::InvalidSavedFolder),

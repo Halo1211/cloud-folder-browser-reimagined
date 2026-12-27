@@ -262,6 +262,19 @@ fn checksum_manifest_distinguishes_file_names_that_differ_by_case() -> Result<()
 }
 
 #[test]
+fn warmed_manifest_reader_sees_updates_from_another_store() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let manifest = root.path().join("checksums.json");
+    let payload = root.path().join("payload.bin");
+    std::fs::write(&payload, "content")?;
+    let reader = ChecksumManifestStore::new(&manifest);
+    assert!(reader.find(&payload)?.is_none());
+    ChecksumManifestStore::new(manifest).record_file(&payload)?;
+    assert_eq!(reader.verify_file(&payload)?, Some(true));
+    Ok(())
+}
+
+#[test]
 fn checksum_failed_replacement_keeps_previous_baseline() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let file = root.path().join("payload.bin");

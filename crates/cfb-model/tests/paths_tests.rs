@@ -20,6 +20,18 @@ fn safe_download_path_rejects_parent_traversal() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_literal_backslash_at_the_end_of_a_unix_root_is_preserved() -> Result<(), Box<dyn Error>> {
+    let base = TempDir::new()?;
+    let root = base.path().join("with-backslash\\");
+    assert_eq!(
+        get_safe_download_path(&root, "/file.txt")?,
+        root.join("file.txt")
+    );
+    Ok(())
+}
+
+#[test]
 fn safe_download_path_normalizes_reserved_windows_name() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let result = get_safe_download_path(root.path(), "/folder/CON.txt")?;

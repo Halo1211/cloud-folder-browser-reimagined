@@ -215,6 +215,32 @@ fn saved_cache_rejects_non_json_garbage() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn saved_cache_round_trips_the_provider_depth_limit() -> Result<(), Box<dyn Error>> {
+    let mut folder = nested_root();
+    for depth in 0..1023 {
+        folder = CloudFolder {
+            name: format!("level {depth}"),
+            subfolders: vec![folder],
+            ..CloudFolder::default()
+        };
+    }
+    let json = saved_cache::serialize(&folder)?;
+    let restored = saved_cache::deserialize(&json)?.ok_or("expected the restored tree")?;
+    assert_eq!(restored.iter_files().count(), folder.iter_files().count());
+    assert_eq!(restored.name, folder.name);
+    Ok(())
+}
+
+#[test]
+fn saved_cache_rejects_nesting_above_its_parse_budget() {
+    let json = format!("{}null{}", "[".repeat(2200), "]".repeat(2200));
+    assert!(matches!(
+        saved_cache::deserialize(&json),
+        Err(cfb_model::ModelError::InvalidInput(_))
+    ));
+}
+
+#[test]
 fn saved_cache_directory_at_file_path_is_an_error() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let url = "https://example.invalid/cache-path-conflict";

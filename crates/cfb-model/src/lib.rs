@@ -7,6 +7,7 @@ pub mod checksum;
 pub mod error;
 pub mod folder;
 pub mod paths;
+pub mod persistence;
 pub mod saved_cache;
 pub mod sync;
 
@@ -18,5 +19,5 @@ pub use folder::{
 };
 pub use sync::{
     SyncDifference, SyncPlanAction, SyncPlanBuilder, SyncPlanItem, SyncPlanProgress, apply_plan,
-    build_sync_plan, build_sync_plan_simple,
+    build_sync_plan, build_sync_plan_cancellable, build_sync_plan_simple,
 };

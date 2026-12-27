@@ -3,7 +3,7 @@
 //!
 //! The C# store is async and serializes access with a semaphore; this
 //! port is synchronous (callers may wrap it in `spawn_blocking`) and
-//! guards its lazily loaded cache with a `Mutex`. Behaviour is kept:
+//! coordinates writes through a separate lock file. Behaviour is kept:
 //! entries are snapshots, a failed write never publishes an unstored
 //! baseline, corrupt manifests are preserved aside and treated as
 //! empty, and invalid stored paths never hide valid entries.
@@ -11,15 +11,12 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::ModelError;
-
-static MANIFEST_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// One recorded file checksum (C# `ChecksumManifestEntry`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,10 +52,20 @@ impl Default for ChecksumManifestEntry {
 /// Streams a file through SHA-256 and returns upper-case hex
 /// (C# `ChecksumManifestStore.ComputeSha256Async`).
 pub fn compute_sha256_file(path: &Path) -> Result<String, ModelError> {
+    compute_sha256_with_cancel(path, &|| false)
+}
+
+fn compute_sha256_with_cancel(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, ModelError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 128 * 1024];
     loop {
+        if cancelled() {
+            return Err(ModelError::Cancelled);
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -76,14 +83,12 @@ pub fn compute_sha256_file(path: &Path) -> Result<String, ModelError> {
 /// Persistent `path -> SHA-256` baseline store backed by one JSON file.
 pub struct ChecksumManifestStore {
     file_path: PathBuf,
-    entries: Mutex<Option<HashMap<String, ChecksumManifestEntry>>>,
 }
 
 impl ChecksumManifestStore {
     pub fn new(file_path: impl Into<PathBuf>) -> Self {
         Self {
             file_path: file_path.into(),
-            entries: Mutex::new(None),
         }
     }
 
@@ -110,9 +115,7 @@ impl ChecksumManifestStore {
     /// Finds the baseline for `path`, returning an independent snapshot.
     pub fn find(&self, path: &Path) -> Result<Option<ChecksumManifestEntry>, ModelError> {
         let key = normalize_key(path)?;
-        let mut guard = self.lock_entries()?;
-        let entries = self.ensure_loaded(&mut guard)?;
-        Ok(entries.get(&key).cloned())
+        Ok(self.load_from_disk()?.remove(&key))
     }
 
     /// Hashes `path`, records the baseline and persists it. The new
@@ -130,14 +133,10 @@ impl ChecksumManifestStore {
 
         // Multiple download runs can hold separate stores for the same file.
         // Keep the read, merge and atomic write together across those stores.
-        let _writer = MANIFEST_WRITE_LOCK.lock().map_err(|_| {
-            ModelError::InvalidInput("checksum manifest write lock poisoned".to_owned())
-        })?;
-        let mut guard = self.lock_entries()?;
+        let _writer = crate::persistence::lock_for_write(&self.file_path)?;
         let mut updated = self.load_from_disk()?;
         updated.insert(normalize_key(path)?, entry.clone());
         self.save(&updated)?;
-        *guard = Some(updated);
         Ok(entry)
     }
 
@@ -145,41 +144,11 @@ impl ChecksumManifestStore {
     /// baseline or the file is gone, `Some(false)` on size/hash
     /// mismatch and `Some(true)` when the file matches.
     pub fn verify_file(&self, path: &Path) -> Result<Option<bool>, ModelError> {
-        let Some(entry) = self.find(path)? else {
-            return Ok(None);
-        };
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let metadata = std::fs::metadata(path)?;
-        if i64::try_from(metadata.len()).unwrap_or(i64::MAX) != entry.size {
-            return Ok(Some(false));
-        }
-        let current = compute_sha256_file(path)?;
-        Ok(Some(current.eq_ignore_ascii_case(&entry.sha256)))
+        self.snapshot()?.verify_file(path, &|| false)
     }
 
-    fn lock_entries(
-        &self,
-    ) -> Result<MutexGuard<'_, Option<HashMap<String, ChecksumManifestEntry>>>, ModelError> {
-        self.entries
-            .lock()
-            .map_err(|_| ModelError::InvalidInput("checksum manifest lock poisoned".to_owned()))
-    }
-
-    fn ensure_loaded<'a>(
-        &self,
-        guard: &'a mut MutexGuard<'_, Option<HashMap<String, ChecksumManifestEntry>>>,
-    ) -> Result<&'a mut HashMap<String, ChecksumManifestEntry>, ModelError> {
-        if guard.is_none() {
-            **guard = Some(self.load_from_disk()?);
-        }
-        match guard.as_mut() {
-            Some(entries) => Ok(entries),
-            None => Err(ModelError::InvalidInput(
-                "checksum manifest failed to load".to_owned(),
-            )),
-        }
+    pub(crate) fn snapshot(&self) -> Result<ChecksumManifestSnapshot, ModelError> {
+        Ok(ChecksumManifestSnapshot(self.load_from_disk()?))
     }
 
     fn load_from_disk(&self) -> Result<HashMap<String, ChecksumManifestEntry>, ModelError> {
@@ -203,8 +172,7 @@ impl ChecksumManifestStore {
             }
         };
 
-        // Group by normalized path, keeping the
-        // newest entry per path; unusable paths are skipped.
+        // Keep the newest entry per normalized path and skip unusable paths.
         let mut entries: HashMap<String, ChecksumManifestEntry> = HashMap::new();
         for value in values.into_iter().flatten() {
             if !is_usable_path(&value.path) {
@@ -251,6 +219,32 @@ impl ChecksumManifestStore {
             self.file_path.to_string_lossy()
         ));
         let _ = std::fs::copy(&self.file_path, &backup);
+    }
+}
+
+/// Reads the manifest once for a batch of file comparisons.
+pub(crate) struct ChecksumManifestSnapshot(HashMap<String, ChecksumManifestEntry>);
+
+impl ChecksumManifestSnapshot {
+    pub(crate) fn verify_file(
+        &self,
+        path: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, ModelError> {
+        let Some(entry) = self.0.get(&normalize_key(path)?) else {
+            return Ok(None);
+        };
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if i64::try_from(metadata.len()).unwrap_or(i64::MAX) != entry.size {
+            return Ok(Some(false));
+        }
+        let current = compute_sha256_with_cancel(path, cancelled)?;
+        Ok(Some(current.eq_ignore_ascii_case(&entry.sha256)))
     }
 }
 

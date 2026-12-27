@@ -148,6 +148,18 @@ pub fn normalize_cloud_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+/// Compares local download destinations using the platform's path spelling.
+pub fn destination_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 /// Joins a cloud file path onto a local download root, sanitizing every
 /// segment and guaranteeing the result stays under the root.
 ///
@@ -187,15 +199,7 @@ pub fn get_safe_download_path(root_path: &Path, cloud_path: &str) -> Result<Path
     let root_full_path = std::path::absolute(root_path)?;
     let destination = std::path::absolute(root_full_path.join(&relative))?;
 
-    let root_prefix = format!(
-        "{}{}",
-        root_full_path
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/']),
-        std::path::MAIN_SEPARATOR
-    );
-    let destination_text = destination.to_string_lossy().to_lowercase();
-    if !destination_text.starts_with(&root_prefix.to_lowercase()) {
+    if !destination.starts_with(&root_full_path) {
         return Err(ModelError::UnsafeCloudPath(format!(
             "Cloud file path escapes the download folder: {cloud_path}"
         )));

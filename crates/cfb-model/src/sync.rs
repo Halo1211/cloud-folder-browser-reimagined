@@ -254,16 +254,36 @@ pub fn build_sync_plan(
     verify_sha256: bool,
     builder: SyncPlanBuilder<'_>,
 ) -> Result<Vec<SyncPlanItem>, ModelError> {
+    build_sync_plan_cancellable(
+        checked_folders,
+        mixed_folders,
+        sync_folder_path,
+        skip_matching_files,
+        verify_sha256,
+        builder,
+        || false,
+    )
+}
+
+/// Builds a sync plan with a cancellation predicate checked during traversal and hashing.
+pub fn build_sync_plan_cancellable(
+    checked_folders: &[CloudFolder],
+    mixed_folders: &[CloudFolder],
+    sync_folder_path: &Path,
+    skip_matching_files: bool,
+    verify_sha256: bool,
+    builder: SyncPlanBuilder<'_>,
+    should_cancel: impl Fn() -> bool,
+) -> Result<Vec<SyncPlanItem>, ModelError> {
     let SyncPlanBuilder {
         checksum_store,
         mut progress,
         cancelled,
     } = builder;
 
-    let is_cancelled = |cancelled: &Option<&AtomicBool>| {
-        cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
-    };
-    if is_cancelled(&cancelled) {
+    let is_cancelled =
+        || should_cancel() || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    if is_cancelled() {
         return Err(ModelError::Cancelled);
     }
     if verify_sha256 && checksum_store.is_none() {
@@ -284,7 +304,7 @@ pub fn build_sync_plan(
         .flat_map(CloudFolder::iter_files)
         .chain(mixed_folders.iter().flat_map(|folder| &folder.files));
     for file in files {
-        if is_cancelled(&cancelled) {
+        if is_cancelled() {
             return Err(ModelError::Cancelled);
         }
         push_unique(file, &mut selected_files);
@@ -293,8 +313,9 @@ pub fn build_sync_plan(
     let total = selected_files.len();
     let mut plan: Vec<SyncPlanItem> = Vec::with_capacity(total);
 
+    let mut checksum_snapshot = None;
     for (index, cloud_file) in selected_files.into_iter().enumerate() {
-        if is_cancelled(&cancelled) {
+        if is_cancelled() {
             return Err(ModelError::Cancelled);
         }
         if let Some(callback) = progress.as_mut() {
@@ -304,7 +325,7 @@ pub fn build_sync_plan(
                 current_file: cloud_file.name.clone(),
             });
         }
-        if is_cancelled(&cancelled) {
+        if is_cancelled() {
             return Err(ModelError::Cancelled);
         }
 
@@ -382,11 +403,15 @@ pub fn build_sync_plan(
             continue;
         }
 
-        if verify_sha256 {
-            let verified = match checksum_store {
-                Some(store) => store.verify_file(&local_path)?,
-                None => None,
-            };
+        if verify_sha256 && let Some(store) = checksum_store {
+            if checksum_snapshot.is_none() {
+                checksum_snapshot = Some(store.snapshot()?);
+            }
+            let verified = checksum_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.verify_file(&local_path, &is_cancelled))
+                .transpose()?
+                .flatten();
             match verified {
                 Some(false) => {
                     plan.push(SyncPlanItem::new(
@@ -432,7 +457,7 @@ pub fn build_sync_plan(
         ));
     }
 
-    if is_cancelled(&cancelled) {
+    if is_cancelled() {
         return Err(ModelError::Cancelled);
     }
     if let Some(callback) = progress.as_mut() {
@@ -443,7 +468,7 @@ pub fn build_sync_plan(
         });
     }
 
-    if is_cancelled(&cancelled) {
+    if is_cancelled() {
         return Err(ModelError::Cancelled);
     }
     Ok(plan)

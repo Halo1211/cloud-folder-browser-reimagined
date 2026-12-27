@@ -306,6 +306,9 @@ pub struct CloudFolder {
 
     #[serde(default)]
     pub original_string: Option<String>,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_single_file_share: bool,
 }
 
 impl Default for CloudFolder {
@@ -342,6 +345,7 @@ impl CloudFolder {
             public_decryption_key: None,
             encrypted_url: None,
             original_string: None,
+            is_single_file_share: false,
         }
     }
 

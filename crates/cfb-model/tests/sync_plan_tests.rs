@@ -537,6 +537,36 @@ fn sync_plan_reports_directory_conflict_and_offers_skip() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn comparison_cancellation_is_checked_while_hashing_a_large_file() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let payload = root.path().join("sample.bin");
+    std::fs::write(&payload, vec![42_u8; 1024 * 1024])?;
+    let manifest = ChecksumManifestStore::new(root.path().join("checksums.json"));
+    manifest.record_file(&payload)?;
+    let mut file = CloudFile::new("sample.bin", min_datetime(), min_datetime(), 1024 * 1024);
+    file.path = "/sample.bin".to_owned();
+    let checks = std::cell::Cell::new(0);
+    let result = cfb_model::build_sync_plan_cancellable(
+        &[folder_with(file)],
+        &[],
+        root.path(),
+        false,
+        true,
+        SyncPlanBuilder {
+            checksum_store: Some(&manifest),
+            ..SyncPlanBuilder::default()
+        },
+        || {
+            checks.set(checks.get() + 1);
+            checks.get() == 8
+        },
+    );
+    assert!(matches!(result, Err(cfb_model::ModelError::Cancelled)));
+    assert_eq!(checks.get(), 8);
+    Ok(())
+}
+
+#[test]
 fn sync_plan_item_target_local_path_sanitizes_rename() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let mut file = CloudFile::new("report?.bin", min_datetime(), min_datetime(), 1);
