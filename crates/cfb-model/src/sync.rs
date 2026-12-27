@@ -33,6 +33,7 @@ pub enum SyncDifference {
     ModifiedMismatch,
     ChecksumMismatch,
     Unverified,
+    PathConflict,
 }
 
 /// Progress report emitted while a plan is built
@@ -278,15 +279,15 @@ pub fn build_sync_plan(
             out.push(file.clone());
         }
     };
-    for folder in checked_folders {
-        for file in folder.get_flat_files_list() {
-            push_unique(&file, &mut selected_files);
+    let files = checked_folders
+        .iter()
+        .flat_map(CloudFolder::iter_files)
+        .chain(mixed_folders.iter().flat_map(|folder| &folder.files));
+    for file in files {
+        if is_cancelled(&cancelled) {
+            return Err(ModelError::Cancelled);
         }
-    }
-    for folder in mixed_folders {
-        for file in &folder.files {
-            push_unique(file, &mut selected_files);
-        }
+        push_unique(file, &mut selected_files);
     }
 
     let total = selected_files.len();
@@ -308,16 +309,38 @@ pub fn build_sync_plan(
         }
 
         let local_path = get_safe_download_path(sync_folder_path, &cloud_file.path)?;
-        let metadata = std::fs::metadata(&local_path).ok();
-        let Some(metadata) = metadata.filter(|meta| meta.is_file()) else {
-            plan.push(SyncPlanItem::new(
-                cloud_file,
-                SyncDifference::Missing,
-                SyncPlanAction::Download,
-                "File is missing locally",
-                local_path,
-            ));
-            continue;
+        let metadata = match std::fs::metadata(&local_path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(metadata) => {
+                let reason = if metadata.is_dir() {
+                    "A local directory already exists at this path"
+                } else {
+                    "A local non-regular file already exists at this path"
+                };
+                plan.push(SyncPlanItem::new(
+                    cloud_file,
+                    SyncDifference::PathConflict,
+                    SyncPlanAction::Skip,
+                    reason,
+                    local_path,
+                ));
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                validate_missing_file_parent(&local_path)?;
+                plan.push(SyncPlanItem::new(
+                    cloud_file,
+                    SyncDifference::Missing,
+                    SyncPlanAction::Download,
+                    "File is missing locally",
+                    local_path,
+                ));
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(blocked_target_parent(&local_path));
+            }
+            Err(error) => return Err(error.into()),
         };
 
         // A legitimate empty cloud file has size 0; providers that could
@@ -420,7 +443,33 @@ pub fn build_sync_plan(
         });
     }
 
+    if is_cancelled(&cancelled) {
+        return Err(ModelError::Cancelled);
+    }
     Ok(plan)
+}
+
+fn validate_missing_file_parent(path: &Path) -> Result<(), ModelError> {
+    // Windows may report a missing child even when an ancestor is a file.
+    for parent in path.ancestors().skip(1) {
+        match std::fs::metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => return Ok(()),
+            Ok(_) => return Err(blocked_target_parent(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(blocked_target_parent(path));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn blocked_target_parent(path: &Path) -> ModelError {
+    ModelError::InvalidInput(format!(
+        "A local file blocks the parent directory for {}",
+        path.display()
+    ))
 }
 
 fn group_thousands(value: u64) -> String {

@@ -432,11 +432,18 @@ impl CloudFolder {
     /// pre-order (C# `GetFlatFilesList`).
     #[must_use]
     pub fn get_flat_files_list(&self) -> Vec<CloudFile> {
-        let mut flat = self.files.clone();
-        for subfolder in &self.subfolders {
-            flat.extend(subfolder.get_flat_files_list());
-        }
-        flat
+        self.iter_files().cloned().collect()
+    }
+
+    /// Borrows this folder's files followed by every descendant's files in pre-order.
+    pub fn iter_files(&self) -> impl Iterator<Item = &CloudFile> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let folder = pending.pop()?;
+            pending.extend(folder.subfolders.iter().rev());
+            Some(folder.files.iter())
+        })
+        .flatten()
     }
 
     /// Serializes and atomically writes this folder into

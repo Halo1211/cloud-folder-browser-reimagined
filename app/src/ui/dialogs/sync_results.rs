@@ -262,8 +262,16 @@ impl SyncResultsState {
                 )
             })
             .count();
-        let total: u64 = self.queue.iter().map(|job| job.total_bytes).sum();
-        let done: u64 = self.queue.iter().map(|job| job.bytes_downloaded).sum();
+        let total = self
+            .queue
+            .iter()
+            .map(|job| job.total_bytes)
+            .fold(0_u64, u64::saturating_add);
+        let done = self
+            .queue
+            .iter()
+            .map(|job| job.bytes_downloaded)
+            .fold(0_u64, u64::saturating_add);
         format!(
             "{} job(s), {active} active — {} of {} transferred",
             self.queue.len(),
@@ -888,6 +896,48 @@ mod tests {
         pausable_job_ids, selected_cloud_paths, summary_size, transfer_job_actions, transfer_tree,
     };
     use crate::model::{DownloadJobStatus, TransferAction, TransferJob};
+
+    #[test]
+    fn transfer_summary_handles_large_combined_sizes() {
+        let job = TransferJob {
+            id: "a".into(),
+            file_name: "large.bin".into(),
+            cloud_path: "/large.bin".into(),
+            save_path: String::new(),
+            status: DownloadJobStatus::Completed,
+            bytes_downloaded: u64::MAX / 2 + 1,
+            total_bytes: u64::MAX / 2 + 1,
+            bytes_per_second: 0,
+            eta_seconds: 0,
+            route_id: String::new(),
+            route_name: String::new(),
+            segments: 0,
+            error: String::new(),
+        };
+        let state = super::SyncResultsState {
+            instance_id: 0,
+            queue: vec![
+                job.clone(),
+                TransferJob {
+                    id: "b".into(),
+                    ..job
+                },
+            ],
+            tree: crate::widgets::file_tree::FileTree::new(true),
+            filter: String::new(),
+            flat: false,
+            route_id: String::new(),
+            progress_label: String::new(),
+            import_confirm: None,
+            queue_error: None,
+        };
+        let maximum = summary_size(u64::MAX);
+        assert!(
+            state
+                .summary()
+                .contains(&format!("{maximum} of {maximum} transferred"))
+        );
+    }
 
     #[test]
     fn summary_sizes_spell_out_zero_instead_of_leaving_a_gap() {

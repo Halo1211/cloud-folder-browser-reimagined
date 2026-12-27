@@ -517,6 +517,35 @@ async fn active_account_without_credentials_is_not_saved() -> Result<(), Box<dyn
 }
 
 #[tokio::test]
+async fn foglink_export_reports_an_http_error_instead_of_returning_the_error_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut request = [0; 2048];
+        let _ = stream.read(&mut request)?;
+        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops")
+    });
+    let directory = temporary_directory("foglink-http-error")?;
+    let state = AppState::for_test(&directory)?;
+    let result = state
+        .export_foglink(
+            &format!("http://{address}"),
+            "https://mega.nz/folder/example",
+        )
+        .await;
+    server
+        .join()
+        .map_err(|_| std::io::Error::other("test server panicked"))??;
+    std::fs::remove_dir_all(directory)?;
+    assert!(result.is_err_and(|error| error.to_string().contains("503")));
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_webdav_credentials_are_rejected_before_activation()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{Read, Write};

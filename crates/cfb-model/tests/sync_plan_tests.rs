@@ -487,6 +487,56 @@ fn sync_plan_cancelled_mid_loop_reports_cancellation() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn sync_plan_cancelled_by_completion_callback() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let cancelled = AtomicBool::new(false);
+    let mut progress = |_step: cfb_model::SyncPlanProgress| {
+        cancelled.store(true, Ordering::Relaxed);
+    };
+    let result = cfb_model::build_sync_plan(
+        &[],
+        &[],
+        root.path(),
+        true,
+        false,
+        SyncPlanBuilder {
+            progress: Some(&mut progress),
+            cancelled: Some(&cancelled),
+            ..SyncPlanBuilder::default()
+        },
+    );
+    assert!(matches!(result, Err(cfb_model::ModelError::Cancelled)));
+    Ok(())
+}
+
+#[test]
+fn sync_plan_rejects_a_file_where_a_parent_directory_is_required() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    std::fs::write(root.path().join("blocked"), b"existing file")?;
+    let mut file = CloudFile::new("child.bin", min_datetime(), min_datetime(), 1);
+    file.path = "/blocked/child.bin".to_owned();
+    let result = build_sync_plan_simple(&[folder_with(file)], &[], root.path(), true, false);
+    assert!(matches!(
+        result,
+        Err(cfb_model::ModelError::InvalidInput(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn sync_plan_reports_directory_conflict_and_offers_skip() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    std::fs::create_dir(root.path().join("sample.bin"))?;
+    let mut file = CloudFile::new("sample.bin", min_datetime(), min_datetime(), 1);
+    file.path = "/sample.bin".to_owned();
+    let plan = build_sync_plan_simple(&[folder_with(file)], &[], root.path(), true, false)?;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].action, SyncPlanAction::Skip);
+    assert!(plan[0].reason.contains("directory"));
+    Ok(())
+}
+
+#[test]
 fn sync_plan_item_target_local_path_sanitizes_rename() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let mut file = CloudFile::new("report?.bin", min_datetime(), min_datetime(), 1);

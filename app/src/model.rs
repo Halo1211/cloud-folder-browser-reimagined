@@ -113,6 +113,7 @@ pub enum SyncDifference {
     ModifiedMismatch,
     ChecksumMismatch,
     Unverified,
+    PathConflict,
 }
 
 /// One row of `SyncPreviewForm` / the comparison result list.

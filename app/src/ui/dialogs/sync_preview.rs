@@ -178,6 +178,12 @@ pub fn validate_preview_rows(rows: &[ComparisonRow]) -> Option<String> {
         if row.action == SyncPlanAction::Skip {
             continue;
         }
+        if row.difference == SyncDifference::PathConflict && row.action != SyncPlanAction::Rename {
+            return Some(format!(
+                "Choose Rename or Skip for {} because its local path is occupied.",
+                row.file_name
+            ));
+        }
         let target_name = if row.action == SyncPlanAction::Rename {
             row.target_name.trim()
         } else {
@@ -214,6 +220,7 @@ pub fn difference_label(difference: SyncDifference) -> &'static str {
         SyncDifference::ModifiedMismatch => "ModifiedMismatch",
         SyncDifference::ChecksumMismatch => "ChecksumMismatch",
         SyncDifference::Unverified => "Unverified",
+        SyncDifference::PathConflict => "Path conflict",
     }
 }
 
@@ -264,7 +271,10 @@ pub fn show(
                 .iter()
                 .filter(|row| row.action != SyncPlanAction::Skip)
                 .collect();
-            let bytes: u64 = selected.iter().map(|row| row.size_bytes).sum();
+            let bytes = selected
+                .iter()
+                .map(|row| row.size_bytes)
+                .fold(0_u64, u64::saturating_add);
             let skipped = state.working.len() - selected.len();
             ui.label(
                 RichText::new(format!(
@@ -300,10 +310,10 @@ pub fn show(
                     .clicked()
                 {
                     for row in &mut state.working {
-                        row.action = if row.difference == SyncDifference::Missing {
-                            SyncPlanAction::Download
-                        } else {
-                            SyncPlanAction::Overwrite
+                        row.action = match row.difference {
+                            SyncDifference::Missing => SyncPlanAction::Download,
+                            SyncDifference::PathConflict => row.action,
+                            _ => SyncPlanAction::Overwrite,
                         };
                     }
                 }

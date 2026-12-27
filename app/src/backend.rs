@@ -36,8 +36,8 @@ use cfb_net::{
     route_ids,
 };
 use cfb_providers::{
-    CloudProviderLoadContext, CloudProviderRegistry, CredentialBroker, MegaPublicNode,
-    MegaPublicNodeKind,
+    CloudProviderLoadContext, CloudProviderRegistry, CloudServiceType, CredentialBroker,
+    MegaPublicNode, MegaPublicNodeKind,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -818,9 +818,9 @@ impl AppState {
                 selected_for_plan.iter().map(String::as_str).collect();
             let selected_folder = CloudFolder {
                 files: remote
-                    .get_flat_files_list()
-                    .into_iter()
+                    .iter_files()
                     .filter(|file| selected.contains(file.path.as_str()))
+                    .cloned()
                     .collect(),
                 ..CloudFolder::default()
             };
@@ -2226,12 +2226,19 @@ impl AppState {
         let endpoint = server.encode_request_url(source_url);
         let settings = self.get_settings().await;
         let client = self.configured_http_client(&settings).await?;
-        client
+        let response = client
             .get(endpoint)
             .timeout(Duration::from_secs(45))
             .send()
             .await
-            .map_err(|_| AppError::Backend("Unable to reach the FogLink server.".into()))?
+            .map_err(|_| AppError::Backend("Unable to reach the FogLink server.".into()))?;
+        if !response.status().is_success() {
+            return Err(AppError::Backend(format!(
+                "FogLink server returned HTTP {}.",
+                response.status().as_u16()
+            )));
+        }
+        response
             .text()
             .await
             .map_err(|_| AppError::Backend("FogLink returned an invalid response.".into()))
@@ -2255,7 +2262,7 @@ impl AppState {
                 .files
                 .iter()
                 .map(|file| u64::try_from(file.size.max(0)).unwrap_or_default())
-                .sum(),
+                .fold(0_u64, u64::saturating_add),
         })
     }
 
@@ -2297,27 +2304,29 @@ impl AppState {
             let selected: std::collections::HashSet<&str> =
                 selected_paths.iter().map(String::as_str).collect();
             let files: Vec<CloudFile> = remote
-                .get_flat_files_list()
-                .into_iter()
+                .iter_files()
                 .filter(|file| selected.contains(file.path.as_str()))
+                .cloned()
                 .collect();
             if files.is_empty() {
                 return Err(AppError::Validation("No files checked!".into()));
             }
-            let active_key = state
-                .shares
-                .shares
-                .iter()
-                .find(|share| share.id == state.shares.active_share_id)
-                .map_or_else(String::new, |share| share.key.clone());
-            let provider = if !state.mega_nodes.is_empty() || active_key.contains("mega.nz") {
-                CloudImportProvider::Mega
-            } else if remote.public_key.is_some()
-                || active_key.to_ascii_lowercase().contains("yandex")
-            {
-                CloudImportProvider::YandexDisk
-            } else {
-                CloudImportProvider::None
+            let active_key = remote.original_string.as_deref().or_else(|| {
+                state
+                    .shares
+                    .shares
+                    .iter()
+                    .find(|share| share.id == state.shares.active_share_id)
+                    .map(|share| share.key.as_str())
+            });
+            let service = active_key
+                .and_then(|key| self.providers.resolve(key))
+                .map(|provider| provider.service_type());
+            let provider = match service {
+                _ if !state.mega_nodes.is_empty() => CloudImportProvider::Mega,
+                Some(CloudServiceType::Mega) => CloudImportProvider::Mega,
+                Some(CloudServiceType::Yadisk) => CloudImportProvider::YandexDisk,
+                _ => CloudImportProvider::None,
             };
             (files, provider)
         };
@@ -3490,6 +3499,7 @@ fn comparison_row(item: &SyncPlanItem) -> ComparisonRow {
             SyncDifference::ModifiedMismatch => UiSyncDifference::ModifiedMismatch,
             SyncDifference::ChecksumMismatch => UiSyncDifference::ChecksumMismatch,
             SyncDifference::Unverified => UiSyncDifference::Unverified,
+            SyncDifference::PathConflict => UiSyncDifference::PathConflict,
         },
         reason: item.reason.clone(),
         size_bytes: u64::try_from(item.file.size.max(0)).unwrap_or_default(),
@@ -4217,10 +4227,66 @@ mod app_regression_tests {
     use super::*;
 
     fn scratch_directory() -> PathBuf {
-        let suffix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
+        let suffix = uuid::Uuid::new_v4();
         std::env::temp_dir().join(format!("cfb-app-regression-{suffix}"))
+    }
+
+    #[tokio::test]
+    async fn allsync_share_metadata_does_not_select_yandex_import() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let file = CloudFile {
+            path: "/example.bin".into(),
+            ..CloudFile::new(
+                "example.bin",
+                cfb_model::min_datetime(),
+                cfb_model::min_datetime(),
+                1,
+            )
+        };
+        state.backend.lock().await.remote_folder = Some(CloudFolder {
+            original_string: Some("https://share.allsync.com/s/example".into()),
+            public_key: Some("share-id".into()),
+            files: vec![file],
+            ..CloudFolder::default()
+        });
+        let preview = state.cloud_import_preview(&["/example.bin".into()]).await?;
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        assert_eq!(preview.provider, CloudImportProvider::None.label());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cloud_import_preview_handles_large_combined_sizes() -> Result<(), AppError> {
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let paths = [
+            "/a.bin".to_owned(),
+            "/b.bin".to_owned(),
+            "/c.bin".to_owned(),
+        ];
+        let files = paths
+            .iter()
+            .map(|path| CloudFile {
+                path: path.clone(),
+                ..CloudFile::new(
+                    &path[1..],
+                    cfb_model::min_datetime(),
+                    cfb_model::min_datetime(),
+                    i64::MAX,
+                )
+            })
+            .collect();
+        state.backend.lock().await.remote_folder = Some(CloudFolder {
+            original_string: Some("https://yadi.sk/d/example".into()),
+            files,
+            ..CloudFolder::default()
+        });
+        let preview = state.cloud_import_preview(&paths).await?;
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        assert_eq!(preview.provider, CloudImportProvider::YandexDisk.label());
+        assert_eq!(preview.total_bytes, u64::MAX);
+        Ok(())
     }
 
     #[test]
