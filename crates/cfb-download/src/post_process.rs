@@ -98,18 +98,14 @@ pub async fn process_download(
         });
     }
 
-    let destination = extraction_directory(downloaded_path);
-    let destination = tokio::task::spawn_blocking({
-        let destination = destination.clone();
-        move || prepare_extraction_directory(&destination)
-    })
-    .await
-    .map_err(|error| PostProcessingError::Tool(error.to_string()))??;
+    let destination = std::path::absolute(extraction_directory(downloaded_path))?;
     if let Some(tool) = config.archive_tool.as_deref() {
-        let output = format!("-o{}", destination.to_string_lossy());
+        let (staging, incoming) = stage_archive(&destination)?;
+        let input = std::fs::canonicalize(downloaded_path)?;
+        let output = format!("-o{}", incoming.to_string_lossy());
         let mut arguments = vec![
             "x".to_owned(),
-            downloaded_path.to_string_lossy().into_owned(),
+            input.to_string_lossy().into_owned(),
             "-y".to_owned(),
             output,
         ];
@@ -124,6 +120,13 @@ pub async fn process_download(
             config.archive_password.as_deref(),
         )
         .await?;
+        let target = destination.clone();
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            publish_archive(staging, incoming, &target, &cancellation)
+        })
+        .await
+        .map_err(|error| PostProcessingError::Tool(error.to_string()))??;
         return Ok(PostProcessingResult {
             processed: true,
             message: format!("Archive extracted to {}", destination.display()),
@@ -303,7 +306,8 @@ fn extract_zip_safely(
     password: Option<&str>,
     cancellation: &CancellationToken,
 ) -> Result<(), PostProcessingError> {
-    let root = std::fs::canonicalize(destination)?;
+    let destination = std::path::absolute(destination)?;
+    let (staging, root) = stage_archive(&destination)?;
     let archive_file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(archive_file)?;
     for index in 0..archive.len() {
@@ -361,25 +365,146 @@ fn extract_zip_safely(
             create_directories_safely(&root, parent)?;
         }
         reject_reparse_points(&root, &target)?;
-        let temporary = target.with_file_name(format!(".cfb-extract-{}.tmp", uuid::Uuid::new_v4()));
-        let mut output = File::options()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        let written = copy_entry_cancellable(&mut entry, &mut output, cancellation)
-            .and_then(|()| output.flush().map_err(PostProcessingError::from));
-        drop(output);
-        let committed = written.and_then(|()| {
-            if cancellation.is_cancelled() {
-                return Err(PostProcessingError::Cancelled);
+        let mut output = File::options().write(true).create_new(true).open(&target)?;
+        copy_entry_cancellable(&mut entry, &mut output, cancellation)?;
+        output.flush()?;
+    }
+    publish_archive(staging, root, &destination, cancellation)
+}
+
+fn stage_archive(destination: &Path) -> Result<(tempfile::TempDir, PathBuf), PostProcessingError> {
+    let parent = destination
+        .parent()
+        .ok_or(PostProcessingError::UnsafeArchive)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".cfb-extract-")
+        .tempdir_in(parent)?;
+    let incoming = staging.path().join("incoming");
+    std::fs::create_dir(&incoming)?;
+    Ok((staging, incoming))
+}
+
+struct ArchiveReplacement {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+    installed: bool,
+}
+
+fn publish_archive(
+    staging: tempfile::TempDir,
+    incoming: PathBuf,
+    destination: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(), PostProcessingError> {
+    let _writer = cfb_model::persistence::lock_for_write(destination)?;
+    if cancellation.is_cancelled() {
+        return Err(PostProcessingError::Cancelled);
+    }
+    let new_destination = match std::fs::symlink_metadata(destination) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error.into()),
+    };
+    let destination = prepare_extraction_directory(destination)?;
+    let mut directories = Vec::new();
+    let mut replacements = Vec::new();
+    let result = (|| {
+        let mut pending = vec![incoming.clone()];
+        while let Some(source_parent) = pending.pop() {
+            for entry in std::fs::read_dir(source_parent)? {
+                if cancellation.is_cancelled() {
+                    return Err(PostProcessingError::Cancelled);
+                }
+                let entry = entry?;
+                let source = entry.path();
+                let metadata = std::fs::symlink_metadata(&source)?;
+                let name = entry.file_name();
+                if is_reparse_point(&metadata)
+                    || cfb_model::paths::get_safe_path_name(&name.to_string_lossy())
+                        != name.to_string_lossy()
+                {
+                    return Err(PostProcessingError::UnsafeArchive);
+                }
+                let target = destination.join(
+                    source
+                        .strip_prefix(&incoming)
+                        .map_err(|_| PostProcessingError::UnsafeArchive)?,
+                );
+                reject_reparse_points(&destination, &target)?;
+                let exists = match std::fs::symlink_metadata(&target) {
+                    Ok(existing)
+                        if (metadata.is_dir() && existing.is_dir())
+                            || (metadata.is_file() && existing.is_file()) =>
+                    {
+                        true
+                    }
+                    Ok(_) => return Err(PostProcessingError::UnsafeArchive),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.is_dir() {
+                    if !exists {
+                        std::fs::create_dir(&target)?;
+                        directories.push(target);
+                    }
+                    pending.push(source);
+                } else if metadata.is_file() {
+                    let backup = if exists {
+                        let backup = staging
+                            .path()
+                            .join(format!("previous-{}", replacements.len()));
+                        std::fs::rename(&target, &backup)?;
+                        Some(backup)
+                    } else {
+                        None
+                    };
+                    replacements.push(ArchiveReplacement {
+                        target: target.clone(),
+                        backup,
+                        installed: false,
+                    });
+                    std::fs::rename(&source, &target)?;
+                    if let Some(installed) = replacements.last_mut() {
+                        installed.installed = true;
+                    }
+                } else {
+                    return Err(PostProcessingError::UnsafeArchive);
+                }
             }
-            std::fs::rename(&temporary, &target)?;
-            Ok(())
-        });
-        if committed.is_err() {
-            let _ = std::fs::remove_file(&temporary);
         }
-        committed?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let mut rollback_error = None;
+        for replacement in replacements.into_iter().rev() {
+            let recovery = if let Some(backup) = replacement.backup {
+                std::fs::rename(backup, replacement.target)
+            } else if replacement.installed {
+                std::fs::remove_file(replacement.target)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = recovery {
+                rollback_error = Some(error);
+            }
+        }
+        for directory in directories.into_iter().rev() {
+            if let Err(error) = std::fs::remove_dir(directory) {
+                rollback_error = Some(error);
+            }
+        }
+        if new_destination && let Err(error) = std::fs::remove_dir(&destination) {
+            rollback_error = Some(error);
+        }
+        if let Some(rollback_error) = rollback_error {
+            let recovery = staging.keep();
+            return Err(io::Error::other(format!(
+                "{error}; extraction rollback failed ({rollback_error}); recovery directory: {}",
+                recovery.display()
+            ))
+            .into());
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -718,6 +843,131 @@ mod tests {
             extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new());
 
         assert!(matches!(result, Err(PostProcessingError::PasswordRequired)));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_archive_does_not_create_its_output_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let archive = root.path().join("invalid.zip");
+        std::fs::write(&archive, b"ordinary text")?;
+        let config = DownloadConfig {
+            archive_post_processing_enabled: true,
+            ..DownloadConfig::default()
+        };
+        assert!(
+            process_download(&archive, &config, &CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert!(!root.path().join("invalid").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn real_7zip_tool_replaces_outputs_after_success()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(tool) = std::env::var("CFB_TEST_7ZIP")
+            .ok()
+            .or_else(|| find_in_path("7z"))
+        else {
+            return Ok(());
+        };
+        check_external_archive("sample.7z", &tool, &tool).await
+    }
+
+    #[tokio::test]
+    async fn real_rar_archive_can_be_extracted_by_7zip() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(tool) = std::env::var("CFB_TEST_7ZIP")
+            .ok()
+            .or_else(|| find_in_path("7z"))
+        else {
+            return Ok(());
+        };
+        let Some(rar) = std::env::var("CFB_TEST_RAR")
+            .ok()
+            .or_else(|| find_in_path("rar"))
+        else {
+            return Ok(());
+        };
+        check_external_archive("sample.rar", &rar, &tool).await
+    }
+
+    async fn check_external_archive(
+        archive_name: &str,
+        creator: &str,
+        extractor: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("entry.txt"), "new contents")?;
+        let archive = root.path().join(archive_name);
+        let result = std::process::Command::new(creator)
+            .current_dir(root.path())
+            .args(["a", archive_name, "entry.txt"])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let destination = prepare_extraction_directory(&root.path().join("sample"))?;
+        std::fs::write(destination.join("entry.txt"), "previous contents")?;
+        let config = DownloadConfig {
+            archive_post_processing_enabled: true,
+            archive_tool: Some(extractor.to_owned()),
+            ..DownloadConfig::default()
+        };
+        assert!(
+            process_download(&archive, &config, &CancellationToken::new())
+                .await?
+                .processed
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("entry.txt"))?,
+            "new contents"
+        );
+        assert!(archive.is_file());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failure_in_the_second_zip_entry_keeps_all_previous_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let archive_path = root.path().join("damaged.zip");
+        let mut writer = ZipWriter::new(File::create(&archive_path)?);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("first.txt", options)?;
+        writer.write_all(b"replacement for first")?;
+        writer.start_file("second.txt", options)?;
+        let second = b"unique replacement for second";
+        writer.write_all(second)?;
+        writer.finish()?;
+        let mut data = std::fs::read(&archive_path)?;
+        let offset = data
+            .windows(second.len())
+            .position(|bytes| bytes == second)
+            .ok_or("entry data missing")?;
+        data[offset] = b'X';
+        std::fs::write(&archive_path, data)?;
+        let destination = prepare_extraction_directory(&root.path().join("out"))?;
+        std::fs::write(destination.join("first.txt"), "original first")?;
+        std::fs::write(destination.join("second.txt"), "original second")?;
+
+        assert!(
+            extract_zip_safely(&archive_path, &destination, None, &CancellationToken::new())
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("first.txt"))?,
+            "original first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("second.txt"))?,
+            "original second"
+        );
+        Ok(())
     }
 
     #[tokio::test]
