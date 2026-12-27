@@ -101,7 +101,7 @@ impl AppService {
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
             let result = state
-                .compare_folders(&paths, only_changed)
+                .compare_folders_with_matches(&paths, only_changed)
                 .await
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::ComparisonReady { request_id, result });

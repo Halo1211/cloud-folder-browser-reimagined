@@ -4,7 +4,7 @@ use eframe::egui;
 
 use crate::{
     app::App,
-    changed_only::changed_only_tree,
+    changed_only::changed_only_snapshot_tree,
     model::Snapshot,
     ui::{compare_bar, file_panes, filter_bar, header, place, source_bar},
     widgets::file_tree::{FileTree, FileTreeOptions},
@@ -126,11 +126,7 @@ impl MainWindowState {
 
     /// Rebuilds both trees from a snapshot, preserving checks and expansion.
     pub fn reload_trees(&mut self, snapshot: &Snapshot) {
-        let cloud = changed_only_tree(
-            &snapshot.cloud_tree,
-            &snapshot.comparison,
-            self.only_changed,
-        );
+        let cloud = changed_only_snapshot_tree(snapshot, self.only_changed);
         // Checks belong to one share: share-relative paths repeat across
         // shares, so a new share resets them instead of restoring them.
         self.cloud_tree.set_share(&snapshot.active_share_id);

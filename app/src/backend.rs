@@ -21,7 +21,7 @@ use cfb_accounts::{
 use cfb_download::{
     DownloadConfig, DownloadControl, DownloadEvent, DownloadHistoryEntry, DownloadHistoryStore,
     DownloadJob, DownloadManager, DownloadSource, DownloadStatus, GlobalLimits, MegaDownloadSource,
-    OverwriteMode,
+    OverwriteMode, TransferDestination,
 };
 use cfb_export::{FogLinkServer, create_archive, create_jd_export_link};
 use cfb_model::{
@@ -48,11 +48,12 @@ use crate::{
     events::{AppEvent, EventSink},
     model::{
         Account, AccountProvider, BackupPreview, CheckState, CloudImportPreview, CloudImportResult,
-        ComparisonRow, DownloadJobStatus, FileNode, FlareSolverrTestResult, HistoryEntry,
-        NetworkDiagnosticsView, NetworkTestResult, NodeKind, ProviderHealthResultView,
-        ProviderProxyRuleInput, ProviderProxyRuleView, ProviderRouteOption, RouteKind, RouteOption,
-        Settings, Share, Snapshot, SyncDifference as UiSyncDifference,
-        SyncPlanAction as UiSyncPlanAction, ThemeMode, TransferAction, TransferJob,
+        ComparisonOutcome, ComparisonRow, DownloadJobStatus, FileNode, FlareSolverrTestResult,
+        HistoryEntry, NetworkDiagnosticsView, NetworkTestResult, NodeKind,
+        ProviderHealthResultView, ProviderProxyRuleInput, ProviderProxyRuleView,
+        ProviderRouteOption, RouteKind, RouteOption, Settings, Share, Snapshot,
+        SyncDifference as UiSyncDifference, SyncPlanAction as UiSyncPlanAction, ThemeMode,
+        TransferAction, TransferJob,
     },
 };
 
@@ -125,13 +126,56 @@ struct Backend {
     local_tree_generation: u64,
     local_tree_cache: Option<CachedLocalTree>,
     comparison: Vec<ComparisonRow>,
+    unchanged_cloud_paths: Vec<String>,
     plan: Vec<SyncPlanItem>,
+    plan_revision: u64,
     queue: HashMap<String, TransferJob>,
-    controls: HashMap<String, DownloadControl>,
+    active_transfers: HashMap<String, ActiveTransfer>,
     settings: Settings,
     theme_mode: ThemeMode,
     network_test: NetworkTestResult,
     provider_proxy_rules: Vec<StoredProxyRule>,
+}
+
+struct ActiveTransfer {
+    control: DownloadControl,
+    destination: TransferDestination,
+}
+
+impl Backend {
+    fn clear_comparison(&mut self) {
+        self.comparison.clear();
+        self.unchanged_cloud_paths.clear();
+        self.plan.clear();
+        self.plan_revision = self.plan_revision.wrapping_add(1);
+    }
+
+    fn ensure_transfer_available(&self, job: &DownloadJob) -> Result<(), AppError> {
+        let destination = TransferDestination::from(job);
+        if self.active_transfers.contains_key(&job.id)
+            || self
+                .active_transfers
+                .values()
+                .any(|transfer| destination.overlaps(&transfer.destination))
+        {
+            return Err(AppError::Validation(format!(
+                "An active transfer is already using the destination for {}.",
+                job.file_name
+            )));
+        }
+        Ok(())
+    }
+
+    fn register_transfer(&mut self, job: &DownloadJob, control: &DownloadControl) {
+        self.queue.insert(job.id.clone(), transfer_job(job));
+        self.active_transfers.insert(
+            job.id.clone(),
+            ActiveTransfer {
+                control: control.clone(),
+                destination: TransferDestination::from(job),
+            },
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -272,9 +316,11 @@ impl AppState {
                 local_tree_generation: 0,
                 local_tree_cache: None,
                 comparison: Vec::new(),
+                unchanged_cloud_paths: Vec::new(),
                 plan: Vec::new(),
+                plan_revision: 0,
                 queue: HashMap::new(),
-                controls: HashMap::new(),
+                active_transfers: HashMap::new(),
                 settings,
                 theme_mode,
                 network_test: NetworkTestResult {
@@ -349,6 +395,7 @@ impl AppState {
                 active_share_id,
                 shares,
                 comparison,
+                unchanged_cloud_paths,
                 queue,
                 settings,
                 network_test,
@@ -360,6 +407,7 @@ impl AppState {
                     state.shares.active_share_id.clone(),
                     state.shares.shares.clone(),
                     state.comparison.clone(),
+                    state.unchanged_cloud_paths.clone(),
                     sorted_queue(&state.queue),
                     state.settings.clone(),
                     state.network_test.clone(),
@@ -389,6 +437,7 @@ impl AppState {
                 cloud_tree,
                 local_tree,
                 comparison,
+                unchanged_cloud_paths,
                 queue,
                 history,
                 accounts,
@@ -461,8 +510,7 @@ impl AppState {
         state.local_tree_generation = state.local_tree_generation.wrapping_add(1);
         state.local_tree_cache = None;
         if clear_comparison {
-            state.comparison.clear();
-            state.plan.clear();
+            state.clear_comparison();
             self.invalidate_comparison();
         }
     }
@@ -493,7 +541,9 @@ impl AppState {
         request_id: u64,
         rows: Vec<ComparisonRow>,
         plan: Vec<SyncPlanItem>,
-    ) -> Result<Vec<ComparisonRow>, AppError> {
+        selected_paths: &[String],
+        unchanged_cloud_paths: Vec<String>,
+    ) -> Result<ComparisonOutcome, AppError> {
         if !self.comparison_is_current(request_id) {
             return Err(comparison_superseded());
         }
@@ -503,7 +553,16 @@ impl AppState {
         }
         state.comparison.clone_from(&rows);
         state.plan = plan;
-        Ok(rows)
+        state.plan_revision = state.plan_revision.wrapping_add(1);
+        let selected: std::collections::HashSet<_> = selected_paths.iter().collect();
+        state
+            .unchanged_cloud_paths
+            .retain(|path| !selected.contains(path));
+        state.unchanged_cloud_paths.extend(unchanged_cloud_paths);
+        Ok(ComparisonOutcome {
+            rows,
+            unchanged_cloud_paths: state.unchanged_cloud_paths.clone(),
+        })
     }
 
     pub async fn theme_mode(&self) -> ThemeMode {
@@ -544,26 +603,16 @@ impl AppState {
         if share.id.trim().is_empty() {
             return Err(AppError::Validation("The share needs an id.".into()));
         }
-        {
-            // Validate before cancelling an in-flight load: a rejected save
-            // must not abort it.
-            let state = self.backend.lock().await;
-            if state
-                .shares
-                .shares
-                .iter()
-                .any(|saved| saved.id != share.id && saved.name.eq_ignore_ascii_case(&share.name))
-            {
-                return Err(AppError::Validation("Folder name should be unique!".into()));
-            }
-        }
-        {
-            let mut active = self.share_load_cancellation.lock().await;
-            active.cancel();
-            let next = CancellationToken::new();
-            *active = next.clone();
-        }
+        let mut active_load = self.share_load_cancellation.lock().await;
         let mut state = self.backend.lock().await;
+        if state
+            .shares
+            .shares
+            .iter()
+            .any(|saved| saved.id != share.id && saved.name.eq_ignore_ascii_case(&share.name))
+        {
+            return Err(AppError::Validation("Folder name should be unique!".into()));
+        }
         let mut shares = state.shares.clone();
         match shares.shares.iter_mut().find(|saved| saved.id == share.id) {
             Some(existing) => *existing = share,
@@ -575,32 +624,19 @@ impl AppState {
         // Persist first: a failed write must not leave the UI showing a share
         // that was never saved.
         write_json(&self.data_directory.join("shares.json"), &shares)?;
+        active_load.cancel();
+        *active_load = CancellationToken::new();
         state.shares = shares;
         state.remote_folder = None;
         state.mega_nodes.clear();
         state.cloudflare_session = None;
-        state.comparison.clear();
-        state.plan.clear();
+        state.clear_comparison();
         self.invalidate_comparison();
         Ok(state.shares.shares.clone())
     }
 
     pub async fn delete_share(&self, id: &str) -> Result<Vec<Share>, AppError> {
-        // Validate before cancelling an in-flight share load: a rejected
-        // delete must not abort it. The checks repeat below because the
-        // two locks are not held together.
-        {
-            let state = self.backend.lock().await;
-            if state.shares.shares.len() <= 1 {
-                return Err(AppError::Validation(
-                    "At least one saved share must remain.".into(),
-                ));
-            }
-            if !state.shares.shares.iter().any(|share| share.id == id) {
-                return Err(AppError::NotFound(format!("share {id}")));
-            }
-        }
-        self.share_load_cancellation.lock().await.cancel();
+        let active_load = self.share_load_cancellation.lock().await;
         let mut state = self.backend.lock().await;
         if state.shares.shares.len() <= 1 {
             return Err(AppError::Validation(
@@ -621,12 +657,12 @@ impl AppState {
         }
         // Persist first: a failed write must not drop the share from the UI.
         write_json(&self.data_directory.join("shares.json"), &shares)?;
+        active_load.cancel();
         state.shares = shares;
         state.remote_folder = None;
         state.mega_nodes.clear();
         state.cloudflare_session = None;
-        state.comparison.clear();
-        state.plan.clear();
+        state.clear_comparison();
         self.invalidate_comparison();
         Ok(state.shares.shares.clone())
     }
@@ -692,14 +728,15 @@ impl AppState {
         {
             return Err(AppError::Validation("Share loading was superseded.".into()));
         }
-        state.shares.active_share_id = share.id;
+        let mut shares = state.shares.clone();
+        shares.active_share_id = share.id;
+        write_json(&self.data_directory.join("shares.json"), &shares)?;
+        state.shares = shares;
         state.remote_folder = Some(folder);
         state.mega_nodes = mega_nodes;
         state.cloudflare_session = cloudflare_session;
-        state.comparison.clear();
-        state.plan.clear();
+        state.clear_comparison();
         self.invalidate_comparison();
-        write_json(&self.data_directory.join("shares.json"), &state.shares)?;
         drop(state);
         drop(active_load);
         self.snapshot().await
@@ -746,8 +783,19 @@ impl AppState {
         selected_paths: &[String],
         only_changed: bool,
     ) -> Result<Vec<ComparisonRow>, AppError> {
+        Ok(self
+            .compare_folders_with_matches(selected_paths, only_changed)
+            .await?
+            .rows)
+    }
+
+    pub(crate) async fn compare_folders_with_matches(
+        &self,
+        selected_paths: &[String],
+        only_changed: bool,
+    ) -> Result<ComparisonOutcome, AppError> {
         if selected_paths.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ComparisonOutcome::default());
         }
         let request_id = self.begin_comparison();
         let (remote, local_path, settings) = {
@@ -763,11 +811,11 @@ impl AppState {
                 state.settings.clone(),
             )
         };
-        let selected_paths = selected_paths.to_vec();
+        let selected_for_plan = selected_paths.to_vec();
         let checksums_path = self.data_directory.join("checksums.json");
-        let plan = spawn_blocking_result(move || {
+        let mut plan = spawn_blocking_result(move || {
             let selected: std::collections::HashSet<&str> =
-                selected_paths.iter().map(String::as_str).collect();
+                selected_for_plan.iter().map(String::as_str).collect();
             let selected_folder = CloudFolder {
                 files: remote
                     .get_flat_files_list()
@@ -782,7 +830,7 @@ impl AppState {
                 &[],
                 &[selected_folder],
                 &local_path,
-                only_changed,
+                false,
                 settings.verify_sha256,
                 SyncPlanBuilder {
                     checksum_store: settings.verify_sha256.then_some(&checksum_store),
@@ -795,11 +843,31 @@ impl AppState {
         if !self.comparison_is_current(request_id) {
             return Err(comparison_superseded());
         }
+        let unchanged_cloud_paths = plan
+            .iter()
+            .filter(|item| item.difference == SyncDifference::UpToDate)
+            .map(|item| item.file.path.clone())
+            .collect();
+        if only_changed {
+            plan.retain(|item| {
+                !matches!(
+                    item.difference,
+                    SyncDifference::UpToDate | SyncDifference::Unverified
+                )
+            });
+        }
         let mut rows: Vec<ComparisonRow> = plan.iter().map(comparison_row).collect();
         for row in &mut rows {
             row.id = format!("{request_id}:{}", row.id);
         }
-        self.commit_comparison(request_id, rows, plan).await
+        self.commit_comparison(
+            request_id,
+            rows,
+            plan,
+            selected_paths,
+            unchanged_cloud_paths,
+        )
+        .await
     }
 
     pub async fn save_comparison(
@@ -810,27 +878,38 @@ impl AppState {
             return Err(AppError::Validation("The comparison plan is empty.".into()));
         }
         let mut state = self.backend.lock().await;
-        if rows.iter().any(|row| {
-            state
-                .comparison
-                .iter()
-                .find(|current| current.cloud_path == row.cloud_path)
-                .is_none_or(|current| current.id != row.id)
-        }) {
+        let changes: HashMap<_, _> = rows
+            .iter()
+            .map(|row| (row.cloud_path.as_str(), row))
+            .collect();
+        if changes.len() != rows.len()
+            || rows.len() != state.comparison.len()
+            || state.comparison.iter().any(|current| {
+                changes
+                    .get(current.cloud_path.as_str())
+                    .is_none_or(|row| current.id != row.id)
+            })
+        {
             return Err(AppError::Validation(
                 "This comparison preview is stale. Run Compare folders again.".into(),
             ));
         }
-        for row in &rows {
-            let item = state
-                .plan
-                .iter_mut()
-                .find(|item| item.file.path == row.cloud_path)
-                .ok_or_else(|| AppError::NotFound(format!("comparison row {}", row.id)))?;
+        let edits = state
+            .plan
+            .iter()
+            .map(|item| {
+                changes
+                    .get(item.file.path.as_str())
+                    .copied()
+                    .ok_or_else(comparison_superseded)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (item, row) in state.plan.iter_mut().zip(edits) {
             item.action = from_ui_action(row.action);
             item.target_name.clone_from(&row.target_name);
             item.apply();
         }
+        state.plan_revision = state.plan_revision.wrapping_add(1);
         state.comparison.clone_from(&rows);
         Ok(state.comparison.clone())
     }
@@ -844,7 +923,15 @@ impl AppState {
         selected_paths: Vec<String>,
         sink: EventSink,
     ) -> Result<Vec<TransferJob>, AppError> {
-        let (plan, settings, mega_nodes, cloudflare_session, local_folder, source_url) = {
+        let (
+            plan,
+            plan_revision,
+            settings,
+            mega_nodes,
+            cloudflare_session,
+            local_folder,
+            source_url,
+        ) = {
             let mut state = self.backend.lock().await;
             prune_transfer_queue(&mut state.queue);
             let selected: std::collections::HashSet<&str> =
@@ -862,6 +949,7 @@ impl AppState {
             ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
             (
                 plan,
+                state.plan_revision,
                 state.settings.clone(),
                 state.mega_nodes.clone(),
                 state.cloudflare_session.clone(),
@@ -980,36 +1068,25 @@ impl AppState {
         // fallible preparation), then spawn. Capacity is checked once so a
         // failure cannot leave half the plan running.
         let _enqueue_guard = self.transfer_enqueue.lock().await;
-        let mut committed = Vec::new();
         {
             let mut state = self.backend.lock().await;
+            if state.plan_revision != plan_revision {
+                return Err(AppError::Validation("The comparison changed while preparing transfers. Review the current plan before starting again.".into()));
+            }
             prune_transfer_queue(&mut state.queue);
-            ensure_transfer_queue_capacity(state.queue.len(), prepared.len())?;
-            for (job, manager, control) in prepared {
-                let id = job.id.clone();
-                if state.queue.contains_key(&id) {
-                    continue;
-                }
-                // Starting the same plan twice must not run two downloads
-                // into the same destination (they would truncate each other).
-                let destination_key = job.save_path.replace('/', "\\").to_ascii_lowercase();
-                if state.queue.values().any(|existing| {
-                    existing.save_path.to_ascii_lowercase() == destination_key
-                        && !matches!(
-                            existing.status,
-                            DownloadJobStatus::Completed
-                                | DownloadJobStatus::Skipped
-                                | DownloadJobStatus::Failed
-                        )
-                }) {
-                    continue;
-                }
-                state.queue.insert(id.clone(), transfer_job(&job));
-                state.controls.insert(id, control.clone());
-                committed.push((job, manager, control));
+            let new_jobs = prepared
+                .iter()
+                .filter(|(job, _, _)| !state.queue.contains_key(&job.id))
+                .count();
+            ensure_transfer_queue_capacity(state.queue.len(), new_jobs)?;
+            for (job, _, _) in &prepared {
+                state.ensure_transfer_available(job)?;
+            }
+            for (job, _, control) in &prepared {
+                state.register_transfer(job, control);
             }
         }
-        for (job, manager, control) in committed {
+        for (job, manager, control) in prepared {
             spawn_download(Arc::clone(self), sink.clone(), manager, job, control);
         }
         Ok(self.queue().await)
@@ -1030,7 +1107,7 @@ impl AppState {
         if action == TransferAction::Resume {
             let stale_paused = {
                 let state = self.backend.lock().await;
-                !state.controls.contains_key(id)
+                !state.active_transfers.contains_key(id)
                     && state
                         .queue
                         .get(id)
@@ -1042,9 +1119,9 @@ impl AppState {
         }
         let mut state = self.backend.lock().await;
         let control = state
-            .controls
+            .active_transfers
             .get(id)
-            .cloned()
+            .map(|transfer| transfer.control.clone())
             .ok_or_else(|| AppError::NotFound(format!("transfer {id}")))?;
         let job = state
             .queue
@@ -1062,7 +1139,7 @@ impl AppState {
             TransferAction::Cancel => {
                 control.cancel();
                 state.queue.remove(id);
-                state.controls.remove(id);
+                // The worker retains ownership of its files until it exits.
             }
         }
         Ok(sorted_queue(&state.queue))
@@ -1102,7 +1179,7 @@ impl AppState {
             let mut state = self.backend.lock().await;
             for id in &ids {
                 if retry_is_blocked(
-                    state.controls.contains_key(*id),
+                    state.active_transfers.contains_key(*id),
                     state.queue.get(*id).map(|job| job.status),
                 ) {
                     return Err(AppError::Validation(format!(
@@ -1162,21 +1239,21 @@ impl AppState {
             } else {
                 Arc::new(manager)
             };
-            prepared.push((job, manager));
+            let control = manager.control();
+            prepared.push((job, manager, control));
         }
 
         // Commit the selection together so an invalid entry cannot start a partial batch.
-        let mut committed = Vec::with_capacity(prepared.len());
         {
             let mut state = self.backend.lock().await;
-            for (job, manager) in prepared {
-                let control = manager.control();
-                state.queue.insert(job.id.clone(), transfer_job(&job));
-                state.controls.insert(job.id.clone(), control.clone());
-                committed.push((job, manager, control));
+            for (job, _, _) in &prepared {
+                state.ensure_transfer_available(job)?;
+            }
+            for (job, _, control) in &prepared {
+                state.register_transfer(job, control);
             }
         }
-        for (job, manager, control) in committed {
+        for (job, manager, control) in prepared {
             spawn_download(Arc::clone(self), sink.clone(), manager, job, control);
         }
         Ok(self.queue().await)
@@ -1497,17 +1574,26 @@ impl AppState {
     pub async fn save_settings(&self, settings: Settings) -> Result<Settings, AppError> {
         validate_settings(&settings)?;
         let mut settings = settings;
-        let previous = self.backend.lock().await.settings.clone();
+        let mut state = self.backend.lock().await;
+        let previous = &state.settings;
+        let limits_changed = settings.maximum_downloads != previous.maximum_downloads
+            || settings.maximum_downloads_per_host != previous.maximum_downloads_per_host
+            || settings.bandwidth_limit_kib_per_second != previous.bandwidth_limit_kib_per_second;
+        let verification_changed = settings.verify_sha256 != previous.verify_sha256;
         if settings.proxy_password.is_empty() {
-            settings.proxy_password = previous.proxy_password;
+            settings.proxy_password.clone_from(&previous.proxy_password);
         }
         if settings.archive_password.is_empty() {
-            settings.archive_password = previous.archive_password;
+            settings
+                .archive_password
+                .clone_from(&previous.archive_password);
         }
         // The settings dialog has no field for the sync folder; an empty
         // value means "unchanged", like the password fields above.
         if settings.last_sync_folder_path.trim().is_empty() {
-            settings.last_sync_folder_path = previous.last_sync_folder_path;
+            settings
+                .last_sync_folder_path
+                .clone_from(&previous.last_sync_folder_path);
         }
         settings.protected_proxy_password = cfb_accounts::protect_to_base64(
             self.protector.as_ref(),
@@ -1523,10 +1609,13 @@ impl AppState {
         .map_err(backend_error)?;
         let persisted = persisted_settings(&settings);
         write_json(&self.data_directory.join("settings.json"), &persisted)?;
-        let mut state = self.backend.lock().await;
         state.theme_mode = settings.theme_mode;
         state.settings = settings.clone();
-        if let Ok(mut limits) = self.global_limits.write() {
+        if verification_changed {
+            state.clear_comparison();
+            self.invalidate_comparison();
+        }
+        if limits_changed && let Ok(mut limits) = self.global_limits.write() {
             *limits = Arc::new(global_limits_from_settings(&settings));
         }
         Ok(settings)
@@ -2090,8 +2179,7 @@ impl AppState {
         state.remote_folder = None;
         state.mega_nodes.clear();
         state.cloudflare_session = None;
-        state.comparison.clear();
-        state.plan.clear();
+        state.clear_comparison();
         self.invalidate_comparison();
         if let Ok(mut limits) = self.global_limits.write() {
             *limits = Arc::new(global_limits_from_settings(&state.settings));
@@ -2673,10 +2761,7 @@ fn spawn_download(
         };
         let progress = {
             let mut backend = state.backend.lock().await;
-            let Backend {
-                queue, controls, ..
-            } = &mut *backend;
-            finalize_transfer_run(queue, controls, &id, &control, outcome)
+            finalize_transfer_run(&mut backend, &id, &control, outcome)
         };
         if let Some(progress) = progress {
             sink.send(AppEvent::DownloadProgress(progress));
@@ -2685,23 +2770,20 @@ fn spawn_download(
 }
 
 fn finalize_transfer_run(
-    queue: &mut HashMap<String, TransferJob>,
-    controls: &mut HashMap<String, DownloadControl>,
+    backend: &mut Backend,
     id: &str,
     owned: &DownloadControl,
     outcome: Result<cfb_download::DownloadReport, String>,
 ) -> Option<DownloadProgressEvent> {
-    // A cancelled run can be retried under the same history id before its
-    // task finishes; the stale finalizer must not remove the new control or
-    // overwrite the new run's status.
-    if !controls
+    if !backend
+        .active_transfers
         .get(id)
-        .is_some_and(|current| current.same_run(owned))
+        .is_some_and(|current| current.control.same_run(owned))
     {
         return None;
     }
-    controls.remove(id);
-    let item = queue.get_mut(id)?;
+    backend.active_transfers.remove(id);
+    let item = backend.queue.get_mut(id)?;
     match outcome {
         Ok(report) => {
             if report.completed > 0 {
@@ -2784,10 +2866,11 @@ impl AppState {
         };
         let mut state = self.backend.lock().await;
         if let Some(run) = run
-            && !state
-                .controls
-                .get(id)
-                .is_some_and(|current| current.same_run(run))
+            && (run.is_cancelled()
+                || !state
+                    .active_transfers
+                    .get(id)
+                    .is_some_and(|current| current.control.same_run(run)))
         {
             return None;
         }
@@ -4295,6 +4378,225 @@ mod app_regression_tests {
     }
 
     #[tokio::test]
+    async fn concurrent_share_saves_cannot_commit_the_same_name() -> Result<(), AppError> {
+        use std::{future::Future, task::Poll};
+
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let first = Share {
+            id: "first".into(),
+            name: "Projects".into(),
+            provider: String::new(),
+            key: "https://example.com/first".into(),
+            created_utc: String::new(),
+        };
+        let second = Share {
+            id: "second".into(),
+            key: "https://example.com/second".into(),
+            ..first.clone()
+        };
+        let active_load = state.share_load_cancellation.lock().await;
+        let mut save_first = Box::pin(state.save_share(first));
+        let mut save_second = Box::pin(state.save_share(second));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(save_first.as_mut().poll(cx).is_pending())).await
+        );
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(save_second.as_mut().poll(cx).is_pending()))
+                .await
+        );
+        drop(active_load);
+
+        save_first.await?;
+        assert!(matches!(save_second.await, Err(AppError::Validation(_))));
+        assert_eq!(
+            state
+                .shares()
+                .await
+                .iter()
+                .filter(|share| share.name == "Projects")
+                .count(),
+            1
+        );
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_share_selection_save_keeps_the_previous_share_loaded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let first = Share {
+            id: "first".into(),
+            name: "First".into(),
+            provider: "".into(),
+            key: "https://example.com/first".into(),
+            created_utc: String::new(),
+        };
+        let second = Share {
+            id: "second".into(),
+            name: "Second".into(),
+            key: "https://example.com/second".into(),
+            ..first.clone()
+        };
+        state.save_share(second.clone()).await?;
+        state.save_share(first.clone()).await?;
+        state
+            .set_remote_folder_for_test(CloudFolder::new(
+                "First",
+                cfb_model::min_datetime(),
+                cfb_model::min_datetime(),
+                0,
+            ))
+            .await;
+        fs::remove_file(directory.join("shares.json"))?;
+        fs::create_dir(directory.join("shares.json"))?;
+        let cancellation = state.begin_share_load().await;
+        let new_folder = CloudFolder::new(
+            "Second",
+            cfb_model::min_datetime(),
+            cfb_model::min_datetime(),
+            0,
+        );
+
+        assert!(
+            state
+                .commit_loaded_share(second, new_folder, Vec::new(), None, &cancellation)
+                .await
+                .is_err()
+        );
+        let snapshot = state.snapshot().await?;
+        assert_eq!(snapshot.active_share_id, first.id);
+        assert_eq!(snapshot.cloud_tree[0].name, "First");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unrelated_settings_save_preserves_the_live_download_limits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let previous = state.global_limits();
+        let mut settings = state.get_settings().await;
+        settings.use_progress_bar = !settings.use_progress_bar;
+
+        state.save_settings(settings).await?;
+
+        assert!(Arc::ptr_eq(&previous, &state.global_limits()));
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepared_transfer_is_rejected_after_the_local_folder_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{future::Future, task::Poll};
+
+        let directory = scratch_directory();
+        let state = Arc::new(AppState::for_test(&directory)?);
+        let first = directory.join("first");
+        let second = directory.join("second");
+        fs::create_dir(&first)?;
+        fs::create_dir(&second)?;
+        state
+            .select_local_folder(first.to_string_lossy().as_ref())
+            .await?;
+        let mut folder = CloudFolder::default();
+        let mut file = CloudFile::new(
+            "report.bin",
+            cfb_model::min_datetime(),
+            cfb_model::min_datetime(),
+            5,
+        );
+        file.path = "/report.bin".into();
+        file.public_url = Some("http://127.0.0.1:9/report.bin".into());
+        folder.files.push(file);
+        state.set_remote_folder_for_test(folder).await;
+        let selected = vec!["/report.bin".to_owned()];
+        state.compare_folders(&selected, true).await?;
+        let enqueue = state.transfer_enqueue.lock().await;
+        let (sink, _receiver) = EventSink::new(egui::Context::default());
+        let mut start = Box::pin(state.start_transfers(selected, sink));
+        assert!(std::future::poll_fn(|cx| Poll::Ready(start.as_mut().poll(cx).is_pending())).await);
+
+        state
+            .select_local_folder(second.to_string_lossy().as_ref())
+            .await?;
+        drop(enqueue);
+
+        assert!(matches!(start.await, Err(AppError::Validation(_))));
+        assert!(state.queue().await.is_empty());
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_transfer_still_blocks_retry_until_its_worker_finishes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = Arc::new(AppState::for_test(&directory)?);
+        let destination = directory.join("report.bin");
+        let mut entry = DownloadHistoryEntry::new("report.bin", destination.to_string_lossy());
+        entry.source_url = "http://127.0.0.1:9/report.bin".to_owned();
+        entry.status = DownloadStatus::Paused;
+        state.history.upsert(&entry).await?;
+        let job = history_retry_job(&entry)?;
+        let control = DownloadManager::new(DownloadConfig::default(), None).control();
+        {
+            let mut backend = state.backend.lock().await;
+            backend.register_transfer(&job, &control);
+        }
+        let (sink, _receiver) = EventSink::new(egui::Context::default());
+        assert!(
+            state
+                .control_transfer(&entry.id, TransferAction::Cancel, sink.clone())
+                .await?
+                .is_empty()
+        );
+        assert!(control.is_cancelled());
+        assert!(matches!(
+            state.retry_history(&[entry.id], sink).await,
+            Err(AppError::Validation(_))
+        ));
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_cannot_use_the_same_destination_as_an_active_download()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = Arc::new(AppState::for_test(&directory)?);
+        let destination = directory.join("report.bin");
+        let mut retry = DownloadHistoryEntry::new("report.bin", destination.to_string_lossy());
+        retry.source_url = "http://127.0.0.1:9/report.bin".to_owned();
+        retry.status = DownloadStatus::Paused;
+        state.history.upsert(&retry).await?;
+        let job = DownloadJob::http(
+            "current",
+            "report.bin",
+            &retry.source_url,
+            &destination,
+            None,
+        );
+        let control = DownloadManager::new(DownloadConfig::default(), None).control();
+        {
+            let mut backend = state.backend.lock().await;
+            backend.register_transfer(&job, &control);
+        }
+        let (sink, _receiver) = EventSink::new(egui::Context::default());
+
+        assert!(state.retry_history(&[retry.id], sink).await.is_err());
+        let queue = state.queue().await;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, "current");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn retry_batch_with_missing_entry_does_not_queue_an_earlier_valid_entry()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = scratch_directory();
@@ -4468,49 +4770,44 @@ mod app_regression_tests {
         assert_eq!(backup.flare_solverr_timeout_seconds, i32::MAX);
     }
 
-    #[test]
-    fn failed_download_worker_finalizes_its_queue_row_and_releases_control() {
+    #[tokio::test]
+    async fn failed_download_worker_finalizes_its_queue_row_and_releases_control()
+    -> Result<(), AppError> {
         let id = "failed-worker";
-        let mut queue = HashMap::from([(
-            id.to_owned(),
-            TransferJob {
-                id: id.to_owned(),
-                file_name: "file.bin".into(),
-                cloud_path: "/file.bin".into(),
-                save_path: "C:\\downloads\\file.bin".into(),
-                status: DownloadJobStatus::Downloading,
-                bytes_downloaded: 0,
-                total_bytes: 10,
-                bytes_per_second: 0,
-                eta_seconds: 0,
-                route_id: "direct".into(),
-                route_name: "Direct".into(),
-                segments: 1,
-                error: String::new(),
-            },
-        )]);
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let mut backend = state.backend.lock().await;
+        let job = DownloadJob::http(
+            id,
+            "file.bin",
+            "https://example.com/file.bin",
+            directory.join("file.bin"),
+            Some(10),
+        );
         let manager = DownloadManager::new(DownloadConfig::default(), None);
         let control = manager.control();
-        let mut controls = HashMap::from([(id.to_owned(), control.clone())]);
+        backend.register_transfer(&job, &control);
 
         finalize_transfer_run(
-            &mut queue,
-            &mut controls,
+            &mut backend,
             id,
             &control,
             Err("worker failed before returning a report".into()),
         );
 
         assert_eq!(
-            queue.get(id).map(|job| job.status),
+            backend.queue.get(id).map(|job| job.status),
             Some(DownloadJobStatus::Failed)
         );
         assert!(
-            queue
+            backend
+                .queue
                 .get(id)
                 .is_some_and(|job| job.error.contains("worker failed"))
         );
-        assert!(!controls.contains_key(id));
+        assert!(!backend.active_transfers.contains_key(id));
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
     }
 
     #[test]
@@ -4541,7 +4838,7 @@ mod app_regression_tests {
 
         assert!(
             state
-                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .commit_comparison(request_id, Vec::new(), Vec::new(), &[], Vec::new())
                 .await
                 .is_err()
         );
@@ -4568,7 +4865,7 @@ mod app_regression_tests {
 
         assert!(
             state
-                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .commit_comparison(request_id, Vec::new(), Vec::new(), &[], Vec::new())
                 .await
                 .is_err()
         );
@@ -4598,7 +4895,7 @@ mod app_regression_tests {
 
         assert!(
             state
-                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .commit_comparison(request_id, Vec::new(), Vec::new(), &[], Vec::new())
                 .await
                 .is_err()
         );
@@ -4624,7 +4921,7 @@ mod app_regression_tests {
 
         assert!(
             target
-                .commit_comparison(request_id, Vec::new(), Vec::new())
+                .commit_comparison(request_id, Vec::new(), Vec::new(), &[], Vec::new())
                 .await
                 .is_err()
         );

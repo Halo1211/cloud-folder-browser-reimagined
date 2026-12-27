@@ -171,20 +171,11 @@ impl App {
     /// Rebuilds the trees after a filter or only-changed toggle.
     pub fn refresh_trees(&mut self) {
         if let Some(snapshot) = &self.snapshot {
-            let cloud = crate::changed_only::changed_only_tree(
-                &snapshot.cloud_tree,
-                &snapshot.comparison,
-                self.main.only_changed,
-            );
-            self.main.cloud_tree.set_data(&cloud, true, true);
-            self.main
-                .local_tree
-                .set_data(&snapshot.local_tree, false, true);
+            self.main.reload_trees(snapshot);
+        } else {
+            self.main.apply_tree_options();
+            self.main.update_selected();
         }
-        self.main.apply_tree_options();
-        // The rebuilt tree can prune checked files, so the selected totals
-        // (and the Compare button gated on them) must follow.
-        self.main.update_selected();
     }
 
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context) {
@@ -321,9 +312,11 @@ impl App {
                     }
                     self.main.comparing = false;
                     match result {
-                        Ok(rows) => {
+                        Ok(outcome) => {
+                            let rows = outcome.rows;
                             if let Some(snapshot) = &mut self.snapshot {
                                 snapshot.comparison.clone_from(&rows);
+                                snapshot.unchanged_cloud_paths = outcome.unchanged_cloud_paths;
                             }
                             self.refresh_trees();
                             if rows.is_empty() {

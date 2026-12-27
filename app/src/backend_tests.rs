@@ -692,6 +692,26 @@ async fn compare_reads_live_filesystem_when_local_tree_cache_is_stale()
         comparison.is_empty(),
         "a file created since the display snapshot is already current on disk"
     );
+    let snapshot = state.snapshot().await?;
+    let mut main = crate::ui::main_window::MainWindowState::new(Some(&snapshot));
+    main.from_date.clear();
+    main.to_date.clear();
+    main.reload_trees(&snapshot);
+    assert!(
+        main.cloud_tree
+            .visible_rows()
+            .iter()
+            .all(|(name, _)| name != "report.bin"),
+        "the only-changed tree should hide the confirmed match"
+    );
+    main.only_changed = false;
+    main.reload_trees(&snapshot);
+    assert!(
+        main.cloud_tree
+            .visible_rows()
+            .iter()
+            .any(|(name, _)| name == "report.bin")
+    );
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }
@@ -720,6 +740,38 @@ async fn compare_without_only_changed_reports_up_to_date_files()
 
     assert_eq!(comparison.len(), 1);
     assert_eq!(comparison[0].difference, SyncDifference::UpToDate);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn comparison_preview_rejects_duplicate_rows_without_losing_the_other_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = temporary_directory("comparison-duplicate-preview")?;
+    let local = directory.join("local");
+    std::fs::create_dir_all(&local)?;
+    let state = AppState::for_test(&directory)?;
+    let mut remote = CloudFolder::new("root", min_datetime(), min_datetime(), 0);
+    let paths = ["first.bin", "second.bin"].map(|name| {
+        let mut file = CloudFile::new(name, min_datetime(), min_datetime(), 5);
+        file.path = format!("/{name}");
+        let path = file.path.clone();
+        remote.files.push(file);
+        path
+    });
+    state.set_remote_folder_for_test(remote).await;
+    state
+        .select_local_folder(local.to_string_lossy().as_ref())
+        .await?;
+    let rows = state.compare_folders(&paths, true).await?;
+
+    assert!(
+        state
+            .save_comparison(vec![rows[0].clone(), rows[0].clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(state.snapshot().await?.comparison, rows);
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{ComparisonRow, FileNode, NodeKind, SyncDifference};
+use crate::model::{ComparisonRow, FileNode, NodeKind, Snapshot, SyncDifference};
 
 /// Cloud paths may mix separators, but their case is part of their identity.
 fn normalize_path(value: &str) -> String {
@@ -36,14 +36,31 @@ pub fn changed_only_tree(
     comparison: &[ComparisonRow],
     only_changed: bool,
 ) -> Vec<FileNode> {
+    filter_tree(nodes, confirmed_matches(comparison), only_changed)
+}
+
+pub(crate) fn changed_only_snapshot_tree(snapshot: &Snapshot, only_changed: bool) -> Vec<FileNode> {
+    let matches = confirmed_matches(&snapshot.comparison)
+        .chain(snapshot.unchanged_cloud_paths.iter().map(String::as_str));
+    filter_tree(&snapshot.cloud_tree, matches, only_changed)
+}
+
+fn confirmed_matches(comparison: &[ComparisonRow]) -> impl Iterator<Item = &str> {
+    comparison
+        .iter()
+        .filter(|row| row.difference == SyncDifference::UpToDate)
+        .map(|row| row.cloud_path.as_str())
+}
+
+fn filter_tree<'a>(
+    nodes: &[FileNode],
+    matches: impl Iterator<Item = &'a str>,
+    only_changed: bool,
+) -> Vec<FileNode> {
     if !only_changed {
         return nodes.to_vec();
     }
-    let unchanged: HashSet<String> = comparison
-        .iter()
-        .filter(|row| row.difference == SyncDifference::UpToDate)
-        .map(|row| normalize_path(&row.cloud_path))
-        .collect();
+    let unchanged: HashSet<String> = matches.map(normalize_path).collect();
     if unchanged.is_empty() {
         return nodes.to_vec();
     }

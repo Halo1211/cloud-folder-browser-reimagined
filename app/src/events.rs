@@ -5,7 +5,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::backend::DownloadProgressEvent;
 use crate::model::{
-    ComparisonRow, FlareSolverrTestResult, NetworkDiagnosticsView, ProviderHealthResultView,
+    ComparisonOutcome, FlareSolverrTestResult, NetworkDiagnosticsView, ProviderHealthResultView,
     Snapshot,
 };
 
@@ -41,7 +41,7 @@ pub enum AppEvent {
     /// Result of an async folder comparison.
     ComparisonReady {
         request_id: u64,
-        result: Result<Vec<ComparisonRow>, String>,
+        result: Result<ComparisonOutcome, String>,
     },
     /// Result of the settings network diagnostics.
     NetworkDiagnosticsReady {

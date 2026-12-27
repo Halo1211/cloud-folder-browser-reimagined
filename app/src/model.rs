@@ -131,6 +131,12 @@ pub struct ComparisonRow {
     pub modified_utc: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ComparisonOutcome {
+    pub rows: Vec<ComparisonRow>,
+    pub unchanged_cloud_paths: Vec<String>,
+}
+
 /// Mirrors `DownloadJobStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadJobStatus {
@@ -465,6 +471,8 @@ pub struct Snapshot {
     pub cloud_tree: Vec<FileNode>,
     pub local_tree: Vec<FileNode>,
     pub comparison: Vec<ComparisonRow>,
+    #[serde(default)]
+    pub unchanged_cloud_paths: Vec<String>,
     pub queue: Vec<TransferJob>,
     pub history: Vec<HistoryEntry>,
     pub accounts: Vec<Account>,
