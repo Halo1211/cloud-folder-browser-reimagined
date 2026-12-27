@@ -242,6 +242,26 @@ fn concurrent_stores_preserve_each_checksum_baseline() -> Result<(), Box<dyn Err
 }
 
 #[test]
+#[cfg(unix)]
+fn checksum_manifest_distinguishes_file_names_that_differ_by_case() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let upper = root.path().join("Report.bin");
+    let lower = root.path().join("report.bin");
+    std::fs::write(&upper, [1_u8])?;
+    std::fs::write(&lower, [2_u8])?;
+    if std::fs::read(&upper)? == [2_u8] {
+        // This volume uses case-insensitive names.
+        return Ok(());
+    }
+    let store = ChecksumManifestStore::new(root.path().join("checksums.json"));
+    store.record_file(&upper)?;
+    store.record_file(&lower)?;
+    assert_eq!(store.verify_file(&upper)?, Some(true));
+    assert_eq!(store.verify_file(&lower)?, Some(true));
+    Ok(())
+}
+
+#[test]
 fn checksum_failed_replacement_keeps_previous_baseline() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let file = root.path().join("payload.bin");

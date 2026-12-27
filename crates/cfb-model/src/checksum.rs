@@ -203,7 +203,7 @@ impl ChecksumManifestStore {
             }
         };
 
-        // Group by normalized path (case-insensitive), keeping the
+        // Group by normalized path, keeping the
         // newest entry per path; unusable paths are skipped.
         let mut entries: HashMap<String, ChecksumManifestEntry> = HashMap::new();
         for value in values.into_iter().flatten() {
@@ -264,8 +264,7 @@ pub(crate) fn remove_file_quietly(path: &Path) {
     }
 }
 
-/// Absolute path with trailing separators trimmed (except for a root),
-/// lower-cased for the case-insensitive dictionary semantics upstream.
+/// Absolute path with Windows case-insensitive dictionary semantics.
 fn normalize_key(path: &Path) -> Result<String, ModelError> {
     if path.to_string_lossy().contains('\0') {
         return Err(ModelError::InvalidInput(format!(
@@ -275,12 +274,16 @@ fn normalize_key(path: &Path) -> Result<String, ModelError> {
     }
     let full_path = std::path::absolute(path)?;
     let text = full_path.to_string_lossy().into_owned();
-    let trimmed = if full_path.parent().is_some() {
-        text.trim_end_matches(['\\', '/']).to_owned()
-    } else {
-        text
-    };
-    Ok(trimmed.to_lowercase())
+    #[cfg(windows)]
+    {
+        Ok(if full_path.parent().is_some() {
+            text.trim_end_matches(['\\', '/']).to_lowercase()
+        } else {
+            text.to_lowercase()
+        })
+    }
+    #[cfg(not(windows))]
+    Ok(text)
 }
 
 fn is_usable_path(path: &str) -> bool {

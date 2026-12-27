@@ -94,10 +94,21 @@ pub fn load(
     original_string: &str,
 ) -> Result<Option<CloudFolder>, ModelError> {
     let cache_path = cache_file_path(cache_directory, original_string);
-    if !cache_path.is_file() {
-        return Ok(None);
+    match std::fs::metadata(&cache_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(
+                std::io::Error::other("saved folder cache path is not a regular file").into(),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     }
-    let json = std::fs::read_to_string(&cache_path)?;
+    let json = match std::fs::read_to_string(&cache_path) {
+        Ok(json) => json,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     if json.trim().is_empty() {
         // C# `JsonConvert.DeserializeObject("")` is null, which the caller
         // maps to an empty folder; a truncated cache file must not block.

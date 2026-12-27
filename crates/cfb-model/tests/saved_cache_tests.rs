@@ -215,6 +215,18 @@ fn saved_cache_rejects_non_json_garbage() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn saved_cache_directory_at_file_path_is_an_error() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let url = "https://example.invalid/cache-path-conflict";
+    std::fs::create_dir(saved_cache::cache_file_path(root.path(), url))?;
+    assert!(matches!(
+        saved_cache::load(root.path(), url),
+        Err(cfb_model::ModelError::Io(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn saved_folder_cache_load_missing_returns_none() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new()?;
     let loaded = saved_cache::load(root.path(), "https://example.invalid/absent")?;
