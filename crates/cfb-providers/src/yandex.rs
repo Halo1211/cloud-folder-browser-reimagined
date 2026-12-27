@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use cfb_model::{CloudFile, CloudFolder, min_datetime};
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
@@ -118,41 +120,43 @@ impl CloudFolderProviderV2 for YandexPublicFolderProvider {
             let public_key = source.as_str();
             let first = get_page(&client, public_key, None, 0, cancellation).await?;
             let mut root = folder_from_resource_list(&first, public_key, &source);
-            append_pages(&client, public_key, None, &first, &mut root, cancellation).await?;
-            let mut pending: Vec<(String, usize)> = root
+            let mut seen_paths = HashSet::from([root.path.clone()]);
+            append_pages(
+                &client,
+                public_key,
+                None,
+                first,
+                &mut root,
+                &mut seen_paths,
+                cancellation,
+            )
+            .await?;
+            let mut pending: Vec<_> = root
                 .subfolders
-                .iter()
-                .map(|folder| (folder.path.clone(), 1))
+                .iter_mut()
+                .map(|folder| (folder, 1))
                 .collect();
-            while let Some((path, depth)) = pending.pop() {
+            while let Some((folder, depth)) = pending.pop() {
                 validate_folder_depth(depth)?;
+                let path = folder.path.clone();
                 let first = get_page(&client, public_key, Some(&path), 0, cancellation).await?;
-                let Some(folder) = find_folder_mut(&mut root, &path) else {
-                    return Err(ProviderError::invalid_data(
-                        "Yandex Disk folder path disappeared during loading",
-                    ));
-                };
-                folder.subfolders.clear();
-                folder.files.clear();
                 folder.size_top_directory_only = 0;
-                add_resources(folder, &first.items);
                 append_pages(
                     &client,
                     public_key,
                     Some(&path),
-                    &first,
+                    first,
                     folder,
+                    &mut seen_paths,
                     cancellation,
                 )
                 .await?;
-                pending.extend(
-                    folder
-                        .subfolders
-                        .iter()
-                        .map(|child| (child.path.clone(), depth + 1)),
-                );
+                pending.extend(folder.subfolders.iter_mut().map(|child| (child, depth + 1)));
             }
             root.calculate_folder_size();
+            if cancellation.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
             if let Some(report) = &progress {
                 report(2);
             }
@@ -179,37 +183,40 @@ async fn append_pages(
     client: &RestClient,
     public_key: &str,
     path: Option<&str>,
-    first: &ResourceList,
+    first: ResourceList,
     folder: &mut CloudFolder,
+    seen_paths: &mut HashSet<String>,
     cancellation: &CancellationToken,
 ) -> Result<(), ProviderError> {
-    let mut offset = u32::try_from(first.items.len()).unwrap_or(u32::MAX);
-    let mut total = first.total;
-    while u64::from(offset) < total {
-        let page = get_page(client, public_key, path, offset, cancellation).await?;
-        if page.items.is_empty() {
+    let mut page = first;
+    let mut offset = 0_u32;
+    let mut total = 0_u64;
+    loop {
+        total = total.max(page.total);
+        if page.items.is_empty() && u64::from(offset) < total {
             // A short page means the listing is incomplete; returning the
             // partial folder as success would silently hide files.
             return Err(ProviderError::invalid_data(format!(
                 "Yandex Disk listing stopped after {offset} of {total} items"
             )));
         }
-        total = total.max(page.total);
-        add_resources(folder, &page.items);
-        offset = offset.saturating_add(u32::try_from(page.items.len()).unwrap_or(u32::MAX));
-    }
-    Ok(())
-}
-
-fn find_folder_mut<'a>(root: &'a mut CloudFolder, path: &str) -> Option<&'a mut CloudFolder> {
-    let mut pending = vec![root];
-    while let Some(folder) = pending.pop() {
-        if folder.path == path {
-            return Some(folder);
+        if total > u64::from(u32::MAX) {
+            return Err(ProviderError::invalid_data(
+                "Yandex Disk listing exceeds the pagination limit",
+            ));
         }
-        pending.extend(folder.subfolders.iter_mut());
+        let page_len = u32::try_from(page.items.len()).ok();
+        offset = page_len
+            .and_then(|len| offset.checked_add(len))
+            .ok_or_else(|| {
+                ProviderError::invalid_data("Yandex Disk listing exceeds the pagination limit")
+            })?;
+        add_resources(folder, &page.items, seen_paths)?;
+        if u64::from(offset) >= total {
+            return Ok(());
+        }
+        page = get_page(client, public_key, path, offset, cancellation).await?;
     }
-    None
 }
 
 fn validate_folder_depth(depth: usize) -> Result<(), ProviderError> {
@@ -229,20 +236,38 @@ fn folder_from_resource_list(list: &ResourceList, public_key: &str, source: &Url
         parse_date(list.modified.as_deref()),
         0,
     );
-    folder
+    folder.path = list
         .path
-        .clone_from(&list.path.as_deref().unwrap_or_default().to_owned());
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or("/")
+        .to_owned();
     folder.original_string = Some(source.to_string());
     folder.public_key = list
         .public_key
         .clone()
         .or_else(|| Some(public_key.to_owned()));
-    add_resources(&mut folder, &list.items);
     folder
 }
 
-fn add_resources(folder: &mut CloudFolder, resources: &[Resource]) {
+fn add_resources(
+    folder: &mut CloudFolder,
+    resources: &[Resource],
+    seen_paths: &mut HashSet<String>,
+) -> Result<(), ProviderError> {
     for item in resources {
+        let path = item
+            .path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| {
+                ProviderError::invalid_data("Yandex Disk returned an item without a path")
+            })?;
+        if !seen_paths.insert(path.to_owned()) {
+            return Err(ProviderError::invalid_data(
+                "Yandex Disk returned a duplicate item path",
+            ));
+        }
         if item.resource_type == Some(ResourceType::Dir) {
             // C# keeps resource names verbatim (CloudFolder(Resource));
             // sanitization happens later at download time.
@@ -252,9 +277,7 @@ fn add_resources(folder: &mut CloudFolder, resources: &[Resource]) {
                 parse_date(item.modified.as_deref()),
                 item.size,
             );
-            child
-                .path
-                .clone_from(&item.path.as_deref().unwrap_or_default().to_owned());
+            child.path = path.to_owned();
             child.public_key = item.public_key.clone();
             folder.subfolders.push(child);
         } else {
@@ -264,14 +287,14 @@ fn add_resources(folder: &mut CloudFolder, resources: &[Resource]) {
                 parse_date(item.modified.as_deref()),
                 item.size,
             );
-            file.path
-                .clone_from(&item.path.as_deref().unwrap_or_default().to_owned());
+            file.path = path.to_owned();
             file.public_url.clone_from(&item.public_url);
             folder.size_top_directory_only =
                 folder.size_top_directory_only.saturating_add(file.size);
             folder.add_file(file);
         }
     }
+    Ok(())
 }
 
 fn parse_date(value: Option<&str>) -> DateTime<Utc> {

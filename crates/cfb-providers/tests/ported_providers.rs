@@ -2762,6 +2762,63 @@ async fn yandex_provider_paginates_beyond_the_first_page() {
 }
 
 #[tokio::test]
+async fn yandex_provider_rejects_a_repeated_page_instead_of_returning_duplicate_files() {
+    let server = LoopbackServer::start(|_req: &LoopbackRequest| {
+        LoopbackResponse::new(200, br#"{"name":"Root","path":"/","total":2,"items":[{"name":"a.bin","path":"/a.bin","type":"file","size":1}]}"#.to_vec())
+            .header("Content-Type", "application/json")
+    });
+    let client = yandex_disk::RestClient::with_base_url("", &server.base_url)
+        .unwrap_or_else(|error| panic!("Yandex client: {error}"));
+    let result = YandexPublicFolderProvider::with_client(client)
+        .load(
+            &CloudProviderLoadContext::default(),
+            "https://yadi.sk/d/example",
+            None,
+            &token(),
+        )
+        .await;
+    assert!(matches!(result, Err(ProviderError::InvalidData(_))));
+}
+
+#[tokio::test]
+async fn yandex_provider_rejects_items_without_a_path() {
+    let server = LoopbackServer::start(|_req: &LoopbackRequest| {
+        LoopbackResponse::new(200, br#"{"name":"Root","path":"/","total":1,"items":[{"name":"a.bin","type":"file","size":1}]}"#.to_vec())
+            .header("Content-Type", "application/json")
+    });
+    let client = yandex_disk::RestClient::with_base_url("", &server.base_url)
+        .unwrap_or_else(|error| panic!("Yandex client: {error}"));
+    let result = YandexPublicFolderProvider::with_client(client)
+        .load(
+            &CloudProviderLoadContext::default(),
+            "https://yadi.sk/d/example",
+            None,
+            &token(),
+        )
+        .await;
+    assert!(matches!(result, Err(ProviderError::InvalidData(_))));
+}
+
+#[tokio::test]
+async fn yandex_provider_uses_root_path_when_listing_omits_it() {
+    let server = LoopbackServer::start(|_req: &LoopbackRequest| {
+        LoopbackResponse::new(200, br#"{"name":"Root","total":0,"items":[]}"#.to_vec())
+            .header("Content-Type", "application/json")
+    });
+    let client = yandex_disk::RestClient::with_base_url("", &server.base_url)
+        .unwrap_or_else(|error| panic!("Yandex client: {error}"));
+    let result = YandexPublicFolderProvider::with_client(client)
+        .load(
+            &CloudProviderLoadContext::default(),
+            "https://yadi.sk/d/example",
+            None,
+            &token(),
+        )
+        .await;
+    assert!(result.is_ok_and(|loaded| loaded.folder.path == "/"));
+}
+
+#[tokio::test]
 async fn yandex_provider_keeps_resource_names_verbatim() {
     let server = LoopbackServer::start(|_req: &LoopbackRequest| {
         LoopbackResponse::new(
