@@ -303,6 +303,9 @@ pub fn build_sync_plan(
                 current_file: cloud_file.name.clone(),
             });
         }
+        if is_cancelled(&cancelled) {
+            return Err(ModelError::Cancelled);
+        }
 
         let local_path = get_safe_download_path(sync_folder_path, &cloud_file.path)?;
         let metadata = std::fs::metadata(&local_path).ok();
@@ -406,6 +409,9 @@ pub fn build_sync_plan(
         ));
     }
 
+    if is_cancelled(&cancelled) {
+        return Err(ModelError::Cancelled);
+    }
     if let Some(callback) = progress.as_mut() {
         callback(SyncPlanProgress {
             processed: total,

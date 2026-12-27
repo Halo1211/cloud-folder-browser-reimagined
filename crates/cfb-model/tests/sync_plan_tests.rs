@@ -19,6 +19,34 @@ fn folder_with(file: CloudFile) -> CloudFolder {
 // Ported from CloudFolderBrowser.Tests/SyncPlanTests.cs
 
 #[test]
+fn cancellation_from_progress_for_the_last_file_aborts_the_plan() -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new()?;
+    let mut file = CloudFile::new("sample.bin", min_datetime(), min_datetime(), 5);
+    file.path = "/sample.bin".into();
+    let folder = folder_with(file);
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let mut progress = |_: cfb_model::SyncPlanProgress| {
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+
+    let result = cfb_model::build_sync_plan(
+        &[folder],
+        &[],
+        root.path(),
+        true,
+        false,
+        cfb_model::SyncPlanBuilder {
+            progress: Some(&mut progress),
+            cancelled: Some(&cancelled),
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(result, Err(cfb_model::ModelError::Cancelled)));
+    Ok(())
+}
+
+#[test]
 fn build_sync_plan_distinguishes_missing_matching_and_different_size() -> Result<(), Box<dyn Error>>
 {
     let root = TempDir::new()?;
