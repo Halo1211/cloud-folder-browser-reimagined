@@ -1,14 +1,14 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use cfb_accounts::{KeyringSecretProtector, SecretProtector};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 const HISTORY_SECRET_PURPOSE: &[u8] = b"CloudFolderBrowser.DownloadHistory.v1";
 
@@ -285,15 +285,12 @@ fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
         .map(|date| date.and_utc())
 }
 
-struct HistoryState {
-    entries: Option<Vec<DownloadHistoryEntry>>,
-}
-
 /// JSON history using the same PascalCase properties and numeric enum values
 /// as the C# `DownloadHistoryStore`.
+#[derive(Clone)]
 pub struct DownloadHistoryStore {
     file_path: PathBuf,
-    state: Mutex<HistoryState>,
+    local_downloads: Arc<Mutex<HashSet<String>>>,
     secret_protector: Option<Arc<dyn SecretProtector>>,
     redact_unprotected_source_url: bool,
 }
@@ -340,18 +337,37 @@ impl DownloadHistoryStore {
     ) -> Self {
         Self {
             file_path: file_path.as_ref().to_path_buf(),
-            state: Mutex::new(HistoryState { entries: None }),
+            local_downloads: Arc::new(Mutex::new(HashSet::new())),
             secret_protector,
             redact_unprotected_source_url,
         }
     }
 
     pub async fn get_all(&self) -> Result<Vec<DownloadHistoryEntry>, DownloadHistoryError> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state).await?;
-        let mut entries = state.entries.clone().unwrap_or_default();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_utc));
-        Ok(entries)
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let persisted = store.load()?;
+            let own_downloads = store
+                .local_downloads
+                .lock()
+                .map_err(|_| std::io::Error::other("history status lock poisoned"))?;
+            let mut entries: Vec<_> = persisted
+                .into_iter()
+                .map(|persisted| {
+                    let mut entry = store.to_entry(persisted);
+                    if entry.status == DownloadStatus::Downloading
+                        && !own_downloads.contains(&entry.id)
+                    {
+                        entry.status = DownloadStatus::Paused;
+                    }
+                    entry
+                })
+                .collect();
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_utc));
+            Ok(entries)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     pub async fn upsert(
@@ -369,82 +385,94 @@ impl DownloadHistoryStore {
         &self,
         entries: &[DownloadHistoryEntry],
     ) -> Result<Vec<DownloadHistoryEntry>, DownloadHistoryError> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state).await?;
-        let mut updated = state.entries.clone().unwrap_or_default();
-        let mut normalized = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let mut clone = entry.clone();
-            clone.id = normalized_history_id(&clone.id);
-            clone.updated_utc = Utc::now();
-            match updated.iter_mut().find(|existing| existing.id == clone.id) {
-                Some(existing) => {
-                    // Status updates carry no digest; keep the one recorded
-                    // by an earlier completed write (C# PrepareHistoryEntry).
-                    if clone.sha256.is_empty() {
-                        clone.sha256.clone_from(&existing.sha256);
-                    }
-                    *existing = clone.clone();
+        let store = self.clone();
+        let entries = entries.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let _writer = cfb_model::persistence::lock_for_write(&store.file_path)?;
+            let mut updated = store.load()?;
+            let mut normalized = Vec::with_capacity(entries.len());
+            for mut entry in entries {
+                entry.id = normalized_history_id(&entry.id);
+                entry.updated_utc = Utc::now();
+                let old = updated.iter_mut().find(|existing| existing.id == entry.id);
+                if let Some(existing) = &old
+                    && entry.sha256.is_empty()
+                {
+                    entry.sha256.clone_from(&existing.sha256);
                 }
-                None => updated.push(clone.clone()),
+                let persisted = store.to_persisted(&entry, old.as_deref())?;
+                match old {
+                    Some(existing) => *existing = persisted,
+                    None => updated.push(persisted),
+                }
+                normalized.push(entry);
             }
-            normalized.push(clone);
-        }
-        self.save(&updated).await?;
-        state.entries = Some(updated);
-        Ok(normalized)
+            store.save(&mut updated)?;
+            let mut local_downloads = store
+                .local_downloads
+                .lock()
+                .map_err(|_| std::io::Error::other("history status lock poisoned"))?;
+            for entry in &normalized {
+                if entry.status == DownloadStatus::Downloading {
+                    local_downloads.insert(entry.id.clone());
+                } else {
+                    local_downloads.remove(&entry.id);
+                }
+            }
+            Ok(normalized)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     pub async fn remove_completed(&self) -> Result<(), DownloadHistoryError> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state).await?;
-        let retained: Vec<_> = state
-            .entries
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _writer = cfb_model::persistence::lock_for_write(&store.file_path)?;
+            let mut retained = store.load()?;
+            retained.retain(|entry| {
                 !matches!(
                     entry.status,
                     DownloadStatus::Completed | DownloadStatus::Skipped
                 )
-            })
-            .collect();
-        self.save(&retained).await?;
-        state.entries = Some(retained);
-        Ok(())
+            });
+            store.save(&mut retained)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
-    async fn ensure_loaded(&self, state: &mut HistoryState) -> Result<(), DownloadHistoryError> {
-        if state.entries.is_some() {
-            return Ok(());
-        }
-        let json = match tokio::fs::read_to_string(&self.file_path).await {
+    fn load(&self) -> Result<Vec<PersistedHistoryEntry>, DownloadHistoryError> {
+        let json = match fs::read_to_string(&self.file_path) {
             Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                state.entries = Some(Vec::new());
-                return Ok(());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
         let persisted = match serde_json::from_str::<Vec<Option<PersistedHistoryEntry>>>(&json) {
             Ok(entries) => entries,
             Err(_) => {
-                self.preserve_corrupt_file().await;
-                state.entries = Some(Vec::new());
-                return Ok(());
+                self.preserve_corrupt_file(&json)?;
+                return Ok(Vec::new());
             }
         };
-        let mut entries: Vec<DownloadHistoryEntry> = Vec::new();
+        let mut entries: Vec<PersistedHistoryEntry> = Vec::new();
         let mut indices: HashMap<String, usize> = HashMap::new();
-        for persisted in persisted.into_iter().flatten() {
-            let mut entry = self.to_entry(persisted);
-            if entry.status == DownloadStatus::Downloading {
-                entry.status = DownloadStatus::Paused;
-            }
+        for mut entry in persisted.into_iter().flatten() {
+            entry.id = match uuid::Uuid::parse_str(&entry.id) {
+                Ok(id) => id.to_string(),
+                Err(_) => {
+                    // Use the same replacement ID on every read until the next write migrates it.
+                    let text = format!(
+                        "{}\0{}\0{}\0{}",
+                        entry.id, entry.save_path, entry.cloud_path, entry.file_name
+                    );
+                    let digest = cfb_model::paths::get_hash_string(&text);
+                    normalized_history_id(&digest[..32])
+                }
+            };
             match indices.get(&entry.id) {
                 Some(&index) if entries[index].updated_utc <= entry.updated_utc => {
-                    entries[index] = entry;
+                    entries[index] = entry
                 }
                 Some(_) => {}
                 None => {
@@ -453,8 +481,7 @@ impl DownloadHistoryStore {
                 }
             }
         }
-        state.entries = Some(entries);
-        Ok(())
+        Ok(entries)
     }
 
     fn to_entry(&self, persisted: PersistedHistoryEntry) -> DownloadHistoryEntry {
@@ -483,7 +510,7 @@ impl DownloadHistoryStore {
                 ),
         );
         DownloadHistoryEntry {
-            id: normalized_history_id(&persisted.id),
+            id: persisted.id,
             cloud_service: persisted.cloud_service,
             file_name: persisted.file_name,
             cloud_path: persisted.cloud_path,
@@ -509,78 +536,188 @@ impl DownloadHistoryStore {
         }
     }
 
-    async fn save(&self, entries: &[DownloadHistoryEntry]) -> Result<(), DownloadHistoryError> {
-        if let Some(parent) = self.file_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut persisted = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let (protected_source_url, source_url) = match &self.secret_protector {
-                Some(protector) if !entry.source_url.is_empty() => {
-                    use base64::Engine as _;
-                    let protected = protector
-                        .protect(HISTORY_SECRET_PURPOSE, entry.source_url.as_bytes())
-                        .map_err(|_| DownloadHistoryError::Secret)?;
-                    (
-                        base64::engine::general_purpose::STANDARD.encode(protected),
-                        None,
-                    )
-                }
-                _ if self.redact_unprotected_source_url => (String::new(), None),
-                _ => (String::new(), Some(entry.source_url.clone())),
-            };
-            persisted.push(PersistedHistoryEntry {
-                id: entry.id.clone(),
-                cloud_service: entry.cloud_service,
-                file_name: entry.file_name.clone(),
-                cloud_path: entry.cloud_path.clone(),
-                protected_source_url,
-                source_url,
-                save_path: entry.save_path.clone(),
-                expected_size: entry.expected_size,
-                has_known_size: Some(entry.has_known_size),
-                requires_link_resolver: Some(entry.requires_link_resolver),
-                bytes_on_disk: entry.bytes_on_disk,
-                status: entry.status,
-                error: entry.error.clone(),
-                sha256: entry.sha256.clone(),
-                requested_route_id: entry.requested_route_id.clone(),
-                effective_route_id: entry.effective_route_id.clone(),
-                effective_route_name: entry.effective_route_name.clone(),
-                updated_utc: entry.updated_utc,
-            });
-        }
-        let json = serde_json::to_string_pretty(&persisted)?;
-        let temporary = PathBuf::from(format!("{}.tmp", self.file_path.to_string_lossy()));
-        tokio::fs::write(&temporary, json).await?;
-        if let Err(error) = replace_file(&temporary, &self.file_path).await {
-            let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(error.into());
-        }
-        Ok(())
+    fn to_persisted(
+        &self,
+        entry: &DownloadHistoryEntry,
+        old: Option<&PersistedHistoryEntry>,
+    ) -> Result<PersistedHistoryEntry, DownloadHistoryError> {
+        let (protected_source_url, source_url) = match &self.secret_protector {
+            _ if (entry.source_url.is_empty() || self.secret_protector.is_none())
+                && old.is_some_and(|row| !row.protected_source_url.is_empty()) =>
+            {
+                (
+                    old.map(|row| row.protected_source_url.clone())
+                        .unwrap_or_default(),
+                    None,
+                )
+            }
+            Some(protector) if !entry.source_url.is_empty() => {
+                (protect_url(protector.as_ref(), &entry.source_url)?, None)
+            }
+            _ if self.redact_unprotected_source_url => (String::new(), None),
+            _ => (String::new(), Some(entry.source_url.clone())),
+        };
+        Ok(PersistedHistoryEntry {
+            id: entry.id.clone(),
+            cloud_service: entry.cloud_service,
+            file_name: entry.file_name.clone(),
+            cloud_path: entry.cloud_path.clone(),
+            protected_source_url,
+            source_url,
+            save_path: entry.save_path.clone(),
+            expected_size: entry.expected_size,
+            has_known_size: Some(entry.has_known_size),
+            requires_link_resolver: Some(entry.requires_link_resolver),
+            bytes_on_disk: entry.bytes_on_disk,
+            status: entry.status,
+            error: entry.error.clone(),
+            sha256: entry.sha256.clone(),
+            requested_route_id: entry.requested_route_id.clone(),
+            effective_route_id: entry.effective_route_id.clone(),
+            effective_route_name: entry.effective_route_name.clone(),
+            updated_utc: entry.updated_utc,
+        })
     }
 
-    async fn preserve_corrupt_file(&self) {
-        let stamp = Utc::now().format("%Y%m%d%H%M%S%3f");
-        let backup = PathBuf::from(format!(
-            "{}.corrupt-{stamp}",
-            self.file_path.to_string_lossy()
-        ));
-        if !backup.exists() {
-            let _ = tokio::fs::copy(&self.file_path, backup).await;
+    fn save(&self, entries: &mut [PersistedHistoryEntry]) -> Result<(), DownloadHistoryError> {
+        // Upgrade legacy plaintext fields without opening or replacing encrypted rows.
+        for entry in entries.iter_mut() {
+            if let Some(url) = entry.source_url.as_deref().filter(|url| !url.is_empty())
+                && let Some(protector) = &self.secret_protector
+            {
+                if entry.protected_source_url.is_empty() {
+                    entry.protected_source_url = protect_url(protector.as_ref(), url)?;
+                }
+                entry.source_url = None;
+            } else if self.redact_unprotected_source_url {
+                entry.source_url = None;
+            }
         }
+        let json = serde_json::to_string_pretty(entries)?;
+        let mut temporary = self.file_path.as_os_str().to_os_string();
+        temporary.push(".tmp");
+        let result =
+            fs::write(&temporary, json).and_then(|()| fs::rename(&temporary, &self.file_path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        Ok(result?)
+    }
+
+    fn preserve_corrupt_file(&self, json: &str) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let stamp = Utc::now().format("%Y%m%d%H%M%S%3f");
+        let mut backup = self.file_path.as_os_str().to_os_string();
+        backup.push(format!(".corrupt-{stamp}-{}", uuid::Uuid::new_v4()));
+        fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(backup)?
+            .write_all(json.as_bytes())
     }
 }
 
-async fn replace_file(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    tokio::fs::rename(source, destination).await
+fn protect_url(protector: &dyn SecretProtector, url: &str) -> Result<String, DownloadHistoryError> {
+    use base64::Engine as _;
+    let protected = protector
+        .protect(HISTORY_SECRET_PURPOSE, url.as_bytes())
+        .map_err(|_| DownloadHistoryError::Secret)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(protected))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn subprocess_history_writer() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = std::env::var_os("CFB_HISTORY_LOCK_TEST_FILE") else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        fs::write(path.with_extension("ready"), [])?;
+        DownloadHistoryStore::new(path)
+            .upsert(&DownloadHistoryEntry::new("child.bin", "child.bin"))
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_subprocess_waits_for_transaction_and_merges_its_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.json");
+        let lock = cfb_model::persistence::lock_for_write(&path)?;
+        let mut child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "history::tests::subprocess_history_writer"])
+            .env("CFB_HISTORY_LOCK_TEST_FILE", &path)
+            .kill_on_drop(true)
+            .spawn()?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !path.with_extension("ready").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(child.try_wait()?.is_none());
+        let store = DownloadHistoryStore::new(&path);
+        let entry = DownloadHistoryEntry::new("parent.bin", "parent.bin");
+        store.save(&mut [store.to_persisted(&entry, None)?])?;
+        drop(lock);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                .await??
+                .success()
+        );
+        let entries = store.get_all().await?;
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| entry.file_name == "child.bin"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_writer_without_the_key_preserves_existing_protected_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.json");
+        let protector = Arc::new(cfb_accounts::AesGcmSecretProtector::new(&[42; 32])?);
+        let secure = DownloadHistoryStore::with_secret_protector(&path, protector);
+        let mut protected = DownloadHistoryEntry::new("private.bin", "private.bin");
+        protected.source_url = "https://fixture.example/private.bin".into();
+        secure.upsert(&protected).await?;
+
+        let other = DownloadHistoryStore::with_storage_policy(&path, None, true);
+        other
+            .upsert(&DownloadHistoryEntry::new("other.bin", "other.bin"))
+            .await?;
+        let restored = secure
+            .get_all()
+            .await?
+            .into_iter()
+            .find(|entry| entry.id == protected.id)
+            .ok_or("missing history entry")?;
+        assert_eq!(restored.source_url, protected.source_url);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn independent_history_stores_merge_using_the_latest_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.json");
+        let first = DownloadHistoryStore::new(&path);
+        let second = DownloadHistoryStore::new(&path);
+        assert!(first.get_all().await?.is_empty());
+        second
+            .upsert(&DownloadHistoryEntry::new("second.bin", "second.bin"))
+            .await?;
+        first
+            .upsert(&DownloadHistoryEntry::new("first.bin", "first.bin"))
+            .await?;
+        assert_eq!(second.get_all().await?.len(), 2);
+        assert_eq!(DownloadHistoryStore::new(path).get_all().await?.len(), 2);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn equivalent_guid_spellings_update_the_same_history_row()
@@ -675,7 +812,7 @@ mod tests {
         std::fs::create_dir(&stale_backup)
             .unwrap_or_else(|error| panic!("stale backup directory should be created: {error}"));
 
-        let result = replace_file(&source, &destination).await;
+        let result = fs::rename(&source, &destination);
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(
