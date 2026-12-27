@@ -1844,6 +1844,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_an_unanswered_overwrite_request_finishes_without_writing() {
+        let directory = TempDir::new().unwrap();
+        let output = directory.path().join("ask.bin");
+        std::fs::write(&output, b"old").unwrap();
+        let (prompted, mut prompt_event) = mpsc::channel(1);
+        let manager = DownloadManager::new(DownloadConfig::default(), None).with_overwrite_prompt(
+            move |_| {
+                let prompted = prompted.clone();
+                async move {
+                    prompted.send(()).await.unwrap();
+                    std::future::pending::<bool>().await
+                }
+            },
+        );
+        let control = manager.control();
+        let job = DownloadJob::http(
+            "ask-cancel",
+            "ask.bin",
+            "http://127.0.0.1:1/unused",
+            &output,
+            Some(3),
+        )
+        .with_overwrite_mode(OverwriteMode::Ask);
+        let (events, _receiver) = mpsc::channel(32);
+        let worker = tokio::spawn(async move { manager.run(vec![job], events).await });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), prompt_event.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        control.cancel();
+        let report = tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.paused, 1);
+        assert_eq!(std::fs::read(output).unwrap(), b"old");
+    }
+
+    #[tokio::test]
     async fn http_transfer_sends_user_agent_basic_auth_and_custom_headers() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))

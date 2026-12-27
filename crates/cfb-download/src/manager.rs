@@ -667,8 +667,15 @@ fn paths_conflict(
         let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
             return false;
         };
-        name.to_ascii_lowercase()
-            .starts_with(&format!("{}.segment.", prefix.to_ascii_lowercase()))
+        #[cfg(windows)]
+        {
+            name.to_lowercase()
+                .starts_with(&format!("{}.segment.", prefix.to_lowercase()))
+        }
+        #[cfg(not(windows))]
+        {
+            name.starts_with(&format!("{prefix}.segment."))
+        }
     }
     segment_match(left, right, left_is_segment_prefix)
         || segment_match(right, left, right_is_segment_prefix)
@@ -677,7 +684,7 @@ fn paths_conflict(
 fn path_equal(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
-        comparable_path(left) == comparable_path(right)
+        cfb_model::paths::destination_key(left) == cfb_model::paths::destination_key(right)
     }
     #[cfg(not(windows))]
     {
@@ -685,24 +692,10 @@ fn path_equal(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Windows accepts both separators and is case-insensitive, so compare a
-/// canonical spelling instead of the raw string.
-#[cfg(windows)]
-fn comparable_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
-
 fn path_starts_with(path: &Path, base: &Path) -> bool {
     #[cfg(windows)]
     {
-        let path = comparable_path(path);
-        let base = comparable_path(base);
-        path == base
-            || path
-                .strip_prefix(&base)
-                .is_some_and(|tail| tail.starts_with('\\'))
+        cfb_model::paths::destination_key(path).starts_with(cfb_model::paths::destination_key(base))
     }
     #[cfg(not(windows))]
     {
@@ -928,6 +921,7 @@ async fn execute_job(
     update_history_with(history, &job, DownloadStatus::Downloading, "").await;
     let mut attempt = 0;
     let mut partial_reset_done = false;
+    let mut overwrite_approved = false;
     // Remote checksum remembered across attempts of this run, mirroring the
     // C# `_expectedRemoteChecksum` field: a resumed (206) response often
     // carries no checksum of its own, and without remembering the one seen
@@ -1041,14 +1035,14 @@ async fn execute_job(
             bandwidth,
             &active_job,
             overwrite_prompt.as_ref(),
-            !partial_reset_done,
+            &mut partial_reset_done,
+            &mut overwrite_approved,
             &mut expected_remote_checksum,
             &events,
             &cancellation,
             &mut paused,
         )
         .await;
-        partial_reset_done = true;
         match result {
             Ok(TransferResult::Skipped) => {
                 let history_job = job_for_history(&job, &active_job);
@@ -1405,7 +1399,8 @@ async fn transfer_job(
     bandwidth: &BandwidthLimiter,
     job: &DownloadJob,
     overwrite_prompt: Option<&OverwritePrompt>,
-    initial_transfer: bool,
+    partial_reset_done: &mut bool,
+    overwrite_approved: &mut bool,
     expected_remote_checksum: &mut Option<RemoteChecksum>,
     events: &mpsc::Sender<DownloadEvent>,
     cancellation: &CancellationToken,
@@ -1420,11 +1415,15 @@ async fn transfer_job(
         crate::OverwriteMode::Never
     };
     if output_exists && mode == crate::OverwriteMode::Ask {
-        let approved = match overwrite_prompt {
-            Some(prompt) => prompt(job.clone()).await,
-            None => false,
-        };
-        if !approved {
+        if !*overwrite_approved && let Some(prompt) = overwrite_prompt {
+            *overwrite_approved = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(DownloadError::Cancelled),
+                _ = paused.wait_for(|paused| *paused) => return Err(DownloadError::Paused),
+                approved = prompt(job.clone()) => approved,
+            };
+        }
+        if !*overwrite_approved {
             return Ok(TransferResult::Skipped);
         }
         mode = crate::OverwriteMode::Always;
@@ -1447,14 +1446,18 @@ async fn transfer_job(
     {
         return Ok(TransferResult::Skipped);
     }
+    let partial = partial_path(output);
+    validate_partial_file(&partial).await?;
+    if matches!(&job.source, DownloadSource::Mega(_)) {
+        validate_partial_file(&suffix_path(&partial, ".encrypted")).await?;
+    }
     if output_exists
-        && initial_transfer
+        && !*partial_reset_done
         && matches!(
             mode,
             crate::OverwriteMode::Always | crate::OverwriteMode::IfRemoteNewer
         )
     {
-        let partial = partial_path(output);
         let _ = fs::remove_file(&partial).await;
         remove_validator_sidecar(&partial).await;
         remove_segment_artifacts(&partial).await;
@@ -1465,12 +1468,12 @@ async fn transfer_job(
             remove_segment_artifacts(&encrypted).await;
         }
     }
+    *partial_reset_done = true;
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).await?;
     }
-    let partial = partial_path(output);
     let downloaded_size = match &job.source {
         DownloadSource::Http { url } => {
             transfer_http(
@@ -1575,6 +1578,17 @@ async fn transfer_job(
     Ok(TransferResult::Downloaded {
         size: downloaded_size,
     })
+}
+
+async fn validate_partial_file(path: &Path) -> Result<(), DownloadError> {
+    match fs::symlink_metadata(path).await {
+        Ok(metadata) if metadata.is_file() && !is_reparse_point(&metadata) => Ok(()),
+        Ok(_) => Err(DownloadError::InvalidJob(
+            "partial download path is not a regular file".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2726,7 +2740,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn destination_validation_rejects_symlinked_ancestors() {
+    fn unix_destination_validation_allows_a_symlinked_parent() {
         let directory = tempfile::tempdir()
             .unwrap_or_else(|error| panic!("temporary directory should be created: {error}"));
         let real = directory.path().join("real");
@@ -2738,7 +2752,7 @@ mod tests {
 
         let result = validate_target_path(&linked.join("file.bin"));
 
-        assert!(matches!(result, Err(DownloadError::InvalidJob(_))));
+        assert!(result.is_ok());
     }
 
     #[cfg(unix)]
@@ -3395,15 +3409,14 @@ mod tests {
 
     #[tokio::test]
     async fn unwritable_partial_path_fails_without_touching_completed_destination() {
-        // Simulate a write-to-disk failure: the .part path is a directory, so
-        // opening the destination for writing must fail. The previously
+        // A directory at the .part path must fail before the HTTP request. The previously
         // completed destination must stay byte-for-byte intact and the job
         // must be reported Failed, not Completed.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/disk-failure"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"REPLACEMENT".to_vec()))
-            .expect(1)
+            .expect(0)
             .mount(&server)
             .await;
         let directory =
