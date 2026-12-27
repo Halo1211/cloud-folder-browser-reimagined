@@ -10,6 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?><d:propfind xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns" xmlns:ocs="http://open-collaboration-services.org/ns"><d:allprop/></d:propfind>"#;
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const MAX_MULTISTATUS_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MULTISTATUS_NODES: u32 = 500_000;
 
 /// A metadata record returned by a WebDAV multistatus response.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,12 +72,24 @@ impl WebDavError {
 
 /// Parses the relevant resource properties in a WebDAV `multistatus` XML body.
 pub fn parse_multistatus(xml: &str) -> Result<Vec<Item>, WebDavError> {
-    let document = roxmltree::Document::parse(xml)
-        .map_err(|error| WebDavError::InvalidXml(error.to_string()))?;
+    let document = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: MAX_MULTISTATUS_NODES,
+            ..roxmltree::ParsingOptions::default()
+        },
+    )
+    .map_err(|error| WebDavError::InvalidXml(error.to_string()))?;
+    let root = document.root_element();
+    if !named(root, "multistatus") {
+        return Err(WebDavError::InvalidXml(
+            "expected a WebDAV multistatus root element".into(),
+        ));
+    }
     let mut items = Vec::new();
 
-    for response in document
-        .descendants()
+    for response in root
+        .children()
         .filter(|node| node.is_element() && named(*node, "response"))
     {
         let Some(href) = child(response, "href").and_then(|node| node.text()) else {
@@ -124,6 +138,48 @@ pub fn parse_multistatus(xml: &str) -> Result<Vec<Item>, WebDavError> {
         items.push(item);
     }
     Ok(items)
+}
+
+async fn read_dav_text(mut response: Response, limit: usize) -> Result<String, WebDavError> {
+    let too_large =
+        || WebDavError::InvalidResponse(format!("WebDAV response exceeds the {limit} byte limit"));
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if let Some(utf16) = bytes
+        .strip_prefix(&[0xff, 0xfe])
+        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]))
+    {
+        let little_endian = bytes[0] == 0xff;
+        let (pairs, remainder) = utf16.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(WebDavError::InvalidXml(
+                "incomplete UTF-16 code unit".into(),
+            ));
+        }
+        let words = pairs.iter().copied().map(if little_endian {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        });
+        return Ok(char::decode_utf16(words)
+            .map(|value| value.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect());
+    }
+    Ok(
+        String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+            .into_owned(),
+    )
 }
 
 /// An asynchronous WebDAV client.
@@ -268,7 +324,7 @@ impl Client {
     pub async fn list(&self, path: &str, depth: Option<u32>) -> Result<Vec<Item>, WebDavError> {
         let url = self.get_server_url(path, true).await?;
         let response = self.propfind(url.clone(), depth).await?;
-        let items = parse_multistatus(&response.text().await?)?;
+        let items = parse_multistatus(&read_dav_text(response, MAX_MULTISTATUS_BYTES).await?)?;
         Ok(items
             .into_iter()
             .filter(|item| !item.is_collection || !same_resource(&url, &item.href))
@@ -283,7 +339,7 @@ impl Client {
     ) -> Result<Vec<Item>, WebDavError> {
         let url = self.shared_url(path)?;
         let response = self.propfind(url.clone(), depth).await?;
-        let items = parse_multistatus(&response.text().await?)?;
+        let items = parse_multistatus(&read_dav_text(response, MAX_MULTISTATUS_BYTES).await?)?;
         Ok(items
             .into_iter()
             .filter(|item| !item.is_collection || !same_resource(&url, &item.href))
@@ -573,7 +629,7 @@ impl Client {
     async fn get_item(&self, path: &str, folder: bool) -> Result<Item, WebDavError> {
         let url = self.get_server_url(path, folder).await?;
         let response = self.propfind(url, Some(1)).await?;
-        parse_multistatus(&response.text().await?)?
+        parse_multistatus(&read_dav_text(response, MAX_MULTISTATUS_BYTES).await?)?
             .into_iter()
             .next()
             .ok_or(WebDavError::MissingItem)
@@ -686,7 +742,7 @@ impl Client {
         }
         let url = self.build_url(&self.base_path)?;
         let response = self.propfind(url, Some(1)).await?;
-        let href = parse_multistatus(&response.text().await?)?
+        let href = parse_multistatus(&read_dav_text(response, MAX_MULTISTATUS_BYTES).await?)?
             .into_iter()
             .next()
             .ok_or(WebDavError::MissingItem)?
@@ -811,7 +867,7 @@ async fn ensure_allowed(
 
 async fn status_error(response: Response, message: &str, conflict: bool) -> WebDavError {
     let status = response.status().as_u16();
-    let response_message = response.text().await.unwrap_or_else(|_| String::new());
+    let response_message = read_dav_text(response, 64 * 1024).await.unwrap_or_default();
     let message = if response_message.is_empty() {
         message.to_owned()
     } else {

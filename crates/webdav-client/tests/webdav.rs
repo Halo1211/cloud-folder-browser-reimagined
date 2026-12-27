@@ -127,6 +127,52 @@ async fn mock_server_with_body_bytes(
     Ok((format!("http://{address}"), handle))
 }
 
+#[tokio::test]
+async fn large_webdav_listing_returns_every_item() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fmt::Write as _;
+    let mut xml = String::from(r#"<d:multistatus xmlns:d="DAV:">"#);
+    for index in 0..12_000 {
+        write!(
+            xml,
+            "<d:response><d:href>/share/{index}.txt</d:href></d:response>"
+        )?;
+    }
+    xml.push_str("</d:multistatus>");
+    let (base, server) =
+        mock_server_with_body_bytes(vec![(207, xml.into_bytes(), Vec::new())]).await?;
+    let items = Client::new(base)?
+        .with_base_path("/share/")
+        .list_shared("", Some(1))
+        .await?;
+    server.await?;
+    assert_eq!(items.len(), 12_000);
+    assert_eq!(items[11_999].href, "/share/11999.txt");
+    Ok(())
+}
+
+#[tokio::test]
+async fn webdav_listing_rejects_a_body_above_its_limit() -> Result<(), Box<dyn std::error::Error>> {
+    let body = vec![b' '; 32 * 1024 * 1024 + 1];
+    let (base, server) = mock_server_with_body_bytes(vec![(207, body, Vec::new())]).await?;
+    let response = Client::new(base)?
+        .with_base_path("/share/")
+        .list_shared("", Some(1))
+        .await;
+    server.await?;
+    assert!(
+        matches!(response, Err(WebDavError::InvalidResponse(message)) if message.contains("byte limit"))
+    );
+    Ok(())
+}
+
+#[test]
+fn well_formed_html_is_rejected_as_a_dav_listing() {
+    assert!(matches!(
+        parse_multistatus("<html><body>Sign in</body></html>"),
+        Err(WebDavError::InvalidXml(_))
+    ));
+}
+
 #[test]
 fn parser_preserves_successful_metadata_and_skips_failed_properties() {
     let xml = r#"
