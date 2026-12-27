@@ -20,6 +20,7 @@ pub struct App {
     pub(crate) main: MainWindowState,
     pub(crate) dialogs: Vec<ui::dialogs::Dialog>,
     pub(crate) credential: Option<ui::dialogs::credential::CredentialState>,
+    pub(crate) overwrite_requests: std::collections::VecDeque<crate::events::OverwriteRequest>,
     pub(crate) toasts: Vec<Toast>,
     pub(crate) share_request: u64,
     pub(crate) comparison_request: u64,
@@ -79,6 +80,7 @@ impl App {
             main,
             dialogs: Vec::new(),
             credential: None,
+            overwrite_requests: std::collections::VecDeque::new(),
             toasts: Vec::new(),
             share_request: 0,
             comparison_request: 0,
@@ -181,6 +183,7 @@ impl App {
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
+                AppEvent::OverwriteRequested(request) => self.overwrite_requests.push_back(request),
                 AppEvent::CredentialRequest(request) => {
                     // A new prompt replaces the old one; the old request must
                     // not keep waiting for a dialog that is gone.
@@ -469,21 +472,20 @@ impl App {
                     }
                     self.transfers_starting = false;
                     match result {
-                        Ok(queue) => {
-                            let count = queue.len();
+                        Ok(batch) => {
+                            let queue = batch.queue;
+                            let count = batch.submitted;
                             // Seed the run tracker with the jobs that are
                             // still active, so the "finished" dialog waits
                             // for every one of them instead of opening on the
                             // first terminal event.
-                            self.run_jobs.clear();
-                            self.run_finished_shown = false;
                             for job in &queue {
                                 if matches!(
                                     job.status,
                                     crate::model::DownloadJobStatus::Queued
                                         | crate::model::DownloadJobStatus::Downloading
                                 ) {
-                                    self.run_jobs.insert(job.id.clone(), job.status);
+                                    self.run_jobs.entry(job.id.clone()).or_insert(job.status);
                                 }
                             }
                             for dialog in &mut self.dialogs {
@@ -668,7 +670,7 @@ fn track_run(
 ) -> bool {
     match run_jobs.get(job_id) {
         // A never-seen id starts a run once the previous one is terminal.
-        None if run_jobs.values().all(|status| terminal_status(*status)) => {
+        None if *shown => {
             run_jobs.clear();
             *shown = false;
         }
@@ -723,6 +725,27 @@ mod run_tests {
     use super::{finished_run_pending, track_run};
     use crate::model::DownloadJobStatus;
     use std::collections::HashMap;
+
+    #[test]
+    fn fast_terminal_events_from_one_batch_keep_all_its_results() {
+        let mut jobs = HashMap::new();
+        let mut shown = false;
+        assert!(!track_run(
+            &mut jobs,
+            &mut shown,
+            "first",
+            DownloadJobStatus::Completed,
+            false
+        ));
+        assert!(track_run(
+            &mut jobs,
+            &mut shown,
+            "second",
+            DownloadJobStatus::Completed,
+            true
+        ));
+        assert_eq!(jobs.len(), 2);
+    }
 
     #[test]
     fn retrying_one_job_does_not_forget_another_active_job() {

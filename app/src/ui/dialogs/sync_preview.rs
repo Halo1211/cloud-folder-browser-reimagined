@@ -16,158 +16,15 @@ const ACTIONS: [SyncPlanAction; 4] = [
     SyncPlanAction::Rename,
 ];
 
-const RESERVED_WINDOWS_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
-    "COM³", "LPT¹", "LPT²", "LPT³",
-];
-
-fn is_hex(value: Option<&char>) -> bool {
-    value.is_some_and(|character| character.is_ascii_hexdigit())
-}
-
-/// Decodes `%XX` runs exactly like the backend: valid UTF-8 becomes text,
-/// invalid escapes keep their original spelling.
-fn decode_path_segment(segment: &str) -> String {
-    let chars: Vec<char> = segment.chars().collect();
-    let mut output = String::new();
-    let mut offset = 0;
-    while offset < chars.len() {
-        if chars[offset] != '%' || !is_hex(chars.get(offset + 1)) || !is_hex(chars.get(offset + 2))
-        {
-            output.push(chars[offset]);
-            offset += 1;
-            continue;
-        }
-        let mut escapes = Vec::new();
-        while chars.get(offset) == Some(&'%')
-            && is_hex(chars.get(offset + 1))
-            && is_hex(chars.get(offset + 2))
-        {
-            escapes.push([chars[offset + 1], chars[offset + 2]]);
-            offset += 3;
-        }
-        output.push_str(&decode_escape_run(&escapes));
-    }
-    output
-}
-
-fn decode_escape_run(escapes: &[[char; 2]]) -> String {
-    let bytes: Vec<u8> = escapes
-        .iter()
-        .map(|pair| {
-            let text: String = pair.iter().collect();
-            u8::from_str_radix(&text, 16).unwrap_or(0)
-        })
-        .collect();
-    let mut output = String::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let first = bytes[offset];
-        let mut length = 0_usize;
-        let mut second_min = 0x80_u8;
-        let mut second_max = 0xbf_u8;
-        if first <= 0x7f {
-            length = 1;
-        } else if (0xc2..=0xdf).contains(&first) {
-            length = 2;
-        } else if first == 0xe0 {
-            length = 3;
-            second_min = 0xa0;
-        } else if (0xe1..=0xec).contains(&first) || (0xee..=0xef).contains(&first) {
-            length = 3;
-        } else if first == 0xed {
-            length = 3;
-            second_max = 0x9f;
-        } else if first == 0xf0 {
-            length = 4;
-            second_min = 0x90;
-        } else if (0xf1..=0xf3).contains(&first) {
-            length = 4;
-        } else if first == 0xf4 {
-            length = 4;
-            second_max = 0x8f;
-        }
-
-        let scalar = bytes.get(offset..offset + length).unwrap_or(&[]);
-        let valid = length > 0
-            && scalar.len() == length
-            && (length == 1
-                || (scalar[1] >= second_min
-                    && scalar[1] <= second_max
-                    && scalar[2..].iter().all(|byte| (0x80..=0xbf).contains(byte))));
-        if !valid {
-            output.push('%');
-            output.push(escapes[offset][0]);
-            output.push(escapes[offset][1]);
-            offset += 1;
-            continue;
-        }
-        let mask = if length == 1 {
-            0x7f_u32
-        } else {
-            (1_u32 << (7 - length)) - 1
-        };
-        let mut code_point = u32::from(first) & mask;
-        for byte in scalar.iter().skip(1) {
-            code_point = (code_point << 6) | u32::from(byte & 0x3f);
-        }
-        if let Some(character) = char::from_u32(code_point) {
-            output.push(character);
-        }
-        offset += length;
-    }
-    output
-}
-
-/// Mirrors the backend's Windows-safe path segment conversion.
-fn safe_windows_path_segment(segment: &str) -> String {
-    let replaced: String = segment
-        .chars()
-        .map(|character| {
-            if matches!(
-                character,
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-            ) || (character as u32) < 0x20
-            {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect();
-    let trimmed = replaced.trim_end_matches([' ', '.']);
-    if trimmed.trim().is_empty() {
-        return "_".into();
-    }
-    let base_name = trimmed.split('.').next().unwrap_or("").to_uppercase();
-    if RESERVED_WINDOWS_NAMES.contains(&base_name.as_str()) {
-        format!("_{trimmed}")
+fn target_path_key(row: &ComparisonRow) -> Result<std::path::PathBuf, cfb_model::ModelError> {
+    use cfb_model::paths::{apply_file_name_override, destination_key, get_safe_download_path};
+    let cloud_path = if row.action == SyncPlanAction::Rename {
+        apply_file_name_override(&row.cloud_path, &row.target_name)
     } else {
-        trimmed.to_owned()
-    }
-}
-
-fn target_path_key(row: &ComparisonRow) -> String {
-    let normalized = row.cloud_path.replace('\\', "/");
-    let mut segments: Vec<&str> = normalized
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    let file_name = segments.pop().unwrap_or(&row.file_name).to_owned();
-    let mut parts: Vec<String> = segments
-        .iter()
-        .map(|segment| safe_windows_path_segment(&decode_path_segment(segment)))
-        .collect();
-    let target_name = if row.action == SyncPlanAction::Rename {
-        safe_windows_path_segment(&decode_path_segment(&safe_windows_path_segment(
-            &row.target_name,
-        )))
-    } else {
-        safe_windows_path_segment(&decode_path_segment(&file_name))
+        row.cloud_path.clone()
     };
-    parts.push(target_name);
-    parts.join("\\").to_lowercase()
+    get_safe_download_path(std::path::Path::new("."), &cloud_path)
+        .map(|path| destination_key(&path))
 }
 
 /// Port of the checks in `SyncPreviewForm.Apply_Click`: a renamed file needs
@@ -192,7 +49,10 @@ pub fn validate_preview_rows(rows: &[ComparisonRow]) -> Option<String> {
         if row.action == SyncPlanAction::Rename && target_name.is_empty() {
             return Some("A renamed file must have a target name.".into());
         }
-        let key = target_path_key(row);
+        let key = match target_path_key(row) {
+            Ok(key) => key,
+            Err(error) => return Some(error.to_string()),
+        };
         if !seen.insert(key) {
             return Some(format!(
                 "Multiple files map to the same download target: {target_name}"
@@ -452,6 +312,20 @@ mod tests {
     use super::validate_preview_rows;
     use crate::model::{ComparisonRow, SyncDifference, SyncPlanAction};
 
+    #[test]
+    #[cfg(not(windows))]
+    fn keeps_case_distinct_for_unix_transfer_destinations() {
+        assert_eq!(
+            validate_preview_rows(&[
+                row(|_| {}),
+                row(|row| {
+                    row.cloud_path = "/Photos/img_2041.jpg".to_owned();
+                })
+            ]),
+            None
+        );
+    }
+
     fn row(overrides: impl FnOnce(&mut ComparisonRow)) -> ComparisonRow {
         let mut row = ComparisonRow {
             id: "/Photos/IMG_2041.jpg".into(),
@@ -506,10 +380,22 @@ mod tests {
                     row.file_name = "IMG_2041-copy.jpg".into();
                     row.cloud_path = "/Photos/IMG_2041-copy.jpg".into();
                     row.action = SyncPlanAction::Rename;
-                    row.target_name = "img_2041.JPG".into();
+                    row.target_name = if cfg!(windows) {
+                        "img_2041.JPG"
+                    } else {
+                        "IMG_2041.jpg"
+                    }
+                    .into();
                 }),
             ]),
-            Some("Multiple files map to the same download target: img_2041.JPG".into())
+            Some(format!(
+                "Multiple files map to the same download target: {}",
+                if cfg!(windows) {
+                    "img_2041.JPG"
+                } else {
+                    "IMG_2041.jpg"
+                }
+            ))
         );
     }
 

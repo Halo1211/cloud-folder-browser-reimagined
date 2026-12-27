@@ -62,7 +62,48 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         next.extend(opened);
     }
     app.dialogs = next;
+    if app.credential.is_none() {
+        show_overwrite_request(app, ctx);
+    }
     let _ = credential::show(ctx, app);
+}
+
+fn show_overwrite_request(app: &mut App, ctx: &egui::Context) {
+    app.overwrite_requests
+        .retain(|request| !request.decision.is_closed());
+    let Some(request) = app.overwrite_requests.front() else {
+        return;
+    };
+    let palette = app.palette();
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("overwrite-download")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        if dialog_header(ui, "Replace existing file?", &palette, true) {
+            answer = Some(false);
+        }
+        ui.label(&request.destination);
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(crate::ui::primary_button("Replace", &palette))
+                .clicked()
+            {
+                answer = Some(true);
+            }
+            if ui.add(crate::ui::subtle_button("Skip", &palette)).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if modal.should_close() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        answer = Some(false);
+    }
+    if let Some(answer) = answer
+        && let Some(request) = app.overwrite_requests.pop_front()
+    {
+        let _ = request.decision.try_send(answer);
+        ctx.request_repaint();
+    }
 }
 
 /// Standard right-aligned footer.

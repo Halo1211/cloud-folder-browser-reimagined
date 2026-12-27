@@ -285,7 +285,7 @@ impl AppService {
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
             let result = state
-                .start_transfers(selected_paths, sink.clone())
+                .start_transfer_batch(selected_paths, sink.clone())
                 .await
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::TransfersStarted { request_id, result });
@@ -470,12 +470,17 @@ impl AppService {
 
     /// Imports the selected files into cloud storage in the background; the
     /// result arrives as [`AppEvent::CloudImportReady`].
-    pub fn spawn_import_to_cloud_storage(&self, selected_paths: Vec<String>, request_id: u64) {
+    pub fn spawn_import_to_cloud_storage(
+        &self,
+        selected_paths: Vec<String>,
+        source_revision: u64,
+        request_id: u64,
+    ) {
         let state = Arc::clone(&self.state);
         let sink = self.sink.clone();
         self.runtime.spawn(async move {
             let result = state
-                .import_to_cloud_storage(&selected_paths)
+                .import_confirmed_to_cloud(&selected_paths, Some(source_revision))
                 .await
                 .map_err(|error| error.to_string());
             sink.send(crate::events::AppEvent::CloudImportReady { request_id, result });

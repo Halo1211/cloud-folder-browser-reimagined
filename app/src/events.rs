@@ -26,8 +26,15 @@ pub struct CredentialRequest {
 }
 
 #[derive(Clone, Debug)]
+pub struct OverwriteRequest {
+    pub destination: String,
+    pub decision: tokio::sync::mpsc::Sender<bool>,
+}
+
+#[derive(Clone, Debug)]
 pub enum AppEvent {
     DownloadProgress(DownloadProgressEvent),
+    OverwriteRequested(OverwriteRequest),
     CredentialRequest(CredentialRequest),
     CredentialRequestCancelled {
         id: String,
@@ -81,7 +88,7 @@ pub enum AppEvent {
     /// Result of building the transfer queue in the background.
     TransfersStarted {
         request_id: u64,
-        result: Result<Vec<crate::model::TransferJob>, String>,
+        result: Result<crate::model::StartedTransfers, String>,
     },
     /// Result of encrypting a settings backup (the key derivation is slow).
     SettingsBackupExported {
@@ -118,6 +125,15 @@ impl EventSink {
     pub fn send(&self, event: AppEvent) {
         let _ = self.tx.send(event);
         self.ctx.request_repaint();
+    }
+
+    pub async fn request_overwrite(&self, destination: String) -> bool {
+        let (decision, mut response) = tokio::sync::mpsc::channel(1);
+        self.send(AppEvent::OverwriteRequested(OverwriteRequest {
+            destination,
+            decision,
+        }));
+        response.recv().await.unwrap_or(false)
     }
 }
 

@@ -189,6 +189,12 @@ impl TransferJob {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct StartedTransfers {
+    pub queue: Vec<TransferJob>,
+    pub submitted: usize,
+}
+
 /// One row of the download history grid (`DownloadManagerForm`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,6 +453,8 @@ pub struct CloudImportPreview {
     pub needs_account: bool,
     pub file_count: usize,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub source_revision: u64,
 }
 
 /// Outcome of a confirmed cloud-storage import.

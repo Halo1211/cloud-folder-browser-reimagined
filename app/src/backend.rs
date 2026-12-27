@@ -26,7 +26,7 @@ use cfb_download::{
 use cfb_export::{FogLinkServer, create_archive, create_jd_export_link};
 use cfb_model::{
     ChecksumManifestStore, CloudFile, CloudFolder, LocalFolder, SyncDifference, SyncPlanAction,
-    SyncPlanBuilder, SyncPlanItem, SyncPlanProgress, build_sync_plan,
+    SyncPlanBuilder, SyncPlanItem, build_sync_plan_cancellable,
 };
 use cfb_net::{
     CloudflareSession, DnsProviderMode, DnsTransport, DownloadLinkResolver, FlareSolverrClient,
@@ -120,6 +120,7 @@ fn parse_saved_shares(json: &str) -> Result<SavedShares, serde_json::Error> {
 struct Backend {
     shares: SavedShares,
     remote_folder: Option<CloudFolder>,
+    remote_revision: u64,
     mega_nodes: Vec<MegaPublicNode>,
     cloudflare_session: Option<CloudflareSession>,
     local_folder: Option<PathBuf>,
@@ -211,7 +212,7 @@ pub struct AppState {
     providers: CloudProviderRegistry,
     global_limits: std::sync::RwLock<Arc<GlobalLimits>>,
     share_load_cancellation: Mutex<CancellationToken>,
-    comparison_requests: AtomicU64,
+    comparison_requests: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -310,6 +311,7 @@ impl AppState {
             backend: Mutex::new(Backend {
                 shares,
                 remote_folder: None,
+                remote_revision: 0,
                 mega_nodes: Vec::new(),
                 cloudflare_session: None,
                 local_folder,
@@ -339,7 +341,7 @@ impl AppState {
             providers,
             global_limits: std::sync::RwLock::new(global_limits),
             share_load_cancellation: Mutex::new(CancellationToken::new()),
-            comparison_requests: AtomicU64::new(0),
+            comparison_requests: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -352,7 +354,9 @@ impl AppState {
 
     #[cfg(test)]
     pub(crate) async fn set_remote_folder_for_test(&self, folder: CloudFolder) {
-        self.backend.lock().await.remote_folder = Some(folder);
+        let mut state = self.backend.lock().await;
+        state.remote_folder = Some(folder);
+        state.remote_revision = state.remote_revision.wrapping_add(1);
     }
 
     pub(crate) async fn begin_share_load(&self) -> CancellationToken {
@@ -628,6 +632,7 @@ impl AppState {
         *active_load = CancellationToken::new();
         state.shares = shares;
         state.remote_folder = None;
+        state.remote_revision = state.remote_revision.wrapping_add(1);
         state.mega_nodes.clear();
         state.cloudflare_session = None;
         state.clear_comparison();
@@ -660,6 +665,7 @@ impl AppState {
         active_load.cancel();
         state.shares = shares;
         state.remote_folder = None;
+        state.remote_revision = state.remote_revision.wrapping_add(1);
         state.mega_nodes.clear();
         state.cloudflare_session = None;
         state.clear_comparison();
@@ -733,6 +739,7 @@ impl AppState {
         write_json(&self.data_directory.join("shares.json"), &shares)?;
         state.shares = shares;
         state.remote_folder = Some(folder);
+        state.remote_revision = state.remote_revision.wrapping_add(1);
         state.mega_nodes = mega_nodes;
         state.cloudflare_session = cloudflare_session;
         state.clear_comparison();
@@ -813,20 +820,22 @@ impl AppState {
         };
         let selected_for_plan = selected_paths.to_vec();
         let checksums_path = self.data_directory.join("checksums.json");
-        let mut plan = spawn_blocking_result(move || {
+        let comparison_requests = Arc::clone(&self.comparison_requests);
+        let result = spawn_blocking_result(move || {
+            let cancelled = || comparison_requests.load(Ordering::Relaxed) != request_id;
             let selected: std::collections::HashSet<&str> =
                 selected_for_plan.iter().map(String::as_str).collect();
-            let selected_folder = CloudFolder {
-                files: remote
-                    .iter_files()
-                    .filter(|file| selected.contains(file.path.as_str()))
-                    .cloned()
-                    .collect(),
-                ..CloudFolder::default()
-            };
-            let mut progress = |_progress: SyncPlanProgress| {};
+            let mut selected_folder = CloudFolder::default();
+            for file in remote.iter_files() {
+                if cancelled() {
+                    return Err(cfb_model::ModelError::Cancelled);
+                }
+                if selected.contains(file.path.as_str()) {
+                    selected_folder.files.push(file.clone());
+                }
+            }
             let checksum_store = ChecksumManifestStore::new(checksums_path);
-            build_sync_plan(
+            build_sync_plan_cancellable(
                 &[],
                 &[selected_folder],
                 &local_path,
@@ -834,15 +843,16 @@ impl AppState {
                 settings.verify_sha256,
                 SyncPlanBuilder {
                     checksum_store: settings.verify_sha256.then_some(&checksum_store),
-                    progress: Some(&mut progress),
-                    cancelled: None,
+                    ..SyncPlanBuilder::default()
                 },
+                cancelled,
             )
         })
-        .await?;
+        .await;
         if !self.comparison_is_current(request_id) {
             return Err(comparison_superseded());
         }
+        let mut plan = result?;
         let unchanged_cloud_paths = plan
             .iter()
             .filter(|item| item.difference == SyncDifference::UpToDate)
@@ -923,6 +933,14 @@ impl AppState {
         selected_paths: Vec<String>,
         sink: EventSink,
     ) -> Result<Vec<TransferJob>, AppError> {
+        Ok(self.start_transfer_batch(selected_paths, sink).await?.queue)
+    }
+
+    pub(crate) async fn start_transfer_batch(
+        self: &Arc<Self>,
+        selected_paths: Vec<String>,
+        sink: EventSink,
+    ) -> Result<crate::model::StartedTransfers, AppError> {
         let (
             plan,
             plan_revision,
@@ -1046,7 +1064,8 @@ impl AppState {
                 .with_global_limits(self.global_limits())
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
-            let manager = configure_download_manager(manager, &settings, network.clone())?;
+            let manager =
+                configure_download_manager(manager, &settings, network.clone(), sink.clone())?;
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&settings.preferred_debrid_route_id, &global_network)? {
                     Some(resolver) => manager.with_link_resolver(resolver),
@@ -1061,6 +1080,7 @@ impl AppState {
         }
         let jobs: Vec<cfb_download::DownloadJob> =
             prepared.iter().map(|(job, _, _)| job.clone()).collect();
+        let submitted = prepared.len();
         // Each job runs in its own manager, so cross-job artifact collisions
         // (`file` + `file.part`) must be checked over the whole batch.
         cfb_download::validate_jobs(&jobs).map_err(backend_error)?;
@@ -1089,7 +1109,10 @@ impl AppState {
         for (job, manager, control) in prepared {
             spawn_download(Arc::clone(self), sink.clone(), manager, job, control);
         }
-        Ok(self.queue().await)
+        Ok(crate::model::StartedTransfers {
+            queue: self.queue().await,
+            submitted,
+        })
     }
 
     pub async fn control_transfer(
@@ -1230,7 +1253,7 @@ impl AppState {
                 .with_global_limits(self.global_limits())
                 .with_http_client(client.clone())
                 .with_history_store(self.history.clone());
-            let manager = configure_download_manager(manager, &settings, network)?;
+            let manager = configure_download_manager(manager, &settings, network, sink.clone())?;
             let manager = if job.requires_link_resolver {
                 match self.link_resolver(&job.requested_route_id, &global_network)? {
                     Some(resolver) => Arc::new(manager.with_link_resolver(resolver)),
@@ -2177,6 +2200,7 @@ impl AppState {
         state.provider_proxy_rules = stored_rules;
         state.shares = shares;
         state.remote_folder = None;
+        state.remote_revision = state.remote_revision.wrapping_add(1);
         state.mega_nodes.clear();
         state.cloudflare_session = None;
         state.clear_comparison();
@@ -2252,12 +2276,13 @@ impl AppState {
         &self,
         selected_paths: &[String],
     ) -> Result<CloudImportPreview, AppError> {
-        let context = self.cloud_import_context(selected_paths).await?;
+        let context = self.cloud_import_context(selected_paths, None).await?;
         Ok(CloudImportPreview {
             provider: context.provider.label().into(),
             provider_name: context.provider.display_name().into(),
             needs_account: context.needs_account,
             file_count: context.files.len(),
+            source_revision: context.source_revision,
             total_bytes: context
                 .files
                 .iter()
@@ -2272,7 +2297,17 @@ impl AppState {
         &self,
         selected_paths: &[String],
     ) -> Result<CloudImportResult, AppError> {
-        let context = self.cloud_import_context(selected_paths).await?;
+        self.import_confirmed_to_cloud(selected_paths, None).await
+    }
+
+    pub(crate) async fn import_confirmed_to_cloud(
+        &self,
+        selected_paths: &[String],
+        source_revision: Option<u64>,
+    ) -> Result<CloudImportResult, AppError> {
+        let context = self
+            .cloud_import_context(selected_paths, source_revision)
+            .await?;
         if context.needs_account {
             return Err(AppError::Validation(format!(
                 "Connect the {} account before importing files.",
@@ -2291,9 +2326,15 @@ impl AppState {
     async fn cloud_import_context(
         &self,
         selected_paths: &[String],
+        source_revision: Option<u64>,
     ) -> Result<CloudImportContext, AppError> {
-        let (files, provider) = {
+        let (files, provider, source_revision, yandex_source, mega_nodes) = {
             let state = self.backend.lock().await;
+            if source_revision.is_some_and(|revision| revision != state.remote_revision) {
+                return Err(AppError::Validation(
+                    "The cloud share changed. Review the files again before importing.".into(),
+                ));
+            }
             let remote = state
                 .remote_folder
                 .as_ref()
@@ -2328,7 +2369,39 @@ impl AppState {
                 Some(CloudServiceType::Yadisk) => CloudImportProvider::YandexDisk,
                 _ => CloudImportProvider::None,
             };
-            (files, provider)
+            let yandex_source = if provider == CloudImportProvider::YandexDisk {
+                remote
+                    .public_key
+                    .as_deref()
+                    .filter(|key| !key.trim().is_empty())
+                    .or(active_key)
+                    .filter(|key| !key.trim().is_empty())
+                    .map(|key| YandexImportSource {
+                        public_key: key.to_owned(),
+                        root_name: remote.name.clone(),
+                        single_file: remote.is_single_file_share,
+                    })
+            } else {
+                None
+            };
+            let mega_nodes = if provider == CloudImportProvider::Mega {
+                files
+                    .iter()
+                    .map(|file| {
+                        mega_public_node(file, &state.mega_nodes)
+                            .and_then(|node| node.mega_node.clone())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (
+                files,
+                provider,
+                state.remote_revision,
+                yandex_source,
+                mega_nodes,
+            )
         };
         let needs_account = match provider {
             CloudImportProvider::Mega => self
@@ -2347,6 +2420,9 @@ impl AppState {
             files,
             provider,
             needs_account,
+            source_revision,
+            yandex_source,
+            mega_nodes,
         })
     }
 
@@ -2385,34 +2461,12 @@ impl AppState {
                 "Not enougt free space on Yandex disk".into(),
             ));
         }
-        let (public_key, root_name) = {
-            let state = self.backend.lock().await;
-            let remote = state
-                .remote_folder
-                .as_ref()
-                .ok_or_else(|| AppError::Validation("Connect to a cloud share first.".into()))?;
-            let public_key = remote
-                .public_key
-                .clone()
-                .filter(|key| !key.trim().is_empty())
-                .or_else(|| {
-                    state
-                        .shares
-                        .shares
-                        .iter()
-                        .find(|share| share.id == state.shares.active_share_id)
-                        .map(|share| share.key.clone())
-                });
-            (public_key, remote.name.clone())
-        };
-        let Some(public_key) = public_key.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::Backend(
-                "Yandex Disk is not ready. Connect the account and try again.".into(),
-            ));
-        };
+        let source = context.yandex_source.as_ref().ok_or_else(|| {
+            AppError::Backend("Yandex Disk is not ready. Reload the share and try again.".into())
+        })?;
         let mut attempted: std::collections::HashSet<String> = std::collections::HashSet::new();
         for file in &context.files {
-            let folders = yandex_import_folders(&root_name, &file.path);
+            let folders = yandex_import_folders(&source.root_name, &file.path);
             for folder in &folders {
                 if attempted.insert(folder.clone()) {
                     // Already-existing folders error here in C# too (guarded
@@ -2423,9 +2477,9 @@ impl AppState {
             let save_path = folders.last().cloned().unwrap_or_default();
             client
                 .save_to_disk_public_resource(
-                    &public_key,
+                    &source.public_key,
                     Some(&file.name),
-                    Some(&file.path),
+                    (!source.single_file).then_some(file.path.as_str()),
                     Some(&save_path),
                 )
                 .await
@@ -2451,14 +2505,11 @@ impl AppState {
             .ok_or_else(|| {
                 AppError::Validation("Connect MEGA account before importing files.".into())
             })?;
-        let mega_nodes = self.backend.lock().await.mega_nodes.clone();
         let mut public_nodes: Vec<mega_client::node::PublicNode> = Vec::new();
-        for file in &context.files {
-            let node = mega_public_node(file, &mega_nodes)
-                .and_then(|node| node.mega_node.clone())
-                .ok_or_else(|| {
-                    AppError::Backend(format!("MEGA node metadata is missing for {}.", file.name))
-                })?;
+        for (file, node) in context.files.iter().zip(&context.mega_nodes) {
+            let node = node.clone().ok_or_else(|| {
+                AppError::Backend(format!("MEGA node metadata is missing for {}.", file.name))
+            })?;
             public_nodes.push(node);
         }
         let email = profile.user_name.clone();
@@ -2520,6 +2571,16 @@ struct CloudImportContext {
     files: Vec<CloudFile>,
     provider: CloudImportProvider,
     needs_account: bool,
+    source_revision: u64,
+    yandex_source: Option<YandexImportSource>,
+    mega_nodes: Vec<Option<mega_client::node::PublicNode>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct YandexImportSource {
+    public_key: String,
+    root_name: String,
+    single_file: bool,
 }
 
 /// Cumulative Yandex folders for one file (`root/segment/...`), mirroring
@@ -3305,7 +3366,12 @@ fn configure_download_manager(
     manager: DownloadManager,
     settings: &Settings,
     network: NetworkConfiguration,
+    sink: EventSink,
 ) -> Result<DownloadManager, AppError> {
+    let manager = manager.with_overwrite_prompt(move |job| {
+        let sink = sink.clone();
+        async move { sink.request_overwrite(job.save_path).await }
+    });
     if !flare_solverr_enabled(settings) {
         return Ok(manager);
     }
@@ -4229,6 +4295,95 @@ mod app_regression_tests {
     fn scratch_directory() -> PathBuf {
         let suffix = uuid::Uuid::new_v4();
         std::env::temp_dir().join(format!("cfb-app-regression-{suffix}"))
+    }
+
+    #[tokio::test]
+    async fn retry_in_ask_mode_waits_for_an_overwrite_decision()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = scratch_directory();
+        let state = Arc::new(AppState::for_test(&directory)?);
+        let destination = directory.join("existing.bin");
+        fs::write(&destination, "existing")?;
+        state.backend.lock().await.settings.overwrite_mode = 3;
+        let mut entry = DownloadHistoryEntry::new("existing.bin", destination.to_string_lossy());
+        entry.source_url = "http://127.0.0.1:1/unused".into();
+        entry.status = DownloadStatus::Failed;
+        state.history.upsert(&entry).await?;
+        let (sink, mut events) = EventSink::new(egui::Context::default());
+        state.retry_history(&[entry.id.clone()], sink).await?;
+        let mut asked = false;
+        let outcome = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(event) = events.recv().await {
+                if let AppEvent::OverwriteRequested(request) = event {
+                    asked = true;
+                    assert_eq!(request.destination, destination.to_string_lossy());
+                    request.decision.try_send(false)?;
+                    continue;
+                }
+                if let AppEvent::DownloadProgress(progress) = event
+                    && matches!(progress.status.as_str(), "Skipped" | "Failed" | "Completed")
+                {
+                    return Ok::<_, Box<dyn std::error::Error>>(progress.status);
+                }
+            }
+            Ok(String::new())
+        })
+        .await??;
+        assert!(asked);
+        assert_eq!(outcome, "Skipped");
+        assert_eq!(fs::read_to_string(destination)?, "existing");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn yandex_import_keeps_prepared_source_and_rejects_stale_confirmation()
+    -> Result<(), AppError> {
+        let directory = scratch_directory();
+        let state = AppState::for_test(&directory)?;
+        let folder = |name: &str, key: &str| CloudFolder {
+            name: name.to_owned(),
+            original_string: Some(format!("https://yadi.sk/d/{key}")),
+            public_key: Some(key.to_owned()),
+            files: vec![CloudFile {
+                path: "/same.bin".into(),
+                ..CloudFile::new(
+                    "same.bin",
+                    cfb_model::min_datetime(),
+                    cfb_model::min_datetime(),
+                    1,
+                )
+            }],
+            ..CloudFolder::default()
+        };
+        state
+            .set_remote_folder_for_test(folder("First", "first"))
+            .await;
+        let paths = ["/same.bin".to_owned()];
+        let preview = state.cloud_import_preview(&paths).await?;
+        let prepared = state
+            .cloud_import_context(&paths, Some(preview.source_revision))
+            .await?;
+        state
+            .set_remote_folder_for_test(folder("Second", "second"))
+            .await;
+
+        assert_eq!(
+            prepared.yandex_source,
+            Some(YandexImportSource {
+                public_key: "first".into(),
+                root_name: "First".into(),
+                single_file: false
+            })
+        );
+        assert!(
+            state
+                .import_confirmed_to_cloud(&paths, Some(preview.source_revision))
+                .await
+                .is_err_and(|error| error.to_string().contains("share changed"))
+        );
+        fs::remove_dir_all(directory).map_err(backend_error)?;
+        Ok(())
     }
 
     #[tokio::test]

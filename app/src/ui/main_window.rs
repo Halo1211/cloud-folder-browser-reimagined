@@ -998,14 +998,18 @@ mod tests {
         app.transfers_starting = true;
         sink.send(AppEvent::TransfersStarted {
             request_id: 1,
-            result: Ok(vec![sample_queue_job(0)]),
+            result: Ok(crate::model::StartedTransfers {
+                queue: vec![sample_queue_job(0), sample_queue_job(1)],
+                submitted: 1,
+            }),
         });
         app.drain_events(&ctx);
         assert!(!app.transfers_starting);
+        assert_eq!(app.main.status, "1 transfer(s) queued");
         let Some(crate::ui::dialogs::Dialog::SyncResults(state)) = app.dialogs.first() else {
             panic!("sync results dialog missing");
         };
-        assert_eq!(state.queue.len(), 1);
+        assert_eq!(state.queue.len(), 2);
     }
 
     #[test]
@@ -1120,6 +1124,7 @@ mod tests {
                         needs_account: false,
                         file_count: 1,
                         total_bytes: 1_500_000,
+                        source_revision: 0,
                     },
                 ));
                 Some(Dialog::SyncResults(state))

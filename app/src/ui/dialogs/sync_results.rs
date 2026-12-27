@@ -438,7 +438,11 @@ pub fn show(
                         match &app.service {
                             Ok(service) => {
                                 let token = app.cloud_import_request + 1;
-                                service.spawn_import_to_cloud_storage(paths.clone(), token);
+                                service.spawn_import_to_cloud_storage(
+                                    paths.clone(),
+                                    preview.source_revision,
+                                    token,
+                                );
                                 app.cloud_import_request = token;
                                 app.cloud_importing = true;
                             }
