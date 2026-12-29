@@ -3,7 +3,7 @@
   <h1>Cloud Folder Browser Reimagined</h1>
   <p>Browse public cloud shares, compare them with a local folder, and download the files you need.</p>
   <p>
-    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest"><img src="https://img.shields.io/badge/version-1.0.10-D6A15B" alt="Version 1.0.10"></a>
+    <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/releases/latest"><img src="https://img.shields.io/badge/version-1.0.11-D6A15B" alt="Version 1.0.11"></a>
     <a href="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml"><img src="https://github.com/Halo1211/cloud-folder-browser-reimagined/actions/workflows/rust.yml/badge.svg" alt="Rust build status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-20201D" alt="GPL-3.0 license"></a>
     <a href="#requirements"><img src="https://img.shields.io/badge/platform-Windows%20x64-20201D" alt="Windows x64"></a>
@@ -14,7 +14,7 @@ Rust with a native egui desktop GUI is the primary application. The original C# 
 
 ## Download
 
-Use the MSI, NSIS installer, or portable ZIP when available on the
+Use the standalone EXE, MSI, NSIS installer, or portable ZIP on the
 [releases page](https://github.com/Halo1211/cloud-folder-browser-reimagined/releases).
 Older releases may contain the WinForms edition. To run the portable
 edition, extract the ZIP to a writable folder and keep the `portable` marker
@@ -41,7 +41,7 @@ The executable is unsigned. Check `SHA256SUMS.txt` from the release before runni
   extraction and PAR2 repair.
 - Light, dark, and system themes.
 
-See the [changelog](CHANGELOG.md) for the changes in v1.0.10.
+See the [changelog](CHANGELOG.md) for the changes in v1.0.11.
 
 ## Supported sources
 
@@ -88,8 +88,8 @@ Create the Windows x64 release package:
 ./tools/Build-Release.ps1
 ```
 
-The script builds the MSI, NSIS installer, portable ZIP, and SHA-256 manifest
-under `release/`. The tag workflow publishes those assets. It needs WiX
+The script builds the standalone EXE, MSI, NSIS installer, portable ZIP, and
+SHA-256 manifest under `release/`. The tag workflow publishes those assets. It needs WiX
 Toolset 3.14 and NSIS 3: set `CFB_WIX_DIR` and `CFB_MAKENSIS` when they are not
 in the default `%LOCALAPPDATA%\tauri` locations.
 

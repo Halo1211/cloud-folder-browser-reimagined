@@ -8,11 +8,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "cfb-portable-$Version"
+$tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+$stageRoot = Join-Path $tempRoot "cfb-portable-$([guid]::NewGuid().ToString('N'))"
 $stage = Join-Path $stageRoot 'CloudFolderBrowser-Reimagined'
-if (Test-Path -LiteralPath $stageRoot) {
-    Remove-Item -LiteralPath $stageRoot -Recurse -Force
-}
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'CloudFolderBrowser.exe')
@@ -33,4 +31,8 @@ $readme = @(
 Set-Content -LiteralPath (Join-Path $stage 'README-portable.txt') -Value $readme -Encoding utf8
 
 Compress-Archive -LiteralPath $stage -DestinationPath $Output -Force
-Remove-Item -LiteralPath $stageRoot -Recurse -Force
+$resolvedStage = (Resolve-Path -LiteralPath $stageRoot).Path
+if (-not $resolvedStage.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Unexpected portable staging directory: $resolvedStage"
+}
+Remove-Item -LiteralPath $resolvedStage -Recurse -Force

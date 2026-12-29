@@ -2,6 +2,16 @@
 
 All notable changes to Cloud Folder Browser Reimagined are documented here.
 
+## [1.0.11] - 2026-12-30
+
+- Show overwrite confirmation in `Ask` mode and honor cancellation while it is open.
+- Keep cloud imports bound to their original share and support Yandex public single-file links.
+- Coordinate download history, checksum manifests, and folder caches across app instances.
+- Cancel superseded comparisons, report local path conflicts, and support deep folder caches.
+- Stage archive extraction before replacing files and reject invalid partial download paths before sending requests.
+- Correct transfer counts, bound WebDAV listings, and report FogLink HTTP errors.
+- Publish a standalone Windows x64 EXE alongside the installers and portable ZIP, with SHA-256 checksums for all four downloads.
+
 ## [1.0.10] - 2026-12-23
 
 ### Fixed

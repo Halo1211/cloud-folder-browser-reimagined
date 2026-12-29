@@ -15,7 +15,7 @@ if ($ExpectedVersion -and $ExpectedVersion -cne $version) {
     throw "Release tag version '$ExpectedVersion' does not match Cargo version '$version'."
 }
 
-$product = 'Cloud Folder Browser Reimagined'
+$product = 'Cloud.Folder.Browser.Reimagined'
 $output = Join-Path $root 'release'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
@@ -47,6 +47,9 @@ $exe = Join-Path $root 'target/release/cloud-folder-browser.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw "Missing release executable: $exe"
 }
+if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -cne $version) {
+    throw "The executable's ProductVersion does not match Cargo version $version."
+}
 
 $wix = if ($env:CFB_WIX_DIR) { $env:CFB_WIX_DIR } else { Join-Path $env:LOCALAPPDATA 'tauri/WixTools-3.14.1' }
 $makensis = if ($env:CFB_MAKENSIS) { $env:CFB_MAKENSIS } else { Join-Path $env:LOCALAPPDATA 'tauri/NSIS-3.13/makensis.exe' }
@@ -61,6 +64,7 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 $msi = Join-Path $output "${product}_${version}_x64_en-US.msi"
 $setup = Join-Path $output "${product}_${version}_x64-setup.exe"
 $zip = Join-Path $output "CloudFolderBrowser-Reimagined-${version}-portable-x64.zip"
+$standalone = Join-Path $output "CloudFolderBrowser-Reimagined-${version}-x64.exe"
 
 Invoke-External 'candle' {
     & (Join-Path $wix 'candle.exe') -nologo -arch x64 `
@@ -74,10 +78,14 @@ Invoke-External 'light' {
 Invoke-External 'makensis' {
     & $makensis /V2 "/DVERSION=$version" "/DOUTFILE=$setup" "/DEXE=$exe" "/DICON=$icon" (Join-Path $PSScriptRoot 'installer/installer.nsi')
 }
+if ((Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -cne $version) {
+    throw "The installer's ProductVersion does not match Cargo version $version."
+}
 
 & (Join-Path $PSScriptRoot 'make-portable.ps1') -Version $version -Exe $exe -Output $zip
+Copy-Item -LiteralPath $exe -Destination $standalone -Force
 
-$packages = @($msi, $setup, $zip)
+$packages = @($msi, $setup, $zip, $standalone)
 $checksums = foreach ($package in $packages) {
     $name = Split-Path -Leaf $package
     $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
