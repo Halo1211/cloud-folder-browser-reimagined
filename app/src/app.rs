@@ -214,7 +214,7 @@ impl App {
                         let mut percent = progress.percent.map(f32::from).or_else(|| {
                             let total = progress.total_bytes?;
                             (total > 0)
-                                .then(|| progress.bytes_transferred as f32 / total as f32 * 100.0)
+                                .then_some(progress.bytes_transferred as f32 / total as f32 * 100.0)
                         });
                         if progress.status == "Completed" {
                             percent = Some(100.0);

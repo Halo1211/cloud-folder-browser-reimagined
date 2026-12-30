@@ -11,62 +11,6 @@ pub struct EguiCredentialBroker {
     pending: Mutex<HashMap<String, oneshot::Sender<Option<Credentials>>>>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CredentialWaitError, wait_for_credentials_and_cleanup};
-    use cfb_providers::Credentials;
-    use std::{collections::HashMap, sync::Mutex, time::Duration};
-    use tokio::sync::oneshot;
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test]
-    async fn cancellation_interrupts_and_cleans_up_a_pending_credential_request() {
-        let cancellation = CancellationToken::new();
-        let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
-        let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
-
-        let waiting = wait_for_credentials_and_cleanup(
-            receiver,
-            &cancellation,
-            Duration::from_secs(300),
-            &pending,
-            "request-1",
-        );
-        tokio::pin!(waiting);
-        tokio::select! {
-            result = &mut waiting => panic!("credential request completed before cancellation: {result:?}"),
-            _ = tokio::task::yield_now() => {}
-        }
-
-        cancellation.cancel();
-        let (result, was_pending) = waiting.await;
-
-        assert!(matches!(result, Err(CredentialWaitError::Cancelled)));
-        assert!(was_pending);
-        assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
-    }
-
-    #[tokio::test]
-    async fn a_timeout_also_cleans_up_and_reports_itself() {
-        let cancellation = CancellationToken::new();
-        let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
-        let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
-
-        let (result, was_pending) = wait_for_credentials_and_cleanup(
-            receiver,
-            &cancellation,
-            Duration::from_millis(1),
-            &pending,
-            "request-1",
-        )
-        .await;
-
-        assert!(matches!(result, Err(CredentialWaitError::TimedOut)));
-        assert!(was_pending);
-        assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum CredentialWaitError {
     Cancelled,
@@ -185,5 +129,61 @@ impl CredentialBroker for EguiCredentialBroker {
             }
             result.ok().flatten()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CredentialWaitError, wait_for_credentials_and_cleanup};
+    use cfb_providers::Credentials;
+    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use tokio::sync::oneshot;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn cancellation_interrupts_and_cleans_up_a_pending_credential_request() {
+        let cancellation = CancellationToken::new();
+        let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
+        let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
+
+        let waiting = wait_for_credentials_and_cleanup(
+            receiver,
+            &cancellation,
+            Duration::from_secs(300),
+            &pending,
+            "request-1",
+        );
+        tokio::pin!(waiting);
+        tokio::select! {
+            result = &mut waiting => panic!("credential request completed before cancellation: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+
+        cancellation.cancel();
+        let (result, was_pending) = waiting.await;
+
+        assert!(matches!(result, Err(CredentialWaitError::Cancelled)));
+        assert!(was_pending);
+        assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_timeout_also_cleans_up_and_reports_itself() {
+        let cancellation = CancellationToken::new();
+        let (sender, receiver) = oneshot::channel::<Option<Credentials>>();
+        let pending = Mutex::new(HashMap::from([("request-1".to_owned(), sender)]));
+
+        let (result, was_pending) = wait_for_credentials_and_cleanup(
+            receiver,
+            &cancellation,
+            Duration::from_millis(1),
+            &pending,
+            "request-1",
+        )
+        .await;
+
+        assert!(matches!(result, Err(CredentialWaitError::TimedOut)));
+        assert!(was_pending);
+        assert!(pending.lock().is_ok_and(|requests| requests.is_empty()));
     }
 }

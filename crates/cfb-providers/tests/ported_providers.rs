@@ -1263,7 +1263,7 @@ async fn allsync_uses_only_credentials_scoped_to_source() {
             "scoped={scoped}"
         );
         if scoped {
-            let saved_map = saved.lock().map_or_else(|_| None, |slot| slot.clone());
+            let saved_map = saved.lock().map_or(None, |slot| slot.clone());
             let scope = ShareCredentialCacheCodec::scope_key(&source, "share");
             assert_eq!(
                 saved_map.and_then(|m| m.get(&scope).cloned()),
@@ -2387,7 +2387,7 @@ async fn rejected_saved_password_is_removed_when_replacement_not_remembered() {
     assert_eq!(server.request_count(), 2);
     let saved_map = saved
         .lock()
-        .map_or_else(|_| None, |slot| slot.clone())
+        .map_or(None, |slot| slot.clone())
         .unwrap_or_else(|| panic!("password store should be rewritten"));
     assert!(
         !saved_map.contains_key(&scope),

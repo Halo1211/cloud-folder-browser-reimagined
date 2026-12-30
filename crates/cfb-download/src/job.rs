@@ -300,39 +300,6 @@ impl DownloadConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_entry_saturates_expected_size_outside_signed_range() {
-        let job = DownloadJob::http(
-            "large",
-            "large.bin",
-            "https://files.example/large.bin",
-            std::env::temp_dir().join("large.bin"),
-            Some(u64::MAX),
-        );
-
-        let entry = job.history_entry();
-
-        assert_eq!(entry.expected_size, i64::MAX);
-        assert!(entry.has_known_size);
-    }
-
-    #[test]
-    fn mega_file_size_tolerance_sets_minimum_accepted_size() {
-        let config = DownloadConfig {
-            check_file_size_error: 0.999,
-            ..DownloadConfig::default()
-        };
-        assert!(config.mega_file_size_is_acceptable(10_000, 9_990));
-        // The C# guard is `actual < expected * tolerance` in floating point:
-        // 999 < 999.999, so a file one byte below the rounded threshold fails.
-        assert!(!config.mega_file_size_is_acceptable(1001, 999));
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum DownloadEvent {
     Queued {
@@ -383,4 +350,37 @@ pub struct DownloadProgressSnapshot {
     pub percent: Option<u8>,
     pub bytes_per_second: u64,
     pub eta_seconds: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_entry_saturates_expected_size_outside_signed_range() {
+        let job = DownloadJob::http(
+            "large",
+            "large.bin",
+            "https://files.example/large.bin",
+            std::env::temp_dir().join("large.bin"),
+            Some(u64::MAX),
+        );
+
+        let entry = job.history_entry();
+
+        assert_eq!(entry.expected_size, i64::MAX);
+        assert!(entry.has_known_size);
+    }
+
+    #[test]
+    fn mega_file_size_tolerance_sets_minimum_accepted_size() {
+        let config = DownloadConfig {
+            check_file_size_error: 0.999,
+            ..DownloadConfig::default()
+        };
+        assert!(config.mega_file_size_is_acceptable(10_000, 9_990));
+        // The C# guard is `actual < expected * tolerance` in floating point:
+        // 999 < 999.999, so a file one byte below the rounded threshold fails.
+        assert!(!config.mega_file_size_is_acceptable(1001, 999));
+    }
 }
