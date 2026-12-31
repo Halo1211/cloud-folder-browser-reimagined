@@ -329,6 +329,13 @@ pub fn default_split_percent() -> f32 {
 }
 
 impl Settings {
+    pub(crate) fn flare_solverr_endpoint(&self) -> &str {
+        match self.flare_solverr_url.trim() {
+            "" => cfb_net::DEFAULT_FLARE_SOLVERR_URL,
+            endpoint => endpoint,
+        }
+    }
+
     /// Label shown by the "Resolver" combo box in `SyncSettingsForm`.
     pub fn dns_provider_label(&self) -> &'static str {
         match self.dns_provider {

@@ -826,7 +826,7 @@ fn downloads_tab(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mut Sett
                     let _ = ui.add_enabled(
                         enabled,
                         TextEdit::singleline(&mut state.draft.flare_solverr_url)
-                            .hint_text("http://127.0.0.1:8191"),
+                            .hint_text(cfb_net::DEFAULT_FLARE_SOLVERR_URL),
                     );
                 });
                 field(ui, p, "Timeout (seconds)", |ui| {
@@ -1243,7 +1243,7 @@ impl SettingsState {
 
 fn test_flare(app: &mut App, state: &mut SettingsState) {
     state.flare_status = StatusLine::muted("Testing...");
-    let url = state.draft.flare_solverr_url.trim().to_owned();
+    let url = state.draft.flare_solverr_endpoint().to_owned();
     let timeout = state.draft.flare_solverr_timeout_seconds;
     match &app.service {
         Ok(service) => {

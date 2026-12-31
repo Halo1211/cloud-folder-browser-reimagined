@@ -7,6 +7,8 @@ use url::Url;
 
 use crate::{AppHttpClient, AppHttpClientFactory, ClientOptions, NetworkConfiguration};
 
+pub const DEFAULT_FLARE_SOLVERR_URL: &str = "http://127.0.0.1:8191";
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FlareSolverrError {
     #[error("FlareSolverr endpoint or target URL is invalid")]
@@ -215,7 +217,7 @@ impl FlareSolverrClient {
         client: C,
     ) -> Result<Self, FlareSolverrError> {
         let endpoint = if endpoint.trim().is_empty() {
-            "http://127.0.0.1:8191"
+            DEFAULT_FLARE_SOLVERR_URL
         } else {
             endpoint.trim()
         };

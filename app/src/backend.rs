@@ -1041,7 +1041,7 @@ impl AppState {
                 None => DownloadJob::from_cloud_file(&file, destination)
                     .map_err(AppError::Validation)?,
             };
-            if flare_solverr_enabled(&settings)
+            if settings.flare_solverr_enabled
                 && matches!(&job.source, DownloadSource::Http { .. })
                 && let Some(session) = cloudflare_session.clone()
             {
@@ -1793,14 +1793,12 @@ impl AppState {
             .collect();
         let fog_link = (!settings.fog_link_address.trim().is_empty())
             .then_some(settings.fog_link_address.as_str());
-        let flare_url = (!settings.flare_solverr_url.trim().is_empty())
-            .then_some(settings.flare_solverr_url.as_str());
         Ok(build_provider_health_targets(
             &definitions,
             &accounts,
             fog_link,
             settings.flare_solverr_enabled,
-            flare_url,
+            Some(settings.flare_solverr_endpoint()),
         ))
     }
 
@@ -3348,18 +3346,14 @@ fn provider_load_context(
     network: NetworkConfiguration,
 ) -> CloudProviderLoadContext {
     let context = CloudProviderLoadContext::default().with_network(network);
-    if flare_solverr_enabled(settings) {
+    if settings.flare_solverr_enabled {
         context.with_flare_solverr(
-            settings.flare_solverr_url.trim(),
+            settings.flare_solverr_endpoint(),
             Duration::from_secs(u64::from(settings.flare_solverr_timeout_seconds.max(1))),
         )
     } else {
         context
     }
-}
-
-fn flare_solverr_enabled(settings: &Settings) -> bool {
-    settings.flare_solverr_enabled && !settings.flare_solverr_url.trim().is_empty()
 }
 
 fn configure_download_manager(
@@ -3372,13 +3366,13 @@ fn configure_download_manager(
         let sink = sink.clone();
         async move { sink.request_overwrite(job.save_path).await }
     });
-    if !flare_solverr_enabled(settings) {
+    if !settings.flare_solverr_enabled {
         return Ok(manager);
     }
     let sensitive_client = http_client_for_network_with_redirects(&network, None, false)?;
     Ok(manager
         .with_flare_solverr(
-            settings.flare_solverr_url.trim(),
+            settings.flare_solverr_endpoint(),
             Duration::from_secs(u64::from(settings.flare_solverr_timeout_seconds.max(1))),
             network,
         )
@@ -4277,7 +4271,7 @@ impl Default for Settings {
             proxy_bypass_local: true,
             connect_timeout_seconds: 20,
             flare_solverr_enabled: false,
-            flare_solverr_url: String::new(),
+            flare_solverr_url: cfb_net::DEFAULT_FLARE_SOLVERR_URL.into(),
             flare_solverr_timeout_seconds: 60,
             preferred_debrid_route_id: "auto".into(),
             use_progress_bar: true,
@@ -4840,17 +4834,25 @@ mod app_regression_tests {
     }
 
     #[test]
-    fn provider_load_context_only_enables_configured_flaresolverr() {
+    fn provider_load_context_uses_local_flaresolverr_for_blank_saved_urls() {
         let network = NetworkConfiguration::default();
         let mut settings = Settings::default();
+        assert_eq!(settings.flare_solverr_url, "http://127.0.0.1:8191");
         let disabled = provider_load_context(&settings, network.clone());
         assert!(format!("{disabled:?}").contains("has_flare_solverr: false"));
 
         settings.flare_solverr_enabled = true;
-        settings.flare_solverr_url = " http://127.0.0.1:8191/v1 ".into();
+        settings.flare_solverr_url = "  ".into();
+        assert_eq!(settings.flare_solverr_endpoint(), "http://127.0.0.1:8191");
         settings.flare_solverr_timeout_seconds = 0;
         let enabled = provider_load_context(&settings, network);
         assert!(format!("{enabled:?}").contains("has_flare_solverr: true"));
+
+        settings.flare_solverr_url = " http://trawl.example:9000/v1 ".into();
+        assert_eq!(
+            settings.flare_solverr_endpoint(),
+            "http://trawl.example:9000/v1"
+        );
     }
 
     #[test]

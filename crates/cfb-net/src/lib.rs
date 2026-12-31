@@ -26,7 +26,8 @@ pub use debrid::{
     DebridResolvedLink, DownloadLinkResolver, RouteFailure, route_ids,
 };
 pub use flare_solverr::{
-    CloudflareSession, CookieContainer, FlareSolverrClient, FlareSolverrCookie, FlareSolverrError,
+    CloudflareSession, CookieContainer, DEFAULT_FLARE_SOLVERR_URL, FlareSolverrClient,
+    FlareSolverrCookie, FlareSolverrError,
 };
 pub use health::{ProviderHealthCheckService, ProviderHealthError, ProviderHealthState};
 pub use proxy::{ProviderProxyRule, ProviderProxyRuleStore, ProviderRouteCatalog};

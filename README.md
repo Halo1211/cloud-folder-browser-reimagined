@@ -73,7 +73,7 @@ Optional tools:
 - 7-Zip for RAR, 7z, and password-protected archive extraction.
 - PAR2 command-line tools for archive repair.
 
-To connect TRAWL, enable browser sessions under **Settings → Downloads → Cloudflare access** and enter the TRAWL server URL (for example, `http://127.0.0.1:8191`). The app uses the [FlareSolverr-compatible `/v1` API](https://github.com/germondai/trawl/blob/dev/apps/docs/api-reference/flaresolvr-compat.md). Select **Test connection** before saving.
+To connect TRAWL, enable browser sessions under **Settings → Downloads → Cloudflare access**. The default server URL is `http://127.0.0.1:8191`. Change **Server URL** if your instance uses a different address, then select **Test connection** before saving. [TRAWL API compatibility](https://github.com/germondai/trawl/blob/dev/apps/docs/api-reference/flaresolvr-compat.md)
 
 ## Build from source
 
