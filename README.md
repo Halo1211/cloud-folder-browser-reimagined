@@ -68,10 +68,12 @@ Access depends on the provider, account plan, and supported host list.
 
 Optional tools:
 
-- [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) for supported browser challenges.
+- [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) or [TRAWL](https://github.com/germondai/trawl) for supported browser challenges.
 - JDownloader 2 for exported link packages.
 - 7-Zip for RAR, 7z, and password-protected archive extraction.
 - PAR2 command-line tools for archive repair.
+
+To connect TRAWL, enable browser sessions under **Settings → Downloads → Cloudflare access** and enter the TRAWL server URL (for example, `http://127.0.0.1:8191`). The app uses the [FlareSolverr-compatible `/v1` API](https://github.com/germondai/trawl/blob/dev/apps/docs/api-reference/flaresolvr-compat.md). Select **Test connection** before saving.
 
 ## Build from source
 

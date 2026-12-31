@@ -224,9 +224,12 @@ impl FlareSolverrClient {
             return Err(FlareSolverrError::InvalidUrl);
         }
         let path = api_url.path().trim_end_matches('/');
-        if !path.to_ascii_lowercase().ends_with("/v1") {
-            api_url.set_path(&format!("{path}/v1"));
-        }
+        let api_path = if path.to_ascii_lowercase().ends_with("/v1") {
+            path.to_owned()
+        } else {
+            format!("{path}/v1")
+        };
+        api_url.set_path(&api_path);
         Ok(Self {
             client: client.into(),
             api_url,

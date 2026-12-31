@@ -815,11 +815,11 @@ fn downloads_tab(ui: &mut egui::Ui, p: &Palette, app: &mut App, state: &mut Sett
             right,
             p,
             "Cloudflare access",
-            "Optional FlareSolverr browser session",
+            "FlareSolverr or TRAWL via the /v1 API",
             |ui| {
                 ui.checkbox(
                     &mut state.draft.flare_solverr_enabled,
-                    "Use FlareSolverr when challenged",
+                    "Use a browser session when challenged",
                 );
                 let enabled = state.draft.flare_solverr_enabled;
                 field(ui, p, "Server URL", |ui| {

@@ -279,54 +279,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn flare_solverr_client_parses_cookies_offline() {
+    async fn flare_solverr_client_accepts_trawl_v1_response() {
         use wiremock::{
             Mock, MockServer, ResponseTemplate,
-            matchers::{method, path},
+            matchers::{body_json, method, path},
         };
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1"))
+            .and(body_json(serde_json::json!({
+                "cmd": "request.get",
+                "url": "https://www.example.test/",
+                "maxTimeout": 2000,
+                "returnOnlyCookies": true
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "status": "ok",
+                "message": "Request successful",
+                "version": "2.0.0",
                 "solution": {
+                    "url": "https://www.example.test/",
+                    "status": 200,
+                    "headers": { "content-type": "text/html" },
                     "userAgent": "fixture-agent",
                     "cookies": [{
                         "name": "cf_clearance",
                         "value": "pass",
                         "domain": ".example.test",
                         "path": "/",
-                        "secure": true
+                        "secure": true,
+                        "httpOnly": true,
+                        "expires": -1
                     }]
                 }
             })))
             .mount(&server)
             .await;
-        let client = match FlareSolverrClient::new(
-            &server.uri(),
-            std::time::Duration::from_secs(2),
-            reqwest::Client::new(),
-        ) {
-            Ok(client) => client,
-            Err(error) => panic!("mock endpoint should be valid: {error}"),
-        };
-        let session = client
-            .get_session(
-                &parse_url("https://www.example.test/"),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await;
-        assert!(session.is_ok());
-        let session = session.unwrap_or_else(|_| CloudflareSession::new("", Vec::new()));
-        assert_eq!(session.user_agent, "fixture-agent");
-        assert_eq!(
-            session.cookie_header(&parse_url("https://www.example.test/files")),
-            "cf_clearance=pass"
-        );
-        assert_eq!(
-            session.cookie_header(&parse_url("https://cdn.example.test/files")),
-            ""
-        );
+        let base_url = server.uri();
+        for endpoint in [base_url.clone(), format!("{base_url}/v1/")] {
+            let client = match FlareSolverrClient::new(
+                &endpoint,
+                std::time::Duration::from_secs(2),
+                reqwest::Client::new(),
+            ) {
+                Ok(client) => client,
+                Err(error) => panic!("mock endpoint should be valid: {error}"),
+            };
+            let session = client
+                .get_session(
+                    &parse_url("https://www.example.test/"),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await;
+            let session = session.expect("TRAWL should return a valid session from /v1");
+            assert_eq!(session.user_agent, "fixture-agent");
+            assert_eq!(
+                session.cookie_header(&parse_url("https://www.example.test/files")),
+                "cf_clearance=pass"
+            );
+            assert_eq!(
+                session.cookie_header(&parse_url("https://cdn.example.test/files")),
+                ""
+            );
+        }
     }
 
     #[test]
