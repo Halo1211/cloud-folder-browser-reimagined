@@ -332,7 +332,10 @@ mod tests {
                     &tokio_util::sync::CancellationToken::new(),
                 )
                 .await;
-            let session = session.expect("TRAWL should return a valid session from /v1");
+            let session = match session {
+                Ok(session) => session,
+                Err(error) => panic!("TRAWL should return a valid session from /v1: {error}"),
+            };
             assert_eq!(session.user_agent, "fixture-agent");
             assert_eq!(
                 session.cookie_header(&parse_url("https://www.example.test/files")),
