@@ -1,6 +1,6 @@
 [package]
 name = "cfb-app"
-version = "1.0.11"
+version = "1.0.12"
 edition = "2024"
 rust-version.workspace = true
 description = "Native egui desktop app for Cloud Folder Browser Reimagined"

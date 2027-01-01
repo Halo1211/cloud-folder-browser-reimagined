@@ -2,6 +2,18 @@
 
 All notable changes to Cloud Folder Browser Reimagined are documented here.
 
+## [1.0.12] - 2027-01-01
+
+### Added
+
+- Support TRAWL through its FlareSolverr-compatible `/v1` API for browser sessions.
+- Document how to configure and test the local browser solver in Settings.
+
+### Fixed
+
+- Use `http://127.0.0.1:8191` when the browser solver URL is blank, including for saved settings.
+- Normalize solver URLs with an existing `/v1` suffix and trailing slashes.
+
 ## [1.0.11] - 2026-12-30
 
 - Show overwrite confirmation in `Ask` mode and honor cancellation while it is open.
